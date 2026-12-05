@@ -1,0 +1,103 @@
+name: Release
+
+# A release is a tag on the head of main and a GitHub release with generated notes. SwiftPM reads
+# versions from the tags. There are no binary assets.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Name the release and check the build, without tagging or publishing it
+        type: boolean
+        default: true
+
+concurrency:
+  # A dry run has a group of its own, so it never cancels the real run waiting behind another.
+  group: release-${{ inputs.dry_run }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and name the release
+    runs-on: xcode-27
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.head.outputs.sha }}
+    steps:
+      - name: Refuse any branch but main
+        run: |
+          if [[ "${GITHUB_REF}" != refs/heads/main ]]; then
+            echo "::error::A release is made from main only, and this run is on ${GITHUB_REF}."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          if [[ ! -d /Applications/Xcode.app ]]; then
+            echo "::error::This hosted runner has no /Applications/Xcode.app."
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
+
+      - name: Test the release steps
+        run: scripts/release.test.sh
+
+      - id: head
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Name the release
+        id: version
+        run: echo "version=$(scripts/release.sh version)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and test
+        run: |
+          swift build -Xswiftc -warnings-as-errors
+          swift test
+
+      - name: Summarize
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.head.outputs.sha }}
+        run: echo "${VERSION} at ${SHA}" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Tag and publish
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      SHA: ${{ needs.build.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the version and the commit
+        run: |
+          if [[ "$(scripts/release.sh version)" != "${VERSION}" ]]; then
+            echo "::error::A tag was made since the build named ${VERSION}."
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "${SHA}" ]]; then
+            echo "::error::main moved since the build, so ${VERSION} would not be the commit that was built."
+            exit 1
+          fi
+
+      # The release creates the tag at the commit, so a failure leaves neither.
+      - name: Tag the commit and publish the release
+        run: gh release create "${VERSION}" --target "${SHA}" --title "${VERSION}" --generate-notes
