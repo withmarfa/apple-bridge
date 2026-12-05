@@ -22,7 +22,7 @@ final class BridgeModel {
 
     @ObservationIgnored private let home = BridgeHome.resolve()
     @ObservationIgnored private let programName =
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Apple Bridge"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Apple Bridge WithMarfa"
     @ObservationIgnored private var serverTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private let log = Logger(subsystem: "so.marfa.apple-bridge", category: "app")

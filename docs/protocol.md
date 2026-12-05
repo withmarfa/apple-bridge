@@ -169,7 +169,7 @@ A `503` answer says why the bridge can't read the app, so a client never takes a
 | `no_account` | `false` | The app has no account on this Mac. |
 | `not_supported` | `false` | This version of the bridge can't read the app. |
 
-`message` names the program that holds the permissions, such as "Apple Bridge (Development)". A client shows it to the owner as it is.
+`message` names the program that holds the permissions, such as "Apple Bridge WithMarfa (Dev)". A client shows it to the owner as it is.
 
 ## Hello
 

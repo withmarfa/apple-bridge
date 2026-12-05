@@ -16,7 +16,7 @@ public struct BridgeConfiguration: Sendable {
     /// The port on 127.0.0.1; 0 picks a free one, for tests.
     public var port: Int
     public var remindersStores: URL
-    /// The program that holds the permissions, as messages name it, such as "Apple Bridge (Development)".
+    /// The program that holds the permissions, as messages name it, such as "Apple Bridge WithMarfa (Dev)".
     public var programName: String
     public var maximumConnections = 32
     public var requestTimeout: Duration = .seconds(10)

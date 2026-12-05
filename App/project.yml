@@ -31,12 +31,12 @@ targets:
           subpath: Contents/Helpers
     settings:
       base:
-        PRODUCT_NAME: Apple Bridge (Development)
+        PRODUCT_NAME: Apple Bridge WithMarfa (Dev)
         PRODUCT_BUNDLE_IDENTIFIER: so.marfa.apple-bridge-dev
         CODE_SIGN_ENTITLEMENTS: AppleBridgeDevelopment.entitlements
         ENABLE_APP_SANDBOX: NO
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Apple Bridge (Development)
+        INFOPLIST_KEY_CFBundleDisplayName: Apple Bridge WithMarfa (Dev)
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         INFOPLIST_KEY_NSRemindersFullAccessUsageDescription: >-

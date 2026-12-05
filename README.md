@@ -79,18 +79,18 @@ The app's Xcode project is generated from `App/project.yml` with [XcodeGen](http
 
    Replace `IDENTITY_SHA1` and `TEAM_ID` with your own. `project.yml` names no team, so a build without these settings is signed ad hoc, and macOS asks for the permissions again after every build.
 
-1. Move `build/Build/Products/Debug/Apple Bridge (Development).app` to `/Applications`.
+1. Move `build/Build/Products/Debug/Apple Bridge WithMarfa (Dev).app` to `/Applications`.
 
 The app is a menu bar app with no Dock icon. The command-line tool is inside it, at `Contents/Helpers/apple-bridge`. To run the tool from a shell, link it onto your `PATH`:
 
 ```sh
-ln -s "/Applications/Apple Bridge (Development).app/Contents/Helpers/apple-bridge" ~/.local/bin/apple-bridge
+ln -s "/Applications/Apple Bridge WithMarfa (Dev).app/Contents/Helpers/apple-bridge" ~/.local/bin/apple-bridge
 ```
 
 ## Set up the bridge
 
-1. Open Apple Bridge (Development). Its menu shows each permission, the port, the approved plugins and whether it can read Reminders' data.
-1. In the menu, choose **Full Disk Access** to open System Settings, and turn on Full Disk Access for Apple Bridge (Development).
+1. Open Apple Bridge WithMarfa (Dev). Its menu shows each permission, the port, the approved plugins and whether it can read Reminders' data.
+1. In the menu, choose **Full Disk Access** to open System Settings, and turn on Full Disk Access for Apple Bridge WithMarfa (Dev).
 1. Quit the bridge from its menu and open it again, so the permission takes effect.
 1. To let the bridge use Reminders through Apple's own interface later, choose **Request Reminders Access**. This is the only place the bridge asks for a permission.
 1. To start the bridge when you log in, turn on **Open at Login** in its menu.
