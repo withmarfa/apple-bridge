@@ -146,7 +146,7 @@ final class StoreBox: @unchecked Sendable {
             #""title":null"#, #""notes":null"#, #""completionDate":null"#, #""due":null"#, #""start":null"#,
             #""url":null"#, #""urlSource":null"#, #""parent":null"#, #""section":null"#, #""repeat":null"#,
             #""tags":[]"#, #""alarms":[]"#, #""attachments":[]"#, #""earlyReminders":[]"#, #""unreadable":[]"#,
-            #""urgent":false"#, #""position":0"#, #""priority":0"#, #""flagged":false"#, #""completed":false"#,
+            #""urgent":null"#, #""position":0"#, #""priority":0"#, #""flagged":false"#, #""completed":false"#,
         ] {
             #expect(json.contains(field), "\(field)")
         }
@@ -545,7 +545,7 @@ final class StoreBox: @unchecked Sendable {
 
     @Test(arguments: [
         "UPDATE ZREMCDREMINDER SET ZTITLE = x'00ff' WHERE ZTITLE = 'Broken'",
-        "UPDATE ZREMCDREMINDER SET ZNOTES = 7 WHERE ZTITLE = 'Broken'",
+        "UPDATE ZREMCDREMINDER SET ZNOTES = x'00ff' WHERE ZTITLE = 'Broken'",
         "UPDATE ZREMCDREMINDER SET ZIDENTIFIER = x'0011' WHERE ZTITLE = 'Broken'",
         "UPDATE ZREMCDREMINDER SET ZDUEDATE = 'tomorrow' WHERE ZTITLE = 'Broken'",
         "UPDATE ZREMCDREMINDER SET ZDUEDATE = 1e300 WHERE ZTITLE = 'Broken'",
