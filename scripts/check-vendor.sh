@@ -40,7 +40,7 @@ vendor_paths() {
   git -C "${root}" grep -I -l -i -z -E --untracked -e "${pattern}" || true
   local path
   while IFS= read -r -d '' path; do
-    if [[ -L "${root}/${path}" ]] && readlink "${root}/${path}" | grep -qiE -- "${pattern}"; then
+    if [[ -L "${root}/${path}" ]] && grep -qiE -- "${pattern}" <<<"$(readlink "${root}/${path}")"; then
       printf '%s\0' "${path}"
     fi
   done < <(git -C "${root}" ls-files -z --cached --others --exclude-standard)
