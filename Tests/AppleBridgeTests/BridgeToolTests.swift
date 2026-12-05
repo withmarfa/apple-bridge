@@ -1,0 +1,161 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import AppleBridge
+@testable import AppleBridgeCLI
+
+final class Captured: Sendable {
+    private let state = Mutex<(output: String, errors: String)>(("", ""))
+
+    var output: String { state.withLock { $0.output } }
+    var errors: String { state.withLock { $0.errors } }
+
+    func tool(home: URL) -> BridgeTool {
+        BridgeTool(
+            environment: [BridgeHome.environmentVariable: home.path],
+            output: { text in self.state.withLock { $0.output += text } },
+            errors: { text in self.state.withLock { $0.errors += text } })
+    }
+}
+
+@Suite struct BridgeToolTests {
+    let temporary: TemporaryFolder
+    let home: URL
+
+    init() throws {
+        temporary = try TemporaryFolder()
+        home = temporary.url.appending(path: "Home", directoryHint: .isDirectory)
+    }
+
+    private func run(_ arguments: String...) async -> (BridgeTool.Exit, Captured) {
+        let captured = Captured()
+        let exit = await captured.tool(home: home).run(arguments)
+        return (exit, captured)
+    }
+
+    @Test func approvePrintsOnlyTheKeyOnStandardOutput() async throws {
+        let (exit, captured) = await run("approve", "apple-reminders")
+
+        #expect(exit == .success)
+        let lines = captured.output.split(separator: "\n", omittingEmptySubsequences: false)
+        #expect(lines.count == 2 && lines[1].isEmpty)
+        let key = try #require(BridgeKey(text: String(lines[0])))
+        #expect(try Approvals(home: BridgeHome(folder: home)).load()[.appleReminders]?.key == key)
+        #expect(captured.errors.contains("Approved apple-reminders"))
+        #expect(!captured.errors.contains(key.text))
+    }
+
+    @Test func anUnknownPluginIsAUsageError() async throws {
+        let (exit, captured) = await run("approve", "apple-calendar")
+
+        #expect(exit == .usage)
+        #expect(captured.output.isEmpty)
+        #expect(captured.errors.contains("apple-reminders, apple-notes, apple-voice-memos"))
+        #expect(!FileManager.default.fileExists(atPath: home.path))
+    }
+
+    @Test func revokeAndPlugins() async throws {
+        _ = await run("approve", "apple-notes")
+
+        let (listed, before) = await run("plugins")
+        #expect(listed == .success)
+        #expect(before.output.contains("apple-notes\tNotes\tapproved "))
+        #expect(before.output.contains("apple-reminders\tReminders\tnot approved"))
+
+        let (revoked, revoking) = await run("revoke", "apple-notes")
+        #expect(revoked == .success)
+        #expect(revoking.output.isEmpty)
+        #expect(revoking.errors.contains("Revoked apple-notes"))
+        let (_, again) = await run("revoke", "apple-notes")
+        #expect(again.errors.contains("was not approved"))
+
+        let (_, after) = await run("plugins")
+        #expect(after.output.contains("apple-notes\tNotes\tnot approved"))
+    }
+
+    @Test func portShowsAndSets() async throws {
+        let (_, standard) = await run("port")
+        #expect(standard.output == "47219\n")
+
+        let (set, _) = await run("port", "50123")
+        #expect(set == .success)
+        let (_, changed) = await run("port")
+        #expect(changed.output == "50123\n")
+
+        for bad in ["80", "65536", "port", "-1"] {
+            let (exit, captured) = await run("port", bad)
+            #expect(exit == .usage)
+            #expect(captured.errors.contains("1024 to 65535"))
+        }
+    }
+
+    @Test func aBrokenApprovalsFileIsNamedNotOverwritten() async throws {
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let file = home.appending(path: "plugins.json")
+        try Data("{ broken".utf8).write(to: file)
+        chmod(file.path, 0o600)
+
+        let (exit, captured) = await run("approve", "apple-reminders")
+
+        #expect(exit == .failure)
+        #expect(captured.output.isEmpty)
+        #expect(captured.errors.contains(file.path))
+        #expect(try Data(contentsOf: file) == Data("{ broken".utf8))
+    }
+
+    @Test func usageErrors() async {
+        for arguments in [[], ["approve"], ["approve", "a", "b"], ["port", "1", "2"], ["launch"]] {
+            let captured = Captured()
+            let exit = await captured.tool(home: home).run(arguments)
+            #expect(exit == .usage, "\(arguments)")
+            #expect(captured.errors.hasPrefix("usage: apple-bridge"))
+            #expect(captured.output.isEmpty)
+        }
+        let (help, captured) = await run("help")
+        #expect(help == .success)
+        #expect(captured.output.hasPrefix("usage: apple-bridge"))
+    }
+
+    @Test func statusWithNoBridgeRunning() async throws {
+        let port = try await Self.freePort()
+        _ = await run("port", "\(port)")
+        _ = await run("approve", "apple-reminders")
+
+        let (exit, captured) = await run("status")
+
+        #expect(exit == .failure)
+        #expect(captured.output.contains("Folder: \(home.path)"))
+        #expect(captured.output.contains("Port: \(port)"))
+        #expect(captured.output.contains("Approved plugins: apple-reminders"))
+        #expect(captured.output.contains("Bridge: not running on 127.0.0.1:\(port)"))
+    }
+
+    @Test func statusAsksARunningBridge() async throws {
+        let stores = try temporary.folder("Stores")
+        let store = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
+        try store.account()
+        _ = await run("approve", "apple-reminders")
+        let bridge = try await RunningBridge.start(
+            BridgeConfiguration(
+                home: BridgeHome(folder: home), port: 0, programName: "Test Bridge", remindersStores: stores))
+        _ = await run("port", "\(bridge.port)")
+
+        let (exit, captured) = await run("status")
+        await bridge.stop()
+
+        #expect(exit == .success, "\(captured.output)")
+        #expect(captured.output.contains("Bridge: running on 127.0.0.1:\(bridge.port), protocol 1"))
+        #expect(captured.output.contains("apple-reminders: Reminders available"))
+        #expect(captured.output.contains("Full Disk Access: granted"))
+    }
+
+    private static func freePort() async throws -> Int {
+        let bridge = try await RunningBridge.start(
+            BridgeConfiguration(
+                home: BridgeHome(folder: FileManager.default.temporaryDirectory), port: 0, programName: "Test Bridge"))
+        let port = bridge.port
+        await bridge.stop()
+        return port
+    }
+}
