@@ -55,8 +55,7 @@ struct RemindersShape {
         )
     }
 
-    // Whether a store whose shape failed holds nothing a reader could miss: no tables at all, or both
-    // list tables present with no live row in either. A store missing only some tables is not one.
+    // A store lacking either list table may hold its lists under another name, so it never counts as empty.
     static func holdsNothingToRead(_ database: ReadOnlyDatabase) throws -> Bool {
         let tables = Set(
             try database.rows(
