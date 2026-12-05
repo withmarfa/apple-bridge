@@ -1,0 +1,195 @@
+name: CI
+
+# A run that Dependabot starts is held: every job is skipped and the required `Full CI` stays expected.
+# To run it, `gh pr ready --undo <n> && gh pr ready <n>`, or push a commit. Rerunning a held run leaves
+# it held, and closing and reopening the pull request makes Dependabot drop the update.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+# A draft and a ready pull request have groups of their own, since in one group the later run cancels the
+# other and can leave `Full CI` unreported. A push to `main` has its own, so a later push never cancels it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.pull_request.draft && 'draft' || 'ready') || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # A skipped job satisfies a required check, where a workflow filtered out by `paths` would leave it
+  # pending. `actions: read` is for the script's lookup of the previous push run.
+  changes:
+    name: Classify changes
+    if: ${{ !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      validate: ${{ steps.classify.outputs.validate }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: classify
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-changes.sh
+
+  # The image is the Swift release Xcode 27 ships.
+  lint:
+    name: Lint Swift
+    if: ${{ !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
+    runs-on: ubuntu-latest
+    container: swift:6.4.2-noble
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/lint.sh --portable
+
+  # On every change, drafts included: `release.yml` runs only from main.
+  lint-workflows:
+    name: Lint workflows
+    if: ${{ !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # actionlint checks each `run:` with the runner's shellcheck.
+      - name: Lint workflows and scripts
+        run: |
+          archive="${RUNNER_TEMP}/actionlint.tar.gz"
+          curl -fsSL -o "${archive}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}" actionlint
+          "${RUNNER_TEMP}/actionlint"
+          shellcheck scripts/*.sh
+      - name: Check shipped code names no analytics vendor
+        run: scripts/check-vendor.sh
+      - name: Check added comments
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: scripts/check-comments.sh
+      - name: Test the retry, release, vendor and comment scripts
+        run: |
+          scripts/test-verdict.test.sh
+          scripts/release.test.sh
+          scripts/check-vendor.test.sh
+          scripts/check-comments.test.sh
+      - name: Test which changes run the Mac job
+        run: scripts/ci-changes.test.sh
+      - name: Test the pull request description check
+        run: scripts/check-pr-description.test.sh
+
+  # A push to `main` runs it whatever the lint said, so its verdict is the whole of what is wrong.
+  validate:
+    name: Build + test
+    needs: [changes, lint]
+    if: >-
+      ${{ !cancelled() && !github.event.pull_request.draft
+      && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]')
+      && (needs.changes.result != 'success' || needs.changes.outputs.validate != 'false')
+      && (github.event_name != 'pull_request' || needs.lint.result == 'success') }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      # Never a beta Xcode beside it.
+      - name: Select Xcode
+        run: |
+          if [[ ! -d /Applications/Xcode.app ]]; then
+            echo "::error::This hosted runner has no /Applications/Xcode.app."
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
+
+      - name: Lint
+        run: scripts/lint.sh
+
+      - name: Build without warnings
+        run: swift build -Xswiftc -warnings-as-errors
+
+      - name: Test
+        run: |
+          set -euo pipefail
+          # `swift test` exits 1 when any repetition failed, so `scripts/test-verdict.sh` decides from the
+          # event stream.
+          swift test --repeat-until pass --maximum-repetitions 2 --event-stream-output-path "${RUNNER_TEMP}/swift-test-events.jsonl" 2>&1 | tee "${RUNNER_TEMP}/swift-test.log" || true
+          tested=0
+          verdict="$(scripts/test-verdict.sh "${RUNNER_TEMP}/swift-test-events.jsonl")" || tested=$?
+          if [[ -n "${verdict}" ]]; then
+            while read -r kind name; do
+              if [[ "${kind}" == flaky ]]; then
+                echo "::warning title=Flaky test::${name} failed, then passed when run once more"
+              else
+                echo "::error title=Test failed::${name}"
+              fi
+            done <<<"${verdict}"
+            {
+              echo "### Tests that failed once or twice"
+              echo
+              echo "A failed test is run once more. A flaky one passed the second time and did not fail this run; fix it."
+              echo
+              while read -r kind name; do echo "- ${kind}: \`${name}\`"; done <<<"${verdict}"
+            } >>"$GITHUB_STEP_SUMMARY"
+          fi
+          exit "${tested}"
+
+      # A step of its own, so the development app is built once `App/project.yml` exists, with no change here.
+      - name: Build the app, signed ad hoc
+        if: ${{ hashFiles('App/project.yml') != '' }}
+        working-directory: App
+        run: |
+          brew install xcodegen
+          xcodegen generate --quiet
+          projects=(./*.xcodeproj)
+          xcodebuild -quiet -project "${projects[0]}" -alltargets -configuration Debug \
+            SYMROOT="${RUNNER_TEMP}/app" CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES build
+
+      - name: Keep the logs of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs
+          path: |
+            ${{ runner.temp }}/swift-test.log
+            ${{ runner.temp }}/swift-test-events.jsonl
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # On a draft this job is `Draft CI`, so the required `Full CI` stays expected until the run that
+  # marking it ready starts has finished. A skipped job never reports its name, so a cancelled run
+  # cannot leave `Full CI` green.
+  gate:
+    name: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && 'Held CI' || (github.event.pull_request.draft && 'Draft CI' || 'Full CI') }}
+    needs: [changes, lint, lint-workflows, validate]
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          case " ${RESULTS} " in
+            *" failure "* | *" cancelled "*)
+              echo "::error::A job failed or was cancelled: ${RESULTS}"
+              exit 1
+              ;;
+          esac

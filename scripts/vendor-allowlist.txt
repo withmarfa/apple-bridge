@@ -1,0 +1,2 @@
+# One exact path per line, a tab, then why. check-vendor.sh fails when a listed path is gone, and does not
+# scan this file for the vendor.
