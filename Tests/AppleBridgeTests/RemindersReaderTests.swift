@@ -123,7 +123,7 @@ import Testing
     }
 
     @Test(arguments: [
-        "status", "owner identifier", "owner name", "sharee",
+        "status", "unknown status", "owner identifier", "owner name", "sharee",
     ])
     func everySignOfSharingMarksAListShared(signal: String) throws {
         let store = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
@@ -131,6 +131,7 @@ import Testing
         let id = UUID()
         switch signal {
         case "status": try store.list(id: id, account: account, sharingStatus: 1)
+        case "unknown status": try store.list(id: id, account: account, sharingStatus: 2)
         case "owner identifier": try store.list(id: id, account: account, sharingStatus: 0, ownerIdentifier: UUID())
         case "owner name": try store.list(id: id, account: account, ownerName: "Synthetic Owner")
         default: try store.sharee(list: try store.list(id: id, account: account, sharingStatus: 0))
@@ -236,7 +237,7 @@ import Testing
 
     @Test(arguments: [
         "UPDATE ZREMCDBASELIST SET Z_ENT = 99",
-        "UPDATE ZREMCDBASELIST SET ZSHARINGSTATUS = 2",
+        "UPDATE ZREMCDBASELIST SET ZSHARINGSTATUS = 'shared'",
         "UPDATE ZREMCDBASELIST SET ZISGROUP = 7",
         "UPDATE ZREMCDBASELIST SET ZIDENTIFIER = 'not a blob'",
         "UPDATE ZREMCDBASELIST SET ZIDENTIFIER = x'0011'",

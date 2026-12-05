@@ -264,9 +264,8 @@ struct StoreContents {
                 throw ShapeViolation(detail: "a list with two parents")
             }
             let sharingStatus = try optionalInteger(row[11], "sharing status")
-            switch sharingStatus {
-            case nil, 0, 1: break
-            default: throw ShapeViolation(detail: "a sharing status it does not know")
+            if let sharingStatus, sharingStatus != 0, sharingStatus != 1 {
+                Log.reminders.notice("A list has sharing status \(sharingStatus), which it reads as shared")
             }
             let sharingSignal =
                 (sharingStatus ?? 0) != 0 || !row[12].isNull || !row[13].isNull || !row[14].isNull
