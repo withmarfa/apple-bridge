@@ -8,10 +8,31 @@ let package = Package(
         .library(name: "AppleBridge", targets: ["AppleBridge"]),
         .executable(name: "apple-bridge", targets: ["AppleBridgeCLI"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/hummingbird-project/hummingbird.git", exact: "2.29.0"),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.105.3"),
+        .package(url: "https://github.com/apple/swift-nio-extras.git", from: "1.35.4"),
+        .package(url: "https://github.com/apple/swift-http-types.git", from: "1.8.0"),
+        .package(url: "https://github.com/apple/swift-log.git", from: "1.17.2"),
+        .package(url: "https://github.com/swift-server/swift-service-lifecycle.git", from: "2.13.0"),
+    ],
     targets: [
-        .target(name: "AppleBridge"),
+        .target(
+            name: "AppleBridge",
+            dependencies: [
+                .product(name: "Hummingbird", package: "hummingbird"),
+                .product(name: "HummingbirdCore", package: "hummingbird"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOHTTPTypes", package: "swift-nio-extras"),
+                .product(name: "NIOHTTPTypesHTTP1", package: "swift-nio-extras"),
+                .product(name: "HTTPTypes", package: "swift-http-types"),
+                .product(name: "Logging", package: "swift-log"),
+                .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
+            ]
+        ),
         .executableTarget(name: "AppleBridgeCLI", dependencies: ["AppleBridge"]),
-        .testTarget(name: "AppleBridgeTests", dependencies: ["AppleBridge"]),
+        .testTarget(name: "AppleBridgeTests", dependencies: ["AppleBridge", "AppleBridgeCLI"]),
     ],
     swiftLanguageModes: [.v6]
 )
