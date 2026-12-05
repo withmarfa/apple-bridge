@@ -14,6 +14,7 @@ public struct RemindersReader: Sendable {
     public let storesFolder: URL
     public let messages: AvailabilityMessages
     let busyTimeout: Duration
+    var readEntry: @Sendable (UnsafeMutablePointer<DIR>) -> UnsafeMutablePointer<dirent>? = { readdir($0) }
 
     public init(
         storesFolder: URL = RemindersReader.defaultStoresFolder, messages: AvailabilityMessages,
@@ -25,17 +26,23 @@ public struct RemindersReader: Sendable {
     }
 
     /// The `Data-*.sqlite` files in the stores folder, sorted by name.
+    ///
+    /// Throws when the folder or any entry in it cannot be inspected, so a file that cannot be seen is never taken for absent.
     public func storeFiles() throws(Unavailable) -> [URL] {
         guard let directory = opendir(storesFolder.path) else {
             switch errno {
-            case EPERM, EACCES: throw messages.fullDiskAccess(.reminders)
             case ENOENT, ENOTDIR: throw messages.storeMissing(.reminders)
-            default: throw messages.storeShape(.reminders)
+            default: throw unavailable(errno)
             }
         }
         defer { closedir(directory) }
         var names: [String] = []
-        while let entry = readdir(directory) {
+        while true {
+            errno = 0
+            guard let entry = readEntry(directory) else {
+                if errno != 0 { throw unavailable(errno) }
+                break
+            }
             let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
                 String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
             }
@@ -43,12 +50,21 @@ public struct RemindersReader: Sendable {
                 continue
             }
             var info = stat()
-            guard lstat(storesFolder.appending(path: name).path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
-                continue
+            guard lstat(storesFolder.appending(path: name).path, &info) == 0 else {
+                if errno == ENOENT { continue }
+                throw unavailable(errno)
             }
+            guard info.st_mode & S_IFMT == S_IFREG else { continue }
             names.append(name)
         }
         return names.sorted().map { storesFolder.appending(path: $0, directoryHint: .notDirectory) }
+    }
+
+    private func unavailable(_ code: Int32) -> Unavailable {
+        switch code {
+        case EPERM, EACCES: messages.fullDiskAccess(.reminders)
+        default: messages.storeShape(.reminders)
+        }
     }
 
     public func lists() throws(Unavailable) -> RemindersLists {
@@ -70,7 +86,7 @@ public struct RemindersReader: Sendable {
                 do {
                     shape = try RemindersShape.check(database)
                 } catch let failure as RemindersShape.Failure {
-                    if try RemindersShape.holdsNoRows(database) {
+                    if try RemindersShape.holdsNothingToRead(database) {
                         Log.reminders.info("Passed over empty store \(name, privacy: .public) of unknown shape")
                         return nil
                     }

@@ -15,7 +15,7 @@ This page is the reference for the HTTP protocol the Apple bridge serves to Marf
 | Request body | 64 KiB. A larger `Content-Length` gets `413 too_large` before the body is read. |
 | Header field | 8 KiB per field, 32 KiB in all, and 64 fields. |
 | Timestamp window | 120 seconds either side of the bridge's clock. |
-| Nonces kept | 10,000 at a time, for verified requests whose timestamps are inside the window. |
+| Nonces kept | 10,000 at a time for each plugin, for verified requests whose timestamps are inside the window. A plugin that fills its own limit is refused without affecting another plugin. |
 | Request deadline | 10 seconds for a request to arrive in full, and 10 seconds of idle time between requests on one connection. The bridge closes the connection after either one. |
 | Connections | 32 open at a time. Further connections wait until one closes. |
 
@@ -100,7 +100,7 @@ The bridge checks a signed request in this order:
 1. The header has the form above, the plugin is one the bridge knows, the plugin is approved, and the signature verifies. If any of these fails, the answer is the same unsigned `401 not_approved`, so a caller can't tell which check failed.
 2. `ts` is within 120 seconds of the bridge's clock. If not, the answer is a signed `401 replay`.
 3. The plugin hasn't used the nonce before inside the window. If it has, the answer is a signed `401 replay`. The bridge records a nonce only after the signature verifies.
-4. The bridge has room to record the nonce. If 10,000 nonces inside the window are already recorded, the answer is a signed `429 rate_limited`.
+4. The bridge has room to record the nonce. If 10,000 of this plugin's nonces inside the window are already recorded, the answer is a signed `429 rate_limited`. Another plugin's nonces don't count toward the limit.
 
 ## Signed answers
 
@@ -149,7 +149,7 @@ An error answer has this body:
 | 404 | `not_found` | Yes | The bridge has no such route. |
 | 405 | `method_not_allowed` | Yes, except on `/v1/hello` | The route takes another method. |
 | 413 | `too_large` | No | The request body is over 64 KiB. |
-| 429 | `rate_limited` | Yes | The nonce cache is full. Try again once older requests leave the window. |
+| 429 | `rate_limited` | Yes | The plugin's nonce cache is full. Try again once its older requests leave the window. |
 | 503 | `unavailable` | Yes | The bridge can't read the app now. See [Unavailable](#unavailable). |
 
 ### Unavailable
@@ -164,7 +164,7 @@ A `503` answer says why the bridge can't read the app, so a client never takes a
 | --- | --- | --- |
 | `full_disk_access` | `false` | The program running the bridge can't read the app's data. The owner turns on Full Disk Access for it, or allows its access to the app's data in Privacy & Security, then quits and reopens it. |
 | `store_missing` | `false` | The app has no data on this Mac yet. |
-| `store_shape` | `false` | A database has a shape this bridge doesn't know, such as after a macOS update. The message names the macOS version and build. |
+| `store_shape` | `false` | A database has a shape this bridge doesn't know, such as after a macOS update, or the bridge can't list the stores folder. The message names the macOS version and build. |
 | `store_busy` | `true` | A database stayed locked for 2 seconds. The same request may succeed soon. |
 | `no_account` | `false` | The app has no account on this Mac. |
 | `not_supported` | `false` | This version of the bridge can't read the app. |
@@ -207,7 +207,7 @@ Any program can answer this route, so a client uses it only to tell whether some
 | `available` | boolean | Whether a read of the app would succeed now. For Reminders, the bridge reads the lists to find out. |
 | `reason` | string or null | The [unavailable reason](#unavailable), or `null` when `available` is `true`. |
 | `message` | string or null | The unavailable message, or `null` when `available` is `true`. |
-| `permissions.fullDiskAccess` | string | `granted`, `denied`, or `unknown` when the app's data folder is missing. For Notes and Voice Memos, always `unknown` in this version. |
+| `permissions.fullDiskAccess` | string | `granted`, `denied`, or `unknown` when the app's data folder is missing. `denied` whenever `reason` is `full_disk_access`, including when the folder lists but a database in it can't be read. For Notes and Voice Memos, always `unknown` in this version. |
 | `permissions.reminders` | string or null | The bridge's access to Reminders through EventKit: `fullAccess`, `writeOnly`, `denied`, `restricted` or `notDetermined`. `null` for other apps. The bridge never asks for access when it answers. |
 | `capabilities` | object | Features that can turn off on their own, each `true` while it works. Empty in this version. |
 
@@ -238,7 +238,7 @@ Any program can answer this route, so a client uses it only to tell whether some
 }
 ```
 
-The bridge reads every `Data-*.sqlite` file in Reminders' stores folder, read only, and answers only when it has read all of them. If a store that holds an account or a list can't be read, the whole answer is `503 unavailable`, never a partial list. The order of accounts and lists carries no meaning.
+The bridge reads every `Data-*.sqlite` file in Reminders' stores folder, read only, and answers only when it has read all of them. If a store that holds an account or a list can't be read, the whole answer is `503 unavailable`, never a partial list. The bridge passes over a store only when its file holds no tables at all, or when it has both list tables and neither holds a live row. A store that lacks one or both tables otherwise, as after a macOS update that renames them, is `store_shape`, and so is a stores folder or entry the bridge can't list or inspect for a reason other than a missing file. The order of accounts and lists carries no meaning.
 
 ### Account fields
 

@@ -103,10 +103,11 @@ final class BridgeCore: Sendable {
                 case .success: nil
                 case .failure(let unavailable): unavailable
                 }
+            let folderAccess: FolderAccess =
+                failure?.reason == .fullDiskAccess ? .denied : Access.folder(reminders.storesFolder)
             return AppStatus(
                 app: app, available: failure == nil, reason: failure?.reason, message: failure?.message,
-                permissions: .init(
-                    fullDiskAccess: Access.folder(reminders.storesFolder), reminders: Access.reminders()),
+                permissions: .init(fullDiskAccess: folderAccess, reminders: Access.reminders()),
                 capabilities: [:])
         case .notes, .voiceMemos:
             let unavailable = messages.notSupported(app)

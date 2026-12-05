@@ -236,6 +236,56 @@ import Testing
     }
 
     @Test(arguments: [
+        "ALTER TABLE ZREMCDBASELIST RENAME TO ZREMCDBASELIST2; ALTER TABLE ZREMCDOBJECT RENAME TO ZREMCDOBJECT2",
+        "ALTER TABLE ZREMCDOBJECT RENAME TO ZREMCDOBJECT2",
+        "ALTER TABLE ZREMCDBASELIST RENAME TO ZREMCDBASELIST2",
+        "DROP TABLE ZREMCDOBJECT",
+    ])
+    func aStoreWithMissingTablesIsNeverPassedOverAsEmpty(change: String) throws {
+        let good = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
+        try good.list(account: try good.account())
+        let renamed = try ReminderStore(folder: stores, name: "Data-local.sqlite", model: .older)
+        try renamed.execute(change)
+
+        #expect(reason { try RemindersReader.fixture(stores).lists() } == .storeShape)
+    }
+
+    @Test func aStoreWithNoTablesOrNoLiveRowsIsPassedOver() throws {
+        let good = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
+        try good.list(account: try good.account())
+        FileManager.default.createFile(atPath: stores.appending(path: "Data-blank.sqlite").path, contents: Data())
+        let tombstones = try ReminderStore(folder: stores, name: "Data-local.sqlite", model: .older)
+        try tombstones.list(account: nil, deleted: true)
+        try tombstones.execute("ALTER TABLE ZREMCDBASELIST DROP COLUMN ZSMARTLISTTYPE")
+
+        #expect(try RemindersReader.fixture(stores).lists().lists.count == 1)
+    }
+
+    @Test func anEntryThatCannotBeInspectedIsUnavailableNotSkipped() throws {
+        let store = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
+        try store.list(account: try store.account())
+        store.close()
+        #expect(chmod(stores.path, 0o400) == 0)
+        defer { chmod(stores.path, 0o700) }
+
+        #expect(reason { try RemindersReader.fixture(stores).lists() } == .fullDiskAccess)
+    }
+
+    @Test func aFailedDirectoryReadIsUnavailableNotAShortList() throws {
+        let store = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
+        try store.list(account: try store.account())
+        #expect(try RemindersReader.fixture(stores).lists().lists.count == 1)
+
+        var reader = RemindersReader.fixture(stores)
+        reader.readEntry = { _ in
+            errno = EIO
+            return nil
+        }
+
+        #expect(reason { try reader.lists() } == .storeShape)
+    }
+
+    @Test(arguments: [
         "UPDATE ZREMCDBASELIST SET Z_ENT = 99",
         "UPDATE ZREMCDBASELIST SET ZSHARINGSTATUS = 'shared'",
         "UPDATE ZREMCDBASELIST SET ZISGROUP = 7",

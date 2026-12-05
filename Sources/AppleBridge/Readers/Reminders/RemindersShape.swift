@@ -55,13 +55,20 @@ struct RemindersShape {
         )
     }
 
-    // Whether a store whose shape failed holds nothing a reader could miss: no list and no object rows.
-    static func holdsNoRows(_ database: ReadOnlyDatabase) throws -> Bool {
+    // Whether a store whose shape failed holds nothing a reader could miss: no tables at all, or both
+    // list tables present with no live row in either. A store missing only some tables is not one.
+    static func holdsNothingToRead(_ database: ReadOnlyDatabase) throws -> Bool {
         let tables = Set(
-            try database.rows("SELECT name FROM sqlite_master WHERE type = 'table'").compactMap(\.first?.text))
-        for table in ["ZREMCDBASELIST", "ZREMCDOBJECT"] where tables.contains(table) {
-            let count = try database.rows("SELECT count(*) FROM \(table)").first?.first?.integer ?? 1
-            if count != 0 { return false }
+            try database.rows(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'"
+            ).compactMap(\.first?.text))
+        if tables.isEmpty { return true }
+        let listTables = ["ZREMCDBASELIST", "ZREMCDOBJECT"]
+        guard listTables.allSatisfy(tables.contains) else { return false }
+        for table in listTables {
+            let live = try columns(of: table, in: database).contains("ZMARKEDFORDELETION")
+            let sql = "SELECT count(*) FROM \(table)" + (live ? " WHERE coalesce(ZMARKEDFORDELETION, 0) = 0" : "")
+            if (try database.rows(sql).first?.first?.integer ?? 1) != 0 { return false }
         }
         return true
     }

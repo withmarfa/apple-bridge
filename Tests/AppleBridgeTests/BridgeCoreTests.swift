@@ -263,13 +263,53 @@ struct ErrorReply: Decodable, Equatable {
         #expect(error(full) == "rate_limited")
         #expect(isSigned(full, signed))
     }
+
+    @Test func aPluginThatFillsItsNonceCacheLeavesAnotherServed() async throws {
+        let stores = try temporary.folder("Stores")
+        let core = Self.makeCore(home: home, stores: stores, nonces: NonceCache(capacity: 2))
+        for _ in 0..<2 {
+            let (answer, _) = await send("/v1/status", core: core)
+            #expect(answer.status == 200)
+        }
+        let (full, _) = await send("/v1/status", core: core)
+        #expect(full.status == 429)
+
+        let (other, signed) = await send("/v1/status", plugin: .appleNotes, key: notesKey, core: core)
+        #expect(other.status == 200)
+        #expect(isSigned(other, signed, key: notesKey))
+    }
+
+    @Test func statusDeniesFullDiskAccessWhenTheReadWasDeniedInsideAListableFolder() async throws {
+        let stores = try temporary.folder("Stores")
+        let store = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
+        try store.list(account: try store.account())
+        store.close()
+        #expect(chmod(store.url.path, 0o000) == 0)
+        defer { chmod(store.url.path, 0o600) }
+        let core = Self.makeCore(home: home, stores: stores)
+
+        let (answer, _) = await send("/v1/status", core: core)
+
+        let status = try JSONDecoder().decode(AppStatus.self, from: answer.body)
+        #expect(status.reason == .fullDiskAccess)
+        #expect(status.permissions.fullDiskAccess == .denied)
+        #expect(Access.folder(stores) == .granted)
+    }
 }
 
 @Suite struct NonceCacheTests {
+    @Test func eachPluginHasItsOwnCapacity() {
+        let cache = NonceCache(capacity: 1, window: 120)
+        #expect(cache.record(plugin: "p", nonce: "a", timestamp: 1000, now: 1000) == .recorded)
+        #expect(cache.record(plugin: "p", nonce: "b", timestamp: 1000, now: 1000) == .full)
+        #expect(cache.record(plugin: "q", nonce: "a", timestamp: 1000, now: 1000) == .recorded)
+        #expect(cache.record(plugin: "q", nonce: "a", timestamp: 1000, now: 1000) == .reused)
+    }
+
     @Test func dropsOnlyNoncesOutsideTheWindow() {
         let cache = NonceCache(capacity: 2, window: 120)
         #expect(cache.record(plugin: "p", nonce: "a", timestamp: 1000, now: 1000) == .recorded)
-        #expect(cache.record(plugin: "q", nonce: "a", timestamp: 1000, now: 1000) == .recorded)
+        #expect(cache.record(plugin: "p", nonce: "c", timestamp: 1000, now: 1000) == .recorded)
         #expect(cache.record(plugin: "p", nonce: "a", timestamp: 1000, now: 1000) == .reused)
         #expect(cache.record(plugin: "p", nonce: "b", timestamp: 1100, now: 1100) == .full)
         #expect(cache.record(plugin: "p", nonce: "b", timestamp: 1121, now: 1121) == .recorded)
