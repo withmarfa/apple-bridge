@@ -1,0 +1,55 @@
+name: AppleBridgeDevelopment
+options:
+  deploymentTarget:
+    macOS: "27.0"
+  createIntermediateGroups: true
+packages:
+  AppleBridge:
+    path: ..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "27.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEAD_CODE_STRIPPING: YES
+targets:
+  AppleBridgeDevelopment:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+    dependencies:
+      - package: AppleBridge
+        product: AppleBridge
+      - target: apple-bridge
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+    settings:
+      base:
+        PRODUCT_NAME: Apple Bridge (Development)
+        PRODUCT_BUNDLE_IDENTIFIER: so.marfa.apple-bridge-dev
+        CODE_SIGN_ENTITLEMENTS: AppleBridgeDevelopment.entitlements
+        ENABLE_APP_SANDBOX: NO
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Apple Bridge (Development)
+        INFOPLIST_KEY_LSUIElement: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSRemindersFullAccessUsageDescription: >-
+          Apple Bridge reads your reminders for the Marfa plugins you approve.
+  apple-bridge:
+    type: tool
+    platform: macOS
+    sources:
+      - path: ../Sources/AppleBridgeCLI
+    dependencies:
+      - package: AppleBridge
+        product: AppleBridge
+    settings:
+      base:
+        PRODUCT_NAME: apple-bridge
+        SKIP_INSTALL: YES

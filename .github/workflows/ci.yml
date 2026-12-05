@@ -152,16 +152,15 @@ jobs:
           fi
           exit "${tested}"
 
-      # A step of its own, so the development app is built once `App/project.yml` exists, with no change here.
+      # Not `-alltargets` with `SYMROOT`: with package dependencies, Xcode 27.2 passes an empty index store path to clang.
       - name: Build the app, signed ad hoc
-        if: ${{ hashFiles('App/project.yml') != '' }}
         working-directory: App
         run: |
           brew install xcodegen
           xcodegen generate --quiet
-          projects=(./*.xcodeproj)
-          xcodebuild -quiet -project "${projects[0]}" -alltargets -configuration Debug \
-            SYMROOT="${RUNNER_TEMP}/app" CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES build
+          xcodebuild -quiet -project AppleBridgeDevelopment.xcodeproj -scheme AppleBridgeDevelopment \
+            -destination 'platform=macOS' -configuration Debug -derivedDataPath "${RUNNER_TEMP}/app" \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES build
 
       - name: Keep the logs of a failed run
         if: ${{ failure() }}
