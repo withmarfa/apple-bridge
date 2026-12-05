@@ -38,8 +38,9 @@ final class RunningBridge: Sendable {
     }
 }
 
-// Speaks raw HTTP/1.1 over a socket, so a test can send what no HTTP client would.
-final class RawConnection {
+// Speaks raw HTTP/1.1 over a socket, so a test can send what no HTTP client would. Used by one task
+// at a time.
+final class RawConnection: @unchecked Sendable {
     private var descriptor: Int32
 
     init(port: Int, receiveTimeout: Duration = .seconds(5)) throws {
@@ -92,7 +93,27 @@ final class RawConnection {
 
     // One response, read until its body is complete or the server closes the connection; `nil` when
     // nothing arrived before the receive timeout or the close.
-    func receive() -> RawResponse? {
+    func receive() async -> RawResponse? {
+        await Self.blocking { self.receiveNow() }
+    }
+
+    // Whether the server closed the connection, waiting up to the receive timeout.
+    func isClosed() async -> Bool {
+        await Self.blocking {
+            var byte: UInt8 = 0
+            return recv(self.descriptor, &byte, 1, 0) == 0
+        }
+    }
+
+    // A blocking read on the cooperative pool holds a thread the server needs to answer; with few
+    // cores, as on CI, the read then waits out its timeout and shutdown drops unserved connections.
+    private static func blocking<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: work()) }
+        }
+    }
+
+    private func receiveNow() -> RawResponse? {
         var received: [UInt8] = []
         var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
@@ -102,15 +123,9 @@ final class RawConnection {
             received += buffer[..<count]
         }
     }
-
-    // Whether the server closed the connection, waiting up to the receive timeout.
-    func isClosed() -> Bool {
-        var byte: UInt8 = 0
-        return recv(descriptor, &byte, 1, 0) == 0
-    }
 }
 
-struct RawResponse {
+struct RawResponse: Sendable {
     let status: Int
     let headers: [(String, String)]
     let body: Data

@@ -42,10 +42,10 @@ import Testing
         await bridge.stop()
     }
 
-    private func exchange(_ port: Int, _ request: String) throws -> RawResponse? {
+    private func exchange(_ port: Int, _ request: String) async throws -> RawResponse? {
         let connection = try RawConnection(port: port)
         try connection.send(request)
-        return connection.receive()
+        return await connection.receive()
     }
 
     @Test func aSignedReadWorksOverHTTP() async throws {
@@ -102,7 +102,7 @@ import Testing
     @Test func helloOverRawHTTP() async throws {
         try await withBridge { bridge in
             let response = try #require(
-                try exchange(bridge.port, "GET /v1/hello HTTP/1.1\r\nHost: 127.0.0.1:\(bridge.port)\r\n\r\n"))
+                try await exchange(bridge.port, "GET /v1/hello HTTP/1.1\r\nHost: 127.0.0.1:\(bridge.port)\r\n\r\n"))
             #expect(response.status == 200)
             #expect(response.header("Content-Type") == "application/json")
             #expect(response.header("Cache-Control") == "no-store")
@@ -114,7 +114,7 @@ import Testing
         try await withBridge { bridge in
             for origin in ["http://example.com", "null", "http://127.0.0.1:\(bridge.port)"] {
                 let response = try #require(
-                    try exchange(
+                    try await exchange(
                         bridge.port,
                         "GET /v1/hello HTTP/1.1\r\nHost: 127.0.0.1:\(bridge.port)\r\nOrigin: \(origin)\r\n\r\n"))
                 #expect(response.status == 403)
@@ -132,7 +132,7 @@ import Testing
                 ["127.0.0.1:\(port)", "evil.example"], ["[::1]:\(port)"],
             ] {
                 let headerLines = hosts.map { "Host: \($0)\r\n" }.joined()
-                let response = try #require(try exchange(port, "GET /v1/hello HTTP/1.1\r\n\(headerLines)\r\n"))
+                let response = try #require(try await exchange(port, "GET /v1/hello HTTP/1.1\r\n\(headerLines)\r\n"))
                 #expect(response.status == 403, "\(hosts)")
                 #expect(response.error == "forbidden_origin")
             }
@@ -149,7 +149,7 @@ import Testing
                 "http://127.0.0.1:\(port)/v1/hello", "http://evil.example/v1/hello", "*", "v1/hello",
             ] {
                 let response = try #require(
-                    try exchange(port, "GET \(target) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n"), "\(target)")
+                    try await exchange(port, "GET \(target) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n"), "\(target)")
                 #expect(response.status == 400, "\(target)")
                 // NIO's parser refuses some targets itself; Hummingbird then answers an empty 400.
                 #expect(response.error == "bad_target" || response.body.isEmpty, "\(target)")
@@ -171,7 +171,7 @@ import Testing
                 ("GET /v1/hello HTTP/1.0\r\n\(host)\r\n", 400, "bad_request"),
             ]
             for (request, status, code) in cases {
-                let response = try #require(try exchange(port, request))
+                let response = try #require(try await exchange(port, request))
                 #expect(response.status == status, "\(request)")
                 #expect(response.error == code, "\(request)")
                 #expect(response.header("Connection") == "close")
@@ -186,7 +186,7 @@ import Testing
             {
                 let connection = try RawConnection(port: port)
                 try connection.send("POST /v1/status HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\(lengths)\r\nx")
-                #expect(connection.receive()?.status == 400)
+                #expect(await connection.receive()?.status == 400)
             }
         }
     }
@@ -196,7 +196,7 @@ import Testing
             let connection = try RawConnection(port: bridge.port)
             for _ in 0..<3 {
                 try connection.send("GET /v1/hello HTTP/1.1\r\nHost: 127.0.0.1:\(bridge.port)\r\n\r\n")
-                #expect(connection.receive()?.status == 200)
+                #expect(await connection.receive()?.status == 200)
             }
         }
     }
@@ -207,13 +207,13 @@ import Testing
             let slow = try RawConnection(port: bridge.port, receiveTimeout: .seconds(5))
             try slow.send("GET /v1/hello HTTP/1.1\r\n")
             let start = ContinuousClock.now
-            #expect(slow.isClosed())
+            #expect(await slow.isClosed())
             #expect(ContinuousClock.now - start < .seconds(4))
 
             let idle = try RawConnection(port: bridge.port, receiveTimeout: .seconds(5))
             try idle.send("GET /v1/hello HTTP/1.1\r\nHost: 127.0.0.1:\(bridge.port)\r\n\r\n")
-            #expect(idle.receive()?.status == 200)
-            #expect(idle.isClosed())
+            #expect(await idle.receive()?.status == 200)
+            #expect(await idle.isClosed())
         }
     }
 
@@ -224,15 +224,15 @@ import Testing
             let first = try RawConnection(port: port)
             let second = try RawConnection(port: port)
             try first.send("GET /v1/hello HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n")
-            #expect(first.receive()?.status == 200)
+            #expect(await first.receive()?.status == 200)
             try second.send("GET /v1/hello HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n")
-            #expect(second.receive()?.status == 200)
+            #expect(await second.receive()?.status == 200)
 
             let third = try RawConnection(port: port, receiveTimeout: .milliseconds(500))
             try third.send("GET /v1/hello HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n")
-            #expect(third.receive() == nil)
+            #expect(await third.receive() == nil)
             first.close()
-            let answer = third.receiveAgain(attempts: 10)
+            let answer = await third.receiveAgain(attempts: 10)
             #expect(answer?.status == 200)
         }
     }
@@ -274,9 +274,9 @@ import Testing
 
 extension RawConnection {
     // Keeps reading through receive timeouts, for an answer that is expected but delayed.
-    func receiveAgain(attempts: Int) -> RawResponse? {
+    func receiveAgain(attempts: Int) async -> RawResponse? {
         for _ in 0..<attempts {
-            if let response = receive() { return response }
+            if let response = await receive() { return response }
         }
         return nil
     }
