@@ -1,0 +1,74 @@
+import Foundation
+
+enum Answer {
+    static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }
+
+    static func errorBody(code: String, message: String) -> Data {
+        encode(ErrorBody(error: code, message: message))
+    }
+
+    static func unavailableBody(_ unavailable: Unavailable) -> Data {
+        encode(
+            UnavailableBody(
+                error: "unavailable", reason: unavailable.reason.rawValue, message: unavailable.message,
+                retry: unavailable.retry))
+    }
+
+    static func encode(_ value: some Encodable) -> Data {
+        // Every value encoded here is built from strings, numbers and booleans, which always encode.
+        (try? encoder().encode(value)) ?? Data(#"{"error":"internal"}"#.utf8)
+    }
+
+    private struct ErrorBody: Encodable {
+        let error: String
+        let message: String
+    }
+
+    private struct UnavailableBody: Encodable {
+        let error: String
+        let reason: String
+        let message: String
+        let retry: Bool
+    }
+}
+
+struct Hello: Codable, Equatable {
+    let bridge: String
+    let `protocol`: Int
+}
+
+/// What the bridge can tell a plugin about its app, from `GET /v1/status`.
+public struct AppStatus: Sendable, Equatable, Codable {
+    public struct Permissions: Sendable, Equatable, Codable {
+        public let fullDiskAccess: FolderAccess
+        public let reminders: RemindersAuthorization?
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(fullDiskAccess, forKey: .fullDiskAccess)
+            try container.encode(reminders, forKey: .reminders)
+        }
+    }
+
+    public let app: BridgedApp
+    public let available: Bool
+    public let reason: Unavailable.Reason?
+    public let message: String?
+    public let permissions: Permissions
+    /// Features that can turn off on their own, each `true` while it works; empty in this version.
+    public let capabilities: [String: Bool]
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(app, forKey: .app)
+        try container.encode(available, forKey: .available)
+        try container.encode(reason, forKey: .reason)
+        try container.encode(message, forKey: .message)
+        try container.encode(permissions, forKey: .permissions)
+        try container.encode(capabilities, forKey: .capabilities)
+    }
+}

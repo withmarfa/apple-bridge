@@ -1,5 +1,168 @@
 # Apple bridge
 
-The Apple bridge is a Swift package that lets Marfa plugins read Apple's apps on a Mac. It holds Full Disk Access and Apple's permissions, and serves each plugin the owner approves its one app over a local port.
+The Apple bridge lets Marfa plugins read Apple's apps on a Mac. It runs as a menu bar app that holds Full Disk Access and Apple's permissions, and serves each plugin the owner approves, and only that plugin's one app, over a port on `127.0.0.1`.
 
-This repository is under construction.
+Marfa's connectors run in a sandbox that can't read Apple's databases or ask for Apple's permissions. The bridge is the one program that can, so the owner grants those permissions once, to the bridge, and decides which plugins may use them.
+
+This repository holds:
+
+- `AppleBridge`, a Swift library with the server, the request signing, the approvals, the permission checks and the readers.
+- `apple-bridge`, a command-line tool that approves and revokes plugins and reports the bridge's status.
+- A development menu bar app in `App/`, which runs the server.
+
+The wire protocol is in [docs/protocol.md](docs/protocol.md).
+
+## Status
+
+The bridge is in early development and targets macOS 27 only.
+
+- Reminders: the bridge reads accounts and lists, read only. It doesn't read reminders yet.
+- Notes and Voice Memos: a plugin can be approved, and the bridge answers that it can't read the app yet.
+- The development app is built and signed locally. It isn't notarized or released as an app.
+- The Marfa plugins that use the bridge aren't released yet.
+
+## Threat model
+
+The bridge protects the owner's Apple data from other programs that can reach `127.0.0.1`.
+
+- **Another plugin's connector is the main threat.** Every Marfa connector on a Mac runs in the same connector host, and its sandbox lets a connector open TCP connections to `127.0.0.1`. It can't read files, read another connector's settings, or listen on a TCP port. So a connector can call the bridge, and the per-plugin key is what keeps it out: each key reaches only its own plugin's app, and the bridge refuses a request it can't verify.
+- **A program that takes the port while the bridge is down** could answer in its place. The bridge signs every answer to a verified request with the same key, so a plugin can tell a real answer from a forged one. A forged refusal can only stop a plugin's runs, never feed it data.
+- **Web pages** are refused: the bridge refuses any request with an `Origin` header or with a `Host` header other than `127.0.0.1:<port>`.
+- **The key also sits on the Marfa server,** as a secret setting of the plugin, sealed by Marfa. Anyone who can read that secret can call the bridge as that plugin.
+- **The bridge doesn't protect against programs that run as the same macOS user** with access to its files. Such a program can read the keys in the bridge's folder, or read Apple's data the same way the bridge does.
+
+The bridge reads Apple's databases read only, logs no item's content and no key, and sends nothing anywhere.
+
+## Build the package
+
+You need Xcode 27 on macOS 27.
+
+```sh
+swift build
+swift test
+```
+
+The tests use synthetic databases in a temporary folder. They never read Apple's real data, use the login keychain, or raise a permission prompt.
+
+## Build the development app
+
+The app's Xcode project is generated from `App/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+1. Install XcodeGen:
+
+   ```sh
+   brew install xcodegen
+   ```
+
+1. Generate the project:
+
+   ```sh
+   cd App
+   xcodegen generate
+   ```
+
+1. Find your Apple Development signing identity and its team:
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+   Use the identity's SHA-1 hash, and the team ID in its certificate.
+
+1. Build the app, signed with your identity. Sign it with the same identity every time, so macOS keeps the app's permissions across builds:
+
+   ```sh
+   xcodebuild -project AppleBridgeDevelopment.xcodeproj -scheme AppleBridgeDevelopment \
+     -configuration Debug -derivedDataPath build \
+     CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=IDENTITY_SHA1 DEVELOPMENT_TEAM=TEAM_ID build
+   ```
+
+   Replace `IDENTITY_SHA1` and `TEAM_ID` with your own. `project.yml` names no team, so a build without these settings is signed ad hoc, and macOS asks for the permissions again after every build.
+
+1. Move `build/Build/Products/Debug/Apple Bridge WithMarfa (Dev).app` to `/Applications`.
+
+The app is a menu bar app with no Dock icon. The command-line tool is inside it, at `Contents/Helpers/apple-bridge`. To run the tool from a shell, link it onto your `PATH`:
+
+```sh
+ln -s "/Applications/Apple Bridge WithMarfa (Dev).app/Contents/Helpers/apple-bridge" ~/.local/bin/apple-bridge
+```
+
+## Set up the bridge
+
+1. Open Apple Bridge WithMarfa (Dev). Its menu shows each permission, the port, the approved plugins and whether it can read Reminders' data.
+1. In the menu, choose **Full Disk Access** to open System Settings, and turn on Full Disk Access for Apple Bridge WithMarfa (Dev).
+1. Quit the bridge from its menu and open it again, so the permission takes effect.
+1. To let the bridge use Reminders through Apple's own interface later, choose **Request Reminders Access**. This is the only place the bridge asks for a permission.
+1. To start the bridge when you log in, turn on **Open at Login** in its menu.
+
+## Approve a plugin
+
+`apple-bridge approve` makes a new key for a plugin, prints it once on standard output, and prints nothing else there. Pipe it straight into Marfa, so the key never appears on screen or in your shell's history:
+
+```sh
+apple-bridge approve apple-reminders | marfa plugins secret apple-reminders apple_bridge_key
+```
+
+The bridge accepts the key at once, with no restart. Approving a plugin again replaces its key, and the old key stops working.
+
+The plugins the bridge can approve, and the one app each may reach:
+
+| Plugin | App |
+| --- | --- |
+| `apple-reminders` | Reminders |
+| `apple-notes` | Notes |
+| `apple-voice-memos` | Voice Memos |
+
+## Revoke a plugin
+
+```sh
+apple-bridge revoke apple-reminders
+```
+
+The bridge refuses the plugin's next request. To stop Marfa from trying, clear the secret too:
+
+```sh
+marfa plugins secret apple-reminders apple_bridge_key --clear
+```
+
+## Command-line reference
+
+| Command | What it does |
+| --- | --- |
+| `apple-bridge approve <plugin>` | Makes a new key for the plugin and prints it on standard output. |
+| `apple-bridge revoke <plugin>` | Deletes the plugin's key. |
+| `apple-bridge plugins` | Lists every plugin, its app, and whether and when it was approved. Prints no key. |
+| `apple-bridge status` | Shows the bridge's folder, the port, the approved plugins, whether the bridge is running, and for each approved plugin what the bridge would answer it. Exits 1 if the bridge isn't running or an approved plugin's app is unavailable. |
+| `apple-bridge port` | Prints the port. |
+| `apple-bridge port <n>` | Sets the port, from 1024 to 65535. The bridge uses it the next time it starts. |
+| `apple-bridge serve` | Runs the server in the foreground, until you press Control-C. For development: it has the permissions of the program it runs in. |
+| `apple-bridge help` | Prints the usage. |
+
+The tool exits 0 on success, 1 on a failure, and 2 on a usage error. Messages go to standard error.
+
+## Files
+
+The bridge keeps its files in `~/Library/Application Support/WithMarfa/Apple Bridge/`, a folder only you can open (mode 0700):
+
+| File | What it holds |
+| --- | --- |
+| `plugins.json` | Each approved plugin, its key and when it was approved. Mode 0600. |
+| `bridge.json` | The port. Mode 0600. |
+
+The tool writes these files atomically, and refuses to overwrite a file it can't read, so a hand-edited mistake is never lost. The app only reads them.
+
+To use another folder, such as for tests, set `APPLE_BRIDGE_HOME` to its path.
+
+## Check the reader against your own Reminders
+
+A test checks the Reminders reader against the real databases on your Mac. It reads them read only and prints counts only, never a name. It's skipped unless you ask for it, and never runs in CI. The terminal that runs it needs Full Disk Access.
+
+```sh
+APPLE_BRIDGE_REAL_STORE=1 swift test --filter RealStoreTests
+```
+
+To compare the counts with what Reminders shows, set `APPLE_BRIDGE_REAL_STORE_EXPECT` to the counts you expect, such as `lists=6,groups=3,smart=13`.
+
+## License
+
+[Apache License 2.0](LICENSE)

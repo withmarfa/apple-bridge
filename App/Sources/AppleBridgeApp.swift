@@ -1,0 +1,59 @@
+import AppleBridge
+import SwiftUI
+
+@main
+struct AppleBridgeApp: App {
+    @State private var bridge = BridgeModel()
+
+    var body: some Scene {
+        MenuBarExtra("Apple Bridge", systemImage: "point.3.connected.trianglepath.dotted") {
+            BridgeMenu(bridge: bridge)
+        }
+        .menuBarExtraStyle(.menu)
+    }
+}
+
+struct BridgeMenu: View {
+    let bridge: BridgeModel
+
+    var body: some View {
+        Text(bridge.serverDescription)
+        if bridge.canRestart {
+            Button("Try Again") { bridge.restart() }
+        }
+
+        Divider()
+        Section("Permissions") {
+            Button("Full Disk Access: \(bridge.fullDiskAccessDescription)") {
+                bridge.openPrivacyPane(.fullDiskAccess)
+            }
+            Button("Reminders: \(bridge.remindersDescription)") {
+                bridge.openPrivacyPane(.reminders)
+            }
+            if bridge.remindersAccess == .notDetermined {
+                Button("Request Reminders Access") { bridge.requestRemindersAccess() }
+            }
+        }
+
+        Divider()
+        Section("Reminders Data") {
+            Text(bridge.storeDescription)
+            Button("Check Again") { bridge.checkStores() }
+        }
+
+        Divider()
+        Section("Approved Plugins") {
+            if bridge.approvedPlugins.isEmpty {
+                Text("None")
+            }
+            ForEach(bridge.approvedPlugins, id: \.self) { plugin in
+                Text(plugin.rawValue)
+            }
+        }
+
+        Divider()
+        Toggle("Open at Login", isOn: Binding(get: { bridge.opensAtLogin }, set: { bridge.setOpensAtLogin($0) }))
+        Button("Quit Apple Bridge") { NSApplication.shared.terminate(nil) }
+            .keyboardShortcut("q")
+    }
+}

@@ -1,0 +1,9 @@
+import os
+
+// Never an item's content or a key: names, counts and reasons only.
+enum Log {
+    static let subsystem = "so.marfa.apple-bridge"
+    static let server = Logger(subsystem: subsystem, category: "server")
+    static let auth = Logger(subsystem: subsystem, category: "auth")
+    static let reminders = Logger(subsystem: subsystem, category: "reminders")
+}

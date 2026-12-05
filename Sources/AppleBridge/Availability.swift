@@ -1,0 +1,80 @@
+import Foundation
+
+/// Why the bridge cannot read an app now, kept apart from an empty answer.
+public struct Unavailable: Error, Sendable, Equatable {
+    public enum Reason: String, Sendable, Codable {
+        case fullDiskAccess = "full_disk_access"
+        case storeMissing = "store_missing"
+        case storeShape = "store_shape"
+        case storeBusy = "store_busy"
+        case noAccount = "no_account"
+        case notSupported = "not_supported"
+    }
+
+    public let reason: Reason
+    public let message: String
+
+    /// Whether the same request may succeed soon with nothing changed.
+    public var retry: Bool { reason == .storeBusy }
+
+    public init(_ reason: Reason, message: String) {
+        self.reason = reason
+        self.message = message
+    }
+}
+
+/// The words of each ``Unavailable`` answer, naming the program that holds the permissions.
+public struct AvailabilityMessages: Sendable {
+    public let programName: String
+
+    public init(programName: String) {
+        self.programName = programName
+    }
+
+    func fullDiskAccess(_ app: BridgedApp) -> Unavailable {
+        Unavailable(
+            .fullDiskAccess,
+            message: "The bridge can't read \(app.displayName)' data. Turn on Full Disk Access for \(programName) "
+                + "in System Settings > Privacy & Security > Full Disk Access, or allow its access to "
+                + "\(app.displayName)' app data in Privacy & Security, then quit and reopen the bridge."
+        )
+    }
+
+    func storeMissing(_ app: BridgedApp) -> Unavailable {
+        Unavailable(
+            .storeMissing,
+            message: "\(app.displayName) has no data on this Mac yet. Open \(app.displayName) once, then try again.")
+    }
+
+    func storeShape(_ app: BridgedApp) -> Unavailable {
+        Unavailable(
+            .storeShape,
+            message: "\(app.displayName)' database has a shape this bridge doesn't know (\(Self.systemVersion)). "
+                + "Update the bridge.")
+    }
+
+    func storeBusy(_ app: BridgedApp) -> Unavailable {
+        Unavailable(.storeBusy, message: "\(app.displayName)' database is busy. Try again in a moment.")
+    }
+
+    func noAccount(_ app: BridgedApp) -> Unavailable {
+        Unavailable(
+            .noAccount,
+            message: "\(app.displayName) has no account on this Mac. Sign in to iCloud or add an account in "
+                + "\(app.displayName), then try again.")
+    }
+
+    func notSupported(_ app: BridgedApp) -> Unavailable {
+        Unavailable(.notSupported, message: "This version of the bridge can't read \(app.displayName) yet.")
+    }
+
+    static let systemVersion: String = {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        var size = 0
+        sysctlbyname("kern.osversion", nil, &size, nil, 0)
+        var build = [CChar](repeating: 0, count: max(size, 1))
+        sysctlbyname("kern.osversion", &build, &size, nil, 0)
+        let buildText = String(decoding: build.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return "macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion), build \(buildText)"
+    }()
+}
