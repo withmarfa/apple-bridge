@@ -165,7 +165,7 @@ A `503` answer says why the bridge can't read the app, so a client never takes a
 | `full_disk_access` | `false` | The program running the bridge can't read the app's data. The owner turns on Full Disk Access for it, or allows its access to the app's data in Privacy & Security, then quits and reopens it. |
 | `store_missing` | `false` | The app has no data on this Mac yet. |
 | `store_shape` | `false` | A database has a shape this bridge doesn't know, such as after a macOS update, or the bridge can't list the stores folder for a reason other than permission. The message names the macOS version and build. |
-| `store_busy` | `true` | A database stayed locked for 2 seconds. The same request may succeed soon. |
+| `store_busy` | `true` | A database stayed locked for 2 seconds, or a store file vanished while the bridge was reading, as when macOS replaces its stores. The same request may succeed soon. |
 | `no_account` | `false` | The app has no account on this Mac. |
 | `not_supported` | `false` | This version of the bridge can't read the app. |
 
@@ -238,7 +238,7 @@ Any program can answer this route, so a client uses it only to tell whether some
 }
 ```
 
-The bridge reads every `Data-*.sqlite` file in Reminders' stores folder, read only, and answers only when it has read all of them. If a store that holds an account or a list can't be read, the whole answer is `503 unavailable`, never a partial list. The bridge passes over a store only when its file holds no tables at all, or when it has both list tables and neither holds a live row. A store that has tables but lacks one or both list tables, as after a macOS update that renames them, is `store_shape`. So is a stores folder or entry the bridge can't list or inspect, unless the file is missing or permission is refused, which is `full_disk_access`. The order of accounts and lists carries no meaning.
+The bridge reads every `Data-*.sqlite` file in Reminders' stores folder, read only, and answers only when it has read all of them. If a store that holds an account or a list can't be read, the whole answer is `503 unavailable`, never a partial list. The bridge passes over a store only when its file holds no tables at all, or when every table other than Core Data's own (`Z_PRIMARYKEY`, `Z_METADATA` and `Z_MODELCACHE`) is empty. A single row anywhere else, even one marked for deletion or in a table the bridge doesn't know, means the bridge doesn't pass the store over, so a store of the wrong shape that holds one is `store_shape`. A store file that disappears between the bridge listing the folder and inspecting it, as when macOS replaces its stores, is `store_busy`, so the same request may succeed soon. A stores folder or entry the bridge can't list or inspect is `store_shape`, unless the folder is missing, which is `store_missing`, or permission is refused, which is `full_disk_access`. The order of accounts and lists carries no meaning.
 
 ### Account fields
 

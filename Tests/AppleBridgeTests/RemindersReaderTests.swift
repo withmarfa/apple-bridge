@@ -241,24 +241,82 @@ import Testing
         "ALTER TABLE ZREMCDBASELIST RENAME TO ZREMCDBASELIST2",
         "DROP TABLE ZREMCDOBJECT",
     ])
-    func aStoreWithMissingTablesIsNeverPassedOverAsEmpty(change: String) throws {
+    func aStoreWithMissingTablesAndRowsIsNeverPassedOver(change: String) throws {
         let good = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
         try good.list(account: try good.account())
         let renamed = try ReminderStore(folder: stores, name: "Data-local.sqlite", model: .older)
+        try renamed.list(account: try renamed.account())
         try renamed.execute(change)
 
         #expect(reason { try RemindersReader.fixture(stores).lists() } == .storeShape)
     }
 
-    @Test func aStoreWithNoTablesOrNoLiveRowsIsPassedOver() throws {
+    @Test func aStoreWithNoTablesOrOnlyEmptyTablesIsPassedOver() throws {
         let good = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
         try good.list(account: try good.account())
         FileManager.default.createFile(atPath: stores.appending(path: "Data-blank.sqlite").path, contents: Data())
-        let tombstones = try ReminderStore(folder: stores, name: "Data-local.sqlite", model: .older)
-        try tombstones.list(account: nil, deleted: true)
-        try tombstones.execute("ALTER TABLE ZREMCDBASELIST DROP COLUMN ZSMARTLISTTYPE")
+        let empty = try ReminderStore(folder: stores, name: "Data-local.sqlite", model: .older)
+        try empty.execute("ALTER TABLE ZREMCDBASELIST DROP COLUMN ZSMARTLISTTYPE")
 
         #expect(try RemindersReader.fixture(stores).lists().lists.count == 1)
+    }
+
+    @Test func aStoreHoldingOnlyADeletedAccountIsNeverPassedOver() throws {
+        let good = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
+        try good.list(account: try good.account())
+        let odd = try ReminderStore(folder: stores, name: "Data-local.sqlite", model: .older)
+        try odd.account(deleted: true)
+        try odd.execute("ALTER TABLE ZREMCDBASELIST DROP COLUMN ZSMARTLISTTYPE")
+
+        #expect(reason { try RemindersReader.fixture(stores).lists() } == .storeShape)
+    }
+
+    @Test func aStoreHoldingOnlyDeletedListsIsNeverPassedOver() throws {
+        let good = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
+        try good.list(account: try good.account())
+        let odd = try ReminderStore(folder: stores, name: "Data-local.sqlite", model: .older)
+        try odd.list(account: nil, deleted: true)
+        try odd.execute("ALTER TABLE ZREMCDBASELIST DROP COLUMN ZSMARTLISTTYPE")
+
+        #expect(reason { try RemindersReader.fixture(stores).lists() } == .storeShape)
+    }
+
+    @Test func aRowInATableOfAnUnknownNameIsNeverPassedOver() throws {
+        let good = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
+        try good.list(account: try good.account())
+        let odd = try ReminderStore(folder: stores, name: "Data-local.sqlite", model: .older)
+        try odd.execute(
+            "CREATE TABLE ZREMCDNEWLIST (Z_PK INTEGER PRIMARY KEY, ZNAME VARCHAR); "
+                + "INSERT INTO ZREMCDNEWLIST (ZNAME) VALUES ('Synthetic'); "
+                + "ALTER TABLE ZREMCDBASELIST DROP COLUMN ZSMARTLISTTYPE")
+
+        #expect(reason { try RemindersReader.fixture(stores).lists() } == .storeShape)
+    }
+
+    @Test func aStoreFileThatVanishesAfterListingIsStoreBusy() throws {
+        let good = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
+        try good.list(account: try good.account())
+        let replaced = try ReminderStore(folder: stores, name: "Data-local.sqlite")
+        try replaced.list(account: try replaced.account())
+        #expect(try RemindersReader.fixture(stores).lists().lists.count == 2)
+
+        var reader = RemindersReader.fixture(stores)
+        let folder = stores
+        reader.readEntry = { directory in
+            guard let entry = readdir(directory) else { return nil }
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
+                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            if name == "Data-local.sqlite" {
+                let path = folder.appending(path: name).path
+                rename(path, path + ".moved")
+            }
+            return entry
+        }
+
+        let error = #expect(throws: Unavailable.self) { try reader.lists() }
+        #expect(error?.reason == .storeBusy)
+        #expect(error?.retry == true)
     }
 
     @Test func anEntryThatCannotBeInspectedIsUnavailableNotSkipped() throws {

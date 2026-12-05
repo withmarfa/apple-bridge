@@ -55,19 +55,16 @@ struct RemindersShape {
         )
     }
 
-    // A store lacking either list table may hold its lists under another name, so it never counts as empty.
+    static let bookkeepingTables: Set<String> = ["Z_PRIMARYKEY", "Z_METADATA", "Z_MODELCACHE"]
+
+    // A store of unknown shape may be passed over only when no table besides Core Data's own holds a row.
     static func holdsNothingToRead(_ database: ReadOnlyDatabase) throws -> Bool {
-        let tables = Set(
-            try database.rows(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'"
-            ).compactMap(\.first?.text))
-        if tables.isEmpty { return true }
-        let listTables = ["ZREMCDBASELIST", "ZREMCDOBJECT"]
-        guard listTables.allSatisfy(tables.contains) else { return false }
-        for table in listTables {
-            let live = try columns(of: table, in: database).contains("ZMARKEDFORDELETION")
-            let sql = "SELECT count(*) FROM \(table)" + (live ? " WHERE coalesce(ZMARKEDFORDELETION, 0) = 0" : "")
-            if (try database.rows(sql).first?.first?.integer ?? 1) != 0 { return false }
+        let tables = try database.rows(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'"
+        ).compactMap(\.first?.text)
+        for table in tables where !bookkeepingTables.contains(table) {
+            let quoted = "\"" + table.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            if !(try database.rows("SELECT 1 FROM \(quoted) LIMIT 1").isEmpty) { return false }
         }
         return true
     }

@@ -51,7 +51,7 @@ public struct RemindersReader: Sendable {
             }
             var info = stat()
             guard lstat(storesFolder.appending(path: name).path, &info) == 0 else {
-                if errno == ENOENT { continue }
+                if errno == ENOENT { throw messages.storeBusy(.reminders) }
                 throw unavailable(errno)
             }
             guard info.st_mode & S_IFMT == S_IFREG else { continue }
