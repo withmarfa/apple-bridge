@@ -1,0 +1,153 @@
+import Foundation
+
+enum ReminderState: Equatable {
+    case live(LibraryReminder)
+    case notLive(NonLiveReminder)
+    // No store holds or remembers it.
+    case absent
+}
+
+extension RemindersReader {
+    static let libraryReadAttempts = 3
+
+    /// Reads every account, list and live reminder, each store in one read transaction.
+    ///
+    /// Throws ``Unavailable`` rather than return a shorter library, and `store_busy` when a store keeps
+    /// changing while the others are read.
+    public func library() throws(Unavailable) -> RemindersLibrary {
+        let library = try read(find: nil).library
+        changedAtFloor.forget(allBut: Set(library.reminders.map(\.id)))
+        return library
+    }
+
+    func reminder(id: String) throws(Unavailable) -> ReminderState {
+        guard let uuid = UUID(uuidString: id) else { return .absent }
+        let identifier = withUnsafeBytes(of: uuid.uuid) { Array($0) }
+        let read = try read(find: identifier)
+        if let live = read.library.reminders.first(where: { $0.id == uuid.uuidString }) { return .live(live) }
+        let found = read.found.sorted { Self.rank($0) < Self.rank($1) }
+        return found.first.map(ReminderState.notLive) ?? .absent
+    }
+
+    func list(id: String) throws(Unavailable) -> LibraryList? {
+        try read(find: nil).library.lists.first { $0.list.id == id.uppercased() }
+    }
+
+    func subtasks(of id: String) throws(Unavailable) -> [String] {
+        try read(find: nil).library.reminders.filter { $0.parent == id.uppercased() }.map(\.id)
+    }
+
+    // What each store adds to the revision. A store in `known` whose identity and newest transaction
+    // have not moved is not read again.
+    func storeDigests(known: [String: StoreDigest]) throws(Unavailable) -> [StoreDigest] {
+        let files = try storeFiles()
+        guard !files.isEmpty else { throw messages.storeMissing(.reminders) }
+        var digests: [StoreDigest] = []
+        for file in files {
+            let name = file.lastPathComponent
+            let digest = try withStore(file) { database -> StoreDigest? in
+                let mark = try Self.mark(database)
+                if let known = known[name], known.mark == mark, mark.provesUnchanged { return known }
+                return try readStore(database, file, find: nil).map { Self.digest($0, mark) }
+            }
+            if let digest { digests.append(digest) }
+        }
+        guard digests.contains(where: \.hasLiveAccount) else { throw messages.noAccount(.reminders) }
+        return digests
+    }
+
+    private func read(find: [UInt8]?) throws(Unavailable) -> (library: RemindersLibrary, found: [NonLiveReminder]) {
+        for _ in 0..<Self.libraryReadAttempts {
+            let files = try storeFiles()
+            guard !files.isEmpty else { throw messages.storeMissing(.reminders) }
+            var stores: [(library: StoreLibrary?, mark: StoreMark)] = []
+            for file in files {
+                stores.append(
+                    try withStore(file) { database -> (library: StoreLibrary?, mark: StoreMark) in
+                        let mark = try Self.mark(database)
+                        return (try readStore(database, file, find: find), mark)
+                    })
+                afterStoreRead(file)
+            }
+            var settled = true
+            for (file, store) in zip(files, stores) where settled {
+                settled = try hasNotMoved(file, since: store.mark)
+            }
+            if settled {
+                return try assemble(stores.compactMap { store in store.library.map { ($0, store.mark) } })
+            }
+            Log.reminders.info("A store changed while the library was read, so it is read again")
+        }
+        throw messages.storeBusy(.reminders)
+    }
+
+    private func readStore(_ database: ReadOnlyDatabase, _ file: URL, find: [UInt8]?) throws -> StoreLibrary? {
+        try Self.passingOverAnEmptyStore(database, file) {
+            let contents = try StoreContents.read(
+                database, shape: try RemindersShape.check(database), file: file.lastPathComponent)
+            return try StoreLibrary.read(
+                database, shape: try LibraryShape.resolve(database, models: models), contents: contents,
+                floor: changedAtFloor, find: find)
+        }
+    }
+
+    // A store file that is gone counts as moved: the next attempt lists the folder again.
+    private func hasNotMoved(_ file: URL, since mark: StoreMark) throws(Unavailable) -> Bool {
+        do {
+            let database = try ReadOnlyDatabase(path: file.path, busyTimeout: busyTimeout)
+            return try database.read(Self.mark) == mark
+        } catch SQLiteError.missing {
+            return false
+        } catch {
+            return try withStore(file) { try Self.mark($0) == mark }
+        }
+    }
+
+    private func assemble(
+        _ stores: [(library: StoreLibrary, mark: StoreMark)]
+    ) throws(Unavailable) -> (library: RemindersLibrary, found: [NonLiveReminder]) {
+        let combined = try combine(stores.map { ($0.library.file, $0.library.accounts, $0.library.lists) })
+        var reminders: [LibraryReminder] = []
+        var seen: Set<String> = []
+        for store in stores {
+            for reminder in store.library.reminders {
+                guard seen.insert(reminder.id).inserted else {
+                    Log.reminders.error("Store \(store.library.file, privacy: .public) repeats a reminder identifier")
+                    throw messages.storeShape(.reminders)
+                }
+                reminders.append(reminder)
+            }
+        }
+        let library = RemindersLibrary(
+            accounts: combined.accounts, lists: combined.lists, reminders: reminders.sorted { $0.id < $1.id },
+            stores: stores.map { Self.digest($0.library, $0.mark) })
+        return (library, stores.compactMap(\.library.found))
+    }
+
+    private static func digest(_ library: StoreLibrary, _ mark: StoreMark) -> StoreDigest {
+        StoreDigest(
+            file: library.file, mark: mark, digest: library.digest,
+            hasLiveAccount: library.accounts.contains { !$0.deleted })
+    }
+
+    private static func mark(_ database: ReadOnlyDatabase) throws -> StoreMark {
+        do {
+            let row = try database.rows(
+                "SELECT (SELECT Z_UUID FROM Z_METADATA LIMIT 1), (SELECT max(Z_PK) FROM ATRANSACTION)"
+            ).first
+            return StoreMark(uuid: row?[0].text, transaction: row?[1].integer)
+        } catch SQLiteError.failed {
+            // The store lacks one of the two tables, so nothing proves it unchanged.
+            let uuid = try? database.rows("SELECT Z_UUID FROM Z_METADATA LIMIT 1").first?[0].text
+            return StoreMark(uuid: uuid, transaction: nil)
+        }
+    }
+
+    private static func rank(_ state: NonLiveReminder) -> Int {
+        switch state {
+        case .unlisted: 0
+        case .tombstone: 1
+        case .deleted: 2
+        }
+    }
+}

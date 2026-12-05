@@ -33,6 +33,18 @@ public enum Access {
         return .granted
     }
 
+    /// The identifier of the list new reminders go to, or `nil` without full access to Reminders.
+    public static func defaultRemindersList() -> String? {
+        guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else { return nil }
+        return EKEventStore().defaultCalendarForNewReminders()?.calendarIdentifier.uppercased()
+    }
+
+    /// The Mac's IANA time zone as it is now, not as it was when the program started.
+    public static func timeZone() -> String {
+        NSTimeZone.resetSystemTimeZone()
+        return TimeZone.current.identifier
+    }
+
     public static func reminders() -> RemindersAuthorization {
         switch EKEventStore.authorizationStatus(for: .reminder) {
         case .fullAccess: .fullAccess
