@@ -149,7 +149,7 @@ The bridge keeps its files in `~/Library/Application Support/WithMarfa/Apple Bri
 | `plugins.json` | Each approved plugin, its key and when it was approved. Mode 0600. |
 | `bridge.json` | The port. Mode 0600. |
 
-The tool and the app write these files atomically, and refuse to overwrite a file they can't read, so a hand-edited mistake is never lost.
+The tool writes these files atomically, and refuses to overwrite a file it can't read, so a hand-edited mistake is never lost. The app only reads them.
 
 To use another folder, such as for tests, set `APPLE_BRIDGE_HOME` to its path.
 
