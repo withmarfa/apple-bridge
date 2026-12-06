@@ -246,6 +246,8 @@ import Testing
         #expect(change(reminder, ["completed": true]).code == "repeating_needs_occurrence")
         let other = ReminderDate(date: "2031-03-13", time: "08:00", timeZone: "Europe/London")
         #expect(change(reminder, extra: ["occurrence": JSONValue(encoding: other)]).code == "not_repeating_occurrence")
+        // Both refusals come from the door, before any save.
+        #expect(saves.isEmpty)
         let answer = change(reminder, extra: ["occurrence": JSONValue(encoding: due)])
         #expect(answer.status == 200)
         #expect(answer.notApplied.isEmpty)
