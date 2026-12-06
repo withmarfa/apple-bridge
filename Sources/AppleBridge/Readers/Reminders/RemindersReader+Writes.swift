@@ -9,9 +9,15 @@ enum HistoryTarget: Sendable, Equatable {
     case list(String)
 }
 
+// What a write reads: one reminder, one list, a reminder's subtasks, a list's reminders, the history. Never the
+// whole library, so a write costs the same whatever the library's size.
 protocol RemindersWriteStore: Sendable {
-    func library() throws(Unavailable) -> RemindersLibrary
     func reminder(_ id: String) throws(Unavailable) -> ReminderLookup
+    func list(_ id: String) throws(Unavailable) -> LibraryList?
+    func subtasks(of id: String) throws(Unavailable) -> [String]
+    func reminders(inList id: String) throws(Unavailable) -> [String]
+    func reminderCount(inList id: String) throws(Unavailable) -> Int
+    func accountIsActive(_ id: String) throws(Unavailable) -> Bool
     func listIsDeleted(_ id: String) throws(Unavailable) -> Bool
     func historyMark() throws(Unavailable) -> HistoryMark
     // Whether a program other than this one changed the row since `mark`; `nil` when the history can't say.
@@ -98,10 +104,6 @@ extension RemindersReader: RemindersWriteStore {
         return tables.isSuperset(of: ["ACHANGE", "ATRANSACTION", "ATRANSACTIONSTRING"])
     }
 
-    private static func bytes(_ id: String) -> [UInt8]? {
-        guard let uuid = UUID(uuidString: id) else { return nil }
-        return withUnsafeBytes(of: uuid.uuid) { Array($0) }
-    }
 }
 
 extension HistoryTarget {

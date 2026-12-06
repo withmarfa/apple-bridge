@@ -1050,6 +1050,52 @@ final class StoreBox: @unchecked Sendable {
         #expect(try reader.subtasks(of: subtasks[0].uuidString).isEmpty)
     }
 
+    @Test func aReminderOrAListReadAloneIsAsTheWholeLibraryServesIt() throws {
+        let store = try store()
+        let account = try store.account()
+        let list = try store.list(account: account)
+        let other = try store.list(account: account)
+        let later = UUID()
+        let week = UUID()
+        try store.section(id: later, list: list, name: "Later")
+        try store.section(id: week, list: list, name: "This week")
+        try store.sectionOrder(list: list, [week, later])
+        var ids: [UUID] = []
+        var keys: [Int64] = []
+        for index in 0..<5 {
+            let id = UUID()
+            let key = try store.reminder(
+                id: id, list: index == 4 ? other : list, title: "Reminder \(index)",
+                ["Z_FOK_LIST": .integer(Int64(5 - index) * 100)])
+            try store.tag(reminder: key, name: "tag\(index)")
+            try store.alarm(reminder: key, .interval(Double(-60 * index)))
+            try store.attachment(reminder: key, ["ZURL": .text("https://example.com/\(index)")])
+            try store.transaction(
+                author: "com.apple.reminders:42", at: 800_000_000 + Double(index), [(store.model.reminder, key)])
+            ids.append(id)
+            keys.append(key)
+        }
+        try store.rule(reminder: keys[2])
+        try store.reminder(list: list, title: "Deleted", deleted: true, ["Z_FOK_LIST": .integer(1)])
+        let child = UUID()
+        try store.reminder(id: child, list: list, title: "Subtask", parent: keys[1])
+        try store.memberships(list: list, [(ids[1], later), (ids[3], week)])
+
+        let library = try library()
+        let reader = RemindersReader.fixture(stores)
+        #expect(library.reminders.count == 6)
+        for reminder in library.reminders {
+            #expect(try reader.reminder(reminder.id) == .live(reminder))
+        }
+        for list in library.lists {
+            #expect(try reader.list(list.list.id) == list)
+        }
+        #expect(try reader.subtasks(of: ids[1].uuidString) == [child.uuidString])
+        let inList = library.reminders.filter { $0.list == library.reminders.first { $0.id == child.uuidString }?.list }
+        #expect(try reader.reminders(inList: inList[0].list) == inList.map(\.id).sorted())
+        #expect(try reader.reminderCount(inList: inList[0].list) == inList.count)
+    }
+
     @Test func aReminderDeletedAndMadeAgainIsLive() throws {
         let store = try store()
         let id = UUID()

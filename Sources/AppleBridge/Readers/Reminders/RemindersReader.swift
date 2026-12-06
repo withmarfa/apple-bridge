@@ -17,6 +17,8 @@ public struct RemindersReader: Sendable {
     var readEntry: @Sendable (UnsafeMutablePointer<DIR>) -> UnsafeMutablePointer<dirent>? = { readdir($0) }
     // Called after each store of a library read, between its read and the check that no store moved.
     var afterStoreRead: @Sendable (URL) -> Void = { _ in }
+    // Called with the number of rows each read transaction took from a store.
+    var countRows: @Sendable (Int) -> Void = { _ in }
     let models = StoreModelCache()
     let changedAtFloor = ChangedAtFloor()
 
@@ -111,6 +113,7 @@ public struct RemindersReader: Sendable {
         let name = file.lastPathComponent
         do {
             let database = try ReadOnlyDatabase(path: file.path, busyTimeout: busyTimeout)
+            defer { countRows(database.rowsRead) }
             return try database.read(body)
         } catch let error as Unavailable {
             throw error
