@@ -81,6 +81,17 @@ struct ErrorReply: Decodable, Equatable {
         (try? JSONDecoder().decode(ErrorReply.self, from: answer.body))?.error
     }
 
+    @Test func theListsPathReadsWithGetAndWritesWithPost() async throws {
+        let (read, _) = await send("/v1/reminders/lists")
+        #expect(read.status == 200)
+        // This core has no write door, so a request that reaches the write path is answered as unsupported.
+        let (write, signed) = await send("/v1/reminders/lists", method: "POST")
+        #expect(write.status == 503)
+        #expect(isSigned(write, signed))
+        let (other, _) = await send("/v1/reminders/lists", method: "PUT")
+        #expect(other.status == 405)
+    }
+
     @Test func helloNeedsNoKeyAndSaysNothingElse() async throws {
         let answer = await core.answer(method: "GET", target: "/v1/hello", authorization: [], body: Data())
         #expect(answer.status == 200)
@@ -230,7 +241,8 @@ struct ErrorReply: Decodable, Equatable {
             ("GET", "/v1/notes/folders", 404, "not_found"),
             ("GET", "/v1/reminders/lists/", 404, "not_found"),
             ("GET", "/v1/reminders", 404, "not_found"),
-            ("POST", "/v1/reminders/lists", 405, "method_not_allowed"),
+            ("PUT", "/v1/reminders/lists", 405, "method_not_allowed"),
+            ("GET", "/v1/reminders/reminders", 405, "method_not_allowed"),
             ("DELETE", "/v1/status", 405, "method_not_allowed"),
         ] {
             let (answer, signed) = await send(target, method: method)

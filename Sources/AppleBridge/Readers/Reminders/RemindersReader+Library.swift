@@ -19,26 +19,87 @@ extension RemindersReader {
     /// Throws ``Unavailable`` rather than return a shorter library, and `store_busy` when a store keeps
     /// changing while the others are read.
     public func library() throws(Unavailable) -> RemindersLibrary {
-        let library = try read(find: nil).library
+        let library = try read(.everything).library
         changedAtFloor.forget(allBut: Set(library.reminders.map(\.id)))
         return library
     }
 
+    // One reminder, read with its parent and nothing else of the library.
     func reminder(_ id: String) throws(Unavailable) -> ReminderLookup {
-        guard let uuid = UUID(uuidString: id) else { return .absent }
-        let identifier = withUnsafeBytes(of: uuid.uuid) { Array($0) }
-        let read = try read(find: identifier)
-        if let live = read.library.reminders.first(where: { $0.id == uuid.uuidString }) { return .live(live) }
+        guard let identifier = Self.bytes(id) else { return .absent }
+        let read = try read(.reminder(identifier))
+        if let live = read.library.reminders.first(where: { $0.id == id.uppercased() }) { return .live(live) }
         let found = read.found.sorted { Self.rank($0) < Self.rank($1) }
         return found.first ?? .absent
     }
 
+    // One list with its sections, read with none of the library's reminders.
     func list(_ id: String) throws(Unavailable) -> LibraryList? {
-        try read(find: nil).library.lists.first { $0.list.id == id.uppercased() }
+        guard let identifier = Self.bytes(id) else { return nil }
+        return try read(.list(identifier)).library.lists.first { $0.list.id == id.uppercased() }
     }
 
     func subtasks(of id: String) throws(Unavailable) -> [String] {
-        try read(find: nil).library.reminders.filter { $0.parent == id.uppercased() }.map(\.id)
+        guard let identifier = Self.bytes(id) else { return [] }
+        return try liveReminders(
+            "ZPARENTREMINDER IN (SELECT Z_PK FROM ZREMCDREMINDER WHERE ZIDENTIFIER = ?)", identifier
+        ).sorted()
+    }
+
+    // Every live reminder in the list, completed ones and subtasks included.
+    func reminders(inList id: String) throws(Unavailable) -> [String] {
+        guard let identifier = Self.bytes(id) else { return [] }
+        return try liveReminders("ZLIST IN (SELECT Z_PK FROM ZREMCDBASELIST WHERE ZIDENTIFIER = ?)", identifier)
+            .sorted()
+    }
+
+    func reminderCount(inList id: String) throws(Unavailable) -> Int {
+        guard let identifier = Self.bytes(id) else { return 0 }
+        var count = 0
+        for file in try storeFiles() {
+            count += try withStore(file) { database -> Int in
+                let rows = try database.rows(
+                    "SELECT count(*) FROM ZREMCDREMINDER WHERE coalesce(ZMARKEDFORDELETION, 0) = 0 AND ZLIST IN "
+                        + "(SELECT Z_PK FROM ZREMCDBASELIST WHERE ZIDENTIFIER = ? AND coalesce(ZMARKEDFORDELETION, 0) = 0)",
+                    [.blob(identifier)])
+                return Int(rows.first?[0].integer ?? 0)
+            }
+        }
+        return count
+    }
+
+    func accountIsActive(_ id: String) throws(Unavailable) -> Bool {
+        try lists().accounts.contains { $0.id == id.uppercased() && $0.active }
+    }
+
+    // The live reminders `condition` names, in lists that are live, in every store.
+    private func liveReminders(_ condition: String, _ identifier: [UInt8]) throws(Unavailable) -> [String] {
+        var ids: [String] = []
+        for file in try storeFiles() {
+            let found = try withStore(file) { database -> [String] in
+                try Self.passingOverAnEmptyStore(database, file) {
+                    let contents = try StoreContents.read(
+                        database, shape: try RemindersShape.check(database), file: file.lastPathComponent)
+                    let lists = Set(contents.entries.map(\.primaryKey))
+                    return try database.rows(
+                        "SELECT ZIDENTIFIER, ZMARKEDFORDELETION, ZLIST FROM ZREMCDREMINDER WHERE \(condition)",
+                        [.blob(identifier)]
+                    ).compactMap { row -> String? in
+                        guard try !StoreContents.flag(row[1], "reminder deletion flag"),
+                            let list = row[2].integer, lists.contains(list)
+                        else { return nil }
+                        return StoreContents.uuid(row[0])
+                    }
+                } ?? []
+            }
+            ids += found
+        }
+        return ids
+    }
+
+    static func bytes(_ id: String) -> [UInt8]? {
+        guard let uuid = UUID(uuidString: id) else { return nil }
+        return withUnsafeBytes(of: uuid.uuid) { Array($0) }
     }
 
     // What each store adds to the revision. A store in `known` whose identity and newest transaction
@@ -52,7 +113,7 @@ extension RemindersReader {
             let digest = try withStore(file) { database -> StoreDigest? in
                 let mark = try Self.mark(database)
                 if let known = known[name], known.mark == mark, mark.provesUnchanged { return known }
-                return try readStore(database, file, find: nil).map { Self.digest($0, mark) }
+                return try readStore(database, file, scope: .everything).map { Self.digest($0, mark) }
             }
             if let digest { digests.append(digest) }
         }
@@ -60,7 +121,8 @@ extension RemindersReader {
         return digests
     }
 
-    private func read(find: [UInt8]?) throws(Unavailable) -> (library: RemindersLibrary, found: [ReminderLookup]) {
+    private func read(_ scope: LibraryScope) throws(Unavailable) -> (library: RemindersLibrary, found: [ReminderLookup])
+    {
         for _ in 0..<Self.libraryReadAttempts {
             let files = try storeFiles()
             guard !files.isEmpty else { throw messages.storeMissing(.reminders) }
@@ -69,7 +131,7 @@ extension RemindersReader {
                 stores.append(
                     try withStore(file) { database -> (library: StoreLibrary?, mark: StoreMark) in
                         let mark = try Self.mark(database)
-                        return (try readStore(database, file, find: find), mark)
+                        return (try readStore(database, file, scope: scope), mark)
                     })
                 afterStoreRead(file)
             }
@@ -85,13 +147,13 @@ extension RemindersReader {
         throw messages.storeBusy(.reminders)
     }
 
-    private func readStore(_ database: ReadOnlyDatabase, _ file: URL, find: [UInt8]?) throws -> StoreLibrary? {
+    private func readStore(_ database: ReadOnlyDatabase, _ file: URL, scope: LibraryScope) throws -> StoreLibrary? {
         try Self.passingOverAnEmptyStore(database, file) {
             let contents = try StoreContents.read(
                 database, shape: try RemindersShape.check(database), file: file.lastPathComponent)
             return try StoreLibrary.read(
                 database, shape: try LibraryShape.resolve(database, models: models), contents: contents,
-                floor: changedAtFloor, find: find)
+                floor: changedAtFloor, scope: scope)
         }
     }
 

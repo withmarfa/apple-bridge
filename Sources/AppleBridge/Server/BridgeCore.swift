@@ -43,12 +43,14 @@ final class BridgeCore: Sendable {
     let nonces: NonceCache
     let reminders: RemindersReader
     let library: LibraryService
+    let writes: WriteDoor?
     let messages: AvailabilityMessages
     let now: @Sendable () -> Date
 
     init(
         approvals: Approvals, reminders: RemindersReader, messages: AvailabilityMessages,
-        nonces: NonceCache = NonceCache(), now: @escaping @Sendable () -> Date = { Date() },
+        nonces: NonceCache = NonceCache(), writes: WriteDoor? = nil,
+        now: @escaping @Sendable () -> Date = { Date() },
         defaultRemindersList: @escaping @Sendable () -> String? = Access.defaultRemindersList,
         timeZone: @escaping @Sendable () -> String = Access.timeZone,
         libraryLimits: LibraryService.Limits = LibraryService.Limits()
@@ -56,6 +58,7 @@ final class BridgeCore: Sendable {
         self.approvals = ApprovalsCache(approvals: approvals)
         self.nonces = nonces
         self.reminders = reminders
+        self.writes = writes
         self.library = LibraryService(
             reader: reminders, defaultList: defaultRemindersList, timeZone: timeZone, now: now, limits: libraryLimits)
         self.messages = messages
@@ -79,6 +82,11 @@ final class BridgeCore: Sendable {
         case .verified(let verified): caller = verified
         }
 
+        // `/v1/reminders/lists` is a read with GET and a write with POST.
+        if let write = WriteRoute.matching(path: path), method == WriteRoute.method || Route.matching(path: path) == nil
+        {
+            return await answer(write, method: method, body: body, caller: caller)
+        }
         guard let route = Route.matching(path: path) else {
             return caller.sign(404, Answer.errorBody(code: "not_found", message: "The bridge has no such route."))
         }
@@ -123,6 +131,25 @@ final class BridgeCore: Sendable {
         }
     }
 
+    private func answer(_ route: WriteRoute, method: String, body: Data, caller: Caller) async -> BridgeAnswer {
+        guard method == WriteRoute.method else {
+            return caller.sign(
+                405, Answer.errorBody(code: "method_not_allowed", message: "Use \(WriteRoute.method) for this route."))
+        }
+        guard caller.plugin.app == .reminders else {
+            Log.auth.notice("Refused \(caller.plugin.rawValue, privacy: .public) on another app's route")
+            return caller.sign(
+                403,
+                Answer.errorBody(
+                    code: "wrong_app", message: "This plugin may reach \(caller.plugin.app.displayName) only."))
+        }
+        guard let writes else {
+            return caller.sign(503, Answer.unavailableBody(messages.notSupported(.reminders)))
+        }
+        let answer = await writes.answer(route, body: body)
+        return caller.sign(answer.status, Answer.encode(answer.body))
+    }
+
     func status(for app: BridgedApp) async -> AppStatus {
         switch app {
         case .reminders:
@@ -137,12 +164,12 @@ final class BridgeCore: Sendable {
             return AppStatus(
                 app: app, available: failure == nil, reason: failure?.reason, message: failure?.message,
                 permissions: .init(fullDiskAccess: folderAccess, reminders: Access.reminders()),
-                capabilities: [:])
+                capabilities: writes?.capabilities() ?? .none, writeLimit: writes?.writeLimit())
         case .notes, .voiceMemos:
             let unavailable = messages.notSupported(app)
             return AppStatus(
                 app: app, available: false, reason: unavailable.reason, message: unavailable.message,
-                permissions: .init(fullDiskAccess: .unknown, reminders: nil), capabilities: [:])
+                permissions: .init(fullDiskAccess: .unknown, reminders: nil), capabilities: .none, writeLimit: nil)
         }
     }
 

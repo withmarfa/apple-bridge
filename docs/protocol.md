@@ -20,6 +20,7 @@ This page is the reference for the HTTP protocol the Apple bridge serves to Marf
 | Connections | 32 open at a time. Further connections wait until one closes. |
 | Library page | 4 MiB of reminders, or one reminder that is larger than that. The accounts and lists come on top of that in every page. |
 | Library snapshot | One for each plugin, kept for 120 seconds after the bridge read it. |
+| Write deadline | 10 seconds for a write to finish, from the moment the bridge has verified the request. A write that isn't finished by then gets `504 outcome_unknown`. |
 
 ## Checks before routing
 
@@ -47,8 +48,15 @@ Some requests are refused by the HTTP parser itself before these checks run, suc
 | `GET /v1/reminders/lists` | Yes | `apple-reminders` | [Reminders lists](#reminders-lists) |
 | `GET /v1/reminders/library` | Yes | `apple-reminders` | [Reminders library](#reminders-library) |
 | `GET /v1/reminders/revision` | Yes | `apple-reminders` | [Reminders revision](#reminders-revision) |
+| `POST /v1/reminders/reminders` | Yes | `apple-reminders` | [Create a reminder](#create-a-reminder) |
+| `POST /v1/reminders/reminders/<id>/change` | Yes | `apple-reminders` | [Change a reminder](#change-a-reminder) |
+| `POST /v1/reminders/reminders/<id>/delete` | Yes | `apple-reminders` | [Delete a reminder](#delete-a-reminder) |
+| `POST /v1/reminders/reminders/<id>/restore` | Yes | `apple-reminders` | [Restore a reminder](#restore-a-reminder) |
+| `POST /v1/reminders/lists` | Yes | `apple-reminders` | [Create a list](#create-a-list) |
+| `POST /v1/reminders/lists/<id>/change` | Yes | `apple-reminders` | [Rename a list](#rename-a-list) |
+| `POST /v1/reminders/lists/<id>/delete` | Yes | `apple-reminders` | [Delete a list](#delete-a-list) |
 
-The bridge matches a route on the path before any `?`. The signature covers the whole request target, query included.
+The bridge matches a route on the path before any `?`, and then on the method: `/v1/reminders/lists` reads with `GET` and writes with `POST`. The signature covers the whole request target, query included. An `<id>` in a path is an uppercase UUID, as the bridge serves it; any other spelling matches no route.
 
 Each plugin may reach one app only:
 
@@ -150,16 +158,19 @@ An error answer has this body:
 | 401 | `replay` | Yes | The timestamp is outside the window, or the nonce was used before. |
 | 403 | `forbidden_origin` | No | The request has an `Origin` header, or its `Host` header is wrong. |
 | 403 | `wrong_app` | Yes | The route belongs to an app the plugin may not reach. |
-| 404 | `not_found` | Yes | The bridge has no such route. |
+| 404 | `not_found` | Yes | The bridge has no such route, or a write names a reminder or a list that Reminders doesn't hold. |
 | 405 | `method_not_allowed` | Yes, except on `/v1/hello` | The route takes another method. |
+| 409 | `conflict` | Yes | A write carried an `etag` that isn't the current one. See [Conflict](#conflict). |
 | 409 | `snapshot_expired` | Yes | A page of the library was asked from a read the bridge no longer holds. See [Pages](#pages). |
 | 413 | `too_large` | No | The request body is over 64 KiB. |
+| 422 | `refused` | Yes | The bridge won't make this write. See [Refusals](#refusals). |
 | 429 | `rate_limited` | Yes | The plugin's nonce cache is full. Try again once its older requests leave the window. |
-| 503 | `unavailable` | Yes | The bridge can't read the app now. See [Unavailable](#unavailable). |
+| 503 | `unavailable` | Yes | The bridge can't read the app now, or can't write to it. See [Unavailable](#unavailable). |
+| 504 | `outcome_unknown` | Yes | The bridge can't tell whether a write was applied: it didn't finish inside the write deadline, or it saved and the database didn't show it. See [Outcome unknown](#outcome-unknown). |
 
 ### Unavailable
 
-A `503` answer says why the bridge can't read the app, so a client never takes a failed read for an empty one:
+A `503` answer says why the bridge can't read the app or write to it, so a client never takes a failed read for an empty one, or a write the bridge didn't make for one it made:
 
 ```json
 {"error":"unavailable","message":"<a sentence for the owner>","reason":"<reason>","retry":false}
@@ -173,6 +184,10 @@ A `503` answer says why the bridge can't read the app, so a client never takes a
 | `store_busy` | `true` | A database stayed locked for 2 seconds, a store file vanished while the bridge was reading, as when macOS replaces its stores, or the databases kept changing while the bridge read the library. The same request may succeed soon. |
 | `no_account` | `false` | The app has no account on this Mac. |
 | `not_supported` | `false` | This version of the bridge can't read the app. |
+| `reminders_access` | `false` | A write only. The bridge doesn't have full access to Reminders, which every write needs. Reads carry on without it. The owner allows it in Privacy & Security, or with **Request Reminders Access** in the bridge's menu. |
+| `sharing_unknown` | `false` | A write only. The bridge can't check, inside its own process, whether a list the write touches is shared, so it writes nothing. |
+| `write_failed` | `true` | A write only. Every save of the write returned an error, or the bridge couldn't read or keep its own records of writes before it saved. The message says which. Nothing was written. A write whose save returned is never `write_failed`: if the bridge can't show its result, the answer is [`504 outcome_unknown`](#outcome-unknown). |
+| `write_busy` | `true` | A write only. Another write held the bridge for the whole write deadline, so this one never started. Nothing was written. |
 
 `message` names the program that holds the permissions, such as "Apple Bridge WithMarfa (Dev)". A client shows it to the owner as it is.
 
@@ -199,10 +214,12 @@ Any program can answer this route, so a client uses it only to tell whether some
 {
   "app": "reminders",
   "available": false,
-  "capabilities": {},
+  "capabilities": {"flag": false, "restore": false, "sections": false, "subtasks": false, "tags": false, "write": false},
+  "capabilityMessages": {"flag": "…", "restore": "…", "sections": "…", "subtasks": "…", "tags": "…", "write": "…"},
   "message": "…",
   "permissions": {"fullDiskAccess": "denied", "reminders": "notDetermined"},
-  "reason": "full_disk_access"
+  "reason": "full_disk_access",
+  "writeLimit": {"lists": null, "readable": true, "refused": 0}
 }
 ```
 
@@ -214,7 +231,9 @@ Any program can answer this route, so a client uses it only to tell whether some
 | `message` | string or null | The unavailable message, or `null` when `available` is `true`. |
 | `permissions.fullDiskAccess` | string | `granted`, `denied`, or `unknown` when the app's data folder is missing. `denied` whenever `reason` is `full_disk_access`, including when the folder lists but a database in it can't be read. For Notes and Voice Memos, always `unknown` in this version. |
 | `permissions.reminders` | string or null | The bridge's access to Reminders through EventKit: `fullAccess`, `writeOnly`, `denied`, `restricted` or `notDetermined`. `null` for other apps. The bridge never asks for access when it answers. |
-| `capabilities` | object | Features that can turn off on their own, each `true` while it works. Empty in this version. |
+| `capabilities` | object | Features that can turn off on their own, each `true` while it works. For Reminders, the six in [Capabilities](#capabilities). Empty for other apps. |
+| `capabilityMessages` | object | For each capability that is `false`, a sentence for the owner that says why and what turns it on again. Empty when every capability is `true`. |
+| `writeLimit` | object or null | For Reminders, the owner's [write limit](#the-owners-write-limit): `lists` holds the `id` of each list the plugin may write, sorted, or `null` when no limit is set or it can't be read; `readable` is `false` when the bridge can't read the limit file, and then it refuses every write; and `refused` counts the writes refused as `outside_limit` since the bridge started. `null` for other apps. |
 
 ## Reminders lists
 
@@ -561,6 +580,400 @@ The `revision` is a hash of everything a plugin carries, so a plugin can ask che
 It doesn't change for a reminder's `start`, `position`, `alarms`, `attachments`, `urgent`, `earlyReminders` or `changedAt`, or for `defaultList`. So what Reminders writes when it shows a notification or snoozes an alarm doesn't move it.
 
 The bridge keeps each store's part of the revision against the store's identity and its newest history transaction. A request when no store has a new transaction costs one small query for each store, and no read of the library. A store with no history is read in full on every request. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
+
+## Reminders writes
+
+The seven write routes change Reminders. Each takes `POST` with a JSON object as its body, and answers `200` with JSON, or one of the errors in [Write errors](#write-errors). The bridge makes the basic changes through EventKit, Apple's public interface. It writes tags, the flag, subtasks and sections, and restores a deleted reminder, through ReminderKit, a private framework of macOS, and only while the matching [capability](#capabilities) is on.
+
+A `reminder` in an answer is a reminder exactly as `GET /v1/reminders/library` serves it, with its `etag`, and a `list` is a list as that route serves it, with its sections and its `etag`. The files under [docs/fixtures/reminders-writes](fixtures/reminders-writes) each hold one request and its answer: `about` says what the case is, `request` has the `method`, the `target` and the `body`, and `answer` has the `status` and the `body`. The bridge's tests make each answer from the request and check it against the file, so a client can test against the same files.
+
+### What every write has in common
+
+- **`request`** is the caller's own identifier for the write: 1 to 64 letters, digits and hyphens, such as a UUID. Every body has one. A client sends the same `request` when it sends the same write again, and a new one for a new write.
+- **`etag`** is the `etag` of the reminder or the list as the caller last read it. A change and a delete carry it. If it isn't the current one, the bridge writes nothing and answers [`409 conflict`](#conflict).
+- **The bridge writes one thing at a time.** A write waits for the write before it.
+- **A shared list is never written.** The bridge refuses a write that touches one, in any form.
+- **A write is reported as applied only after the bridge reads it back** from Reminders' database. An answer holds the reminder or the list as the database holds it after the write, never as the request asked for it.
+- **A body the route can't read** is `422` with the code `invalid_request`, before any other check. That includes a body that isn't a JSON object, a field of the wrong type, a field the route doesn't take, and a `request` of the wrong form.
+
+### The order of the checks
+
+Every write passes the same checks in the same order. The first check that fails decides the answer, and the bridge writes nothing.
+
+1. **Access.** The bridge has full access to Reminders. If not: `503 unavailable` with the reason `reminders_access`.
+1. **Lists, in the database.** Every list the write touches exists, is an ordinary list, isn't shared, isn't read only, and is inside the owner's write limit when one is set. The lists a write touches are:
+   - the reminder's current list, read from the database and never taken from the request;
+   - the list a create names, or Reminders' default list when it names none;
+   - the list a change moves the reminder to;
+   - the list of the reminder a `parent` names;
+   - the list a restore names, and the list the deleted reminder was in, when Reminders still records it and that list still exists;
+   - the list itself, for a rename or a delete.
+1. **The reminder or the list.** For a change or a delete, it exists and its `etag` is the one sent. If it doesn't exist: `404 not_found`. If the `etag` differs: `409 conflict`. A delete also fails with `409 conflict` when the reminder has a subtask the request doesn't name.
+1. **The request.** The values are ones Reminders can hold. See [Refusals](#refusals).
+1. **Lists, in the process.** The bridge fetches the objects it is about to change, and checks on those objects that the reminder is still in the list the database named, and that none of the lists is shared. It asks ReminderKit, and EventKit's own record of sharing, and refuses when either says shared, with `422 shared_list`. If neither can say on this version of macOS: `503 unavailable` with the reason `sharing_unknown`. If the reminder has moved to another list since the database was read: `409 conflict`. If it is gone: `404 not_found`. The save through ReminderKit makes these checks again. When it refuses after the basic fields were saved, each of its parts is listed in `notApplied` with the code of the refusal (`shared_list`, `conflict`, `not_found` or `sharing_unknown`), and the rest of the answer stands. When it refuses a second save, made because the first returned and its parts didn't show, those parts are `outcome_unknown`, since the first save may still show.
+1. **The save.** One save through EventKit carries every basic field. Then one save through ReminderKit carries every tag, the flag, the parent and the section, all or nothing.
+1. **The read-back.** The bridge reads the reminder or the list from the database, and answers from what it reads. It reads only what the write touches: the reminder, its parent, its list and its subtasks, never the whole library, so a write takes the same time however many reminders Reminders holds.
+
+### The read-back
+
+For a create and a change, the bridge compares each part of the request with the database before and after the save. It compares each value in the form the library serves it.
+
+| What the database shows | The part is |
+| --- | --- |
+| The reminder is gone, or deleted | Not applied. The whole answer is `404 not_found`. |
+| The field already held the value asked for, before the save | Applied. The bridge saves nothing for that part. |
+| The field holds a new value, whether or not it is spelled as the request spelled it | Applied. The answer shows the value as Reminders holds it. |
+| The field holds the value it held before the save, and that isn't the value asked for, and the save that carried it returned | Unknown: it may still be applied. The part is listed in `notApplied` with the code `outcome_unknown`. |
+| The field holds the value it held before the save, and every save that carried it returned an error | Not applied. The part is listed in `notApplied` with the code `not_changed`. |
+
+The bridge waits about a second for a part to show before it decides. If the database can't be read after a save returned, the whole answer is [`504 outcome_unknown`](#outcome-unknown).
+
+A completed occurrence of a repeating reminder is applied when the reminder is still open and its due date is later than the occurrence's.
+
+`notApplied` is an array, empty when every part was applied:
+
+```json
+[{"code": "not_changed", "message": "<a sentence for the owner>", "part": "tags"}]
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `part` | string | `title`, `notes`, `due`, `priority`, `url`, `completed`, `occurrence`, `list`, `tags`, `flagged`, `parent` or `section`. |
+| `code` | string | `outcome_unknown` or `not_changed`, as the table above says; `url_in_attachment`, for a `url` the bridge doesn't write (see [URLs](#urls)); `capability_off`, on a create, for a part whose capability is off; or, for a check that the save through ReminderKit failed inside the process after the basic fields were saved, the [refusal](#refusals) code, `conflict`, `not_found` or `sharing_unknown`. |
+| `message` | string | A sentence for the owner. |
+
+A client sends a part that wasn't applied again, and nothing else. A whole write sent again is safe: the parts that landed the first time already hold the value asked for.
+
+### The due date
+
+`due`, and `occurrence`, are `null` or an object in the shape of [Dates](#dates):
+
+```json
+{"date": "2031-03-14", "time": "09:30", "timeZone": "Europe/London"}
+```
+
+The date is a real day of the Gregorian calendar, with a year from 1 to 9999. The time is `HH:MM` on a 24-hour clock. Anything else, a time zone with no time, or a time zone macOS doesn't know is `422` with the code `invalid_date`.
+
+- **A due date served is never written back.** The library serves a due date to the minute, and Reminders can hold seconds. So when `due` equals the due date the library serves, the part is applied without a save, and the stored time keeps its seconds. A due date the bridge writes has a second of 0.
+- **The start date follows.** When a change sets `due` on a reminder that has a start date, a start date that is the old due date's moment moves to the new due date, or goes with it when `due` is `null`, and any other start date stays as it is. A new reminder with a due date gets a start date equal to it, as EventKit makes one.
+- **The alert at the due time.** Reminders keeps a due time's alert as an alarm, not as part of the due date. When the bridge writes a due date with a time, it gives the reminder an alert at that time, in the form Reminders itself holds: a dated alarm for a floating time, and an alarm 0 seconds from the due date for a time in a zone. A reminder that already has a dated alarm at its due time, or an alarm 0 seconds from it, has its alert and gets no second one. The bridge counts as its own alert the alarm 0 seconds from a timed due date, and the dated alarm at a floating due time. When the due date changes, that alert follows it: it stays when the new due date takes the same form, it is replaced by the other form when the due date moves between a floating time and a time in a zone, and it is removed when the due date is cleared or becomes all-day. Every other alarm stays as it is. An all-day due date gets no alert.
+
+### Create a reminder
+
+`POST /v1/reminders/reminders`
+
+```json
+{
+  "request": "0b7e7e3a-5a0f-4f0c-9d3e-2f6f6f1f8a01",
+  "list": "6A2C…",
+  "title": "…",
+  "notes": "…",
+  "due": {"date": "2031-03-14", "time": "09:30", "timeZone": "Europe/London"},
+  "priority": 1,
+  "url": "https://example.com/",
+  "completed": false,
+  "tags": ["errand"],
+  "flagged": true,
+  "parent": null,
+  "section": "This week"
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `request` | string | Required. |
+| `title` | string | Required. It may be empty. |
+| `list` | string or null | The `id` of the list. Absent or `null`: Reminders' default list for new reminders, as `defaultList` in the library names it. |
+| `notes` | string or null | Plain text. |
+| `due` | object or null | See [The due date](#the-due-date). |
+| `priority` | number | A whole number from 0 to 9: 0 for none, 1 the highest and 9 the lowest. Reminders shows 1 to 4 as high, 5 as medium and 6 to 9 as low. |
+| `url` | string or null | A URL with a scheme, such as `https`. |
+| `completed` | boolean | `true` to make the reminder already completed. |
+| `tags` | array of strings | Each a tag's name, without `#`. See [Tags](#tags). |
+| `flagged` | boolean | |
+| `parent` | string or null | The `id` of the reminder this one is a subtask of. It is in the same list. |
+| `section` | string or null | The section's name, not its `id`. See [Sections](#sections). |
+
+Every field but `request` and `title` may be absent.
+
+The answer:
+
+```json
+{"id": "9C1D…", "list": {}, "made": "new", "notApplied": [], "reminder": {}}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The reminder's `id`. |
+| `made` | string | `new`: this request made the reminder. `already`: an earlier request with the same `request` made it, and it still exists. `deleted`: an earlier request with the same `request` made it, and it has since been deleted. |
+| `reminder` | object or null | The reminder as the database holds it. `null` when `made` is `deleted`. |
+| `list` | object or null | The reminder's list as the database holds it, with its sections. `null` when `made` is `deleted`. |
+| `notApplied` | array | See [The read-back](#the-read-back). |
+
+**A create is made once for one `request`.** EventKit gives a new reminder its `id` before the first save. Before it saves, the bridge records the `request` and the `id` in a journal in its own folder. When the same `request` arrives again, the bridge looks for that `id`:
+
+- The reminder exists: the bridge makes nothing. It saves any tag, flag, parent or section of the request that the reminder doesn't have, and answers `made: "already"`. It never writes the basic fields a second time, so an edit made since is kept.
+- The reminder is deleted, or a delete record in Reminders' history names it: the bridge makes nothing and answers `made: "deleted"`.
+- Reminders holds no trace of it: the first save never landed, so the bridge creates the reminder.
+
+After the save, the bridge reads the new reminder's `id` again. EventKit keeps the one it gave before the save in an iCloud account; accounts of other kinds are untested. If the `id` changed, the bridge records the new one in the journal against the same `request`, and answers [`504 outcome_unknown`](#outcome-unknown) with the `id` Reminders holds. The same `request` sent again then finds that reminder and makes no second one.
+
+The journal holds the 1,000 newest creates and lists, and no title, note, tag or URL. A `request` older than that makes a new reminder. A `request` whose first try is still running gets `504 outcome_unknown`.
+
+With a capability off, a create still makes the reminder, and lists the part in `notApplied` with the code `capability_off`.
+
+### Change a reminder
+
+`POST /v1/reminders/reminders/<id>/change`
+
+```json
+{
+  "request": "…",
+  "etag": "…",
+  "set": {"title": "…", "due": null, "list": "6A2C…", "section": "Later"},
+  "tags": {"add": ["errand"], "remove": ["someday"]},
+  "occurrence": null
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `request` | string | Required. |
+| `etag` | string | Required. |
+| `set` | object | Any of `title`, `notes`, `due`, `priority`, `url`, `completed`, `flagged`, `parent`, `section` and `list`, as a create takes them. A field that is absent stays as it is. `null` clears `notes`, `due`, `url`, `parent` and `section`. |
+| `tags` | object | `add` and `remove`, each an array of tag names. A tag in both is `422 invalid_request`. |
+| `occurrence` | object or null | For a repeating reminder, the due date of the occurrence to complete. See [Repeating reminders](#repeating-reminders). |
+
+The answer:
+
+```json
+{"list": {}, "notApplied": [], "reminder": {}}
+```
+
+`reminder`, `list` and `notApplied` are as for a create. A change that asks for nothing new answers `200` and saves nothing.
+
+With a capability off, a change that needs it is `422` with the code `capability_off`, and the bridge writes none of the change.
+
+### Repeating reminders
+
+When a repeating reminder is completed, Reminders keeps the reminder open under the same `id`, moves its due date to the next occurrence, and adds a completed copy under a new `id`. Every further completion uses up one more occurrence. So a completion names the occurrence it means:
+
+- `occurrence` is the due date of the occurrence to complete, as the caller read it. The bridge completes the reminder only while the reminder it fetches still repeats, is open and still has that due date. If not: `422` with the code `not_repeating_occurrence`, and nothing is written. The occurrence was completed somewhere else, or the due date was changed.
+- `set.completed: true` on a reminder that repeats when the bridge fetches it is `422` with the code `repeating_needs_occurrence`. The repeat rule isn't part of the `etag`, so it may have been added since the caller's read.
+- A body with `occurrence` and either `set.completed` or `set.due` is `422 invalid_request`.
+
+The answer's `reminder` is the series: open, with its next due date. The completed copy comes in the next read of the library. The bridge never writes a repeat rule, and never completes the whole series.
+
+### Subtasks
+
+`parent` makes a reminder a subtask, and `null` moves it back to the top level of its list. Reminders holds one level of subtasks, in one list, so the bridge refuses with `422`:
+
+| The write | Code |
+| --- | --- |
+| The `parent` is itself a subtask, has the reminder's own `id`, or the reminder has subtasks of its own | `nested_subtask` |
+| The `parent` is in another list than the reminder is in, or is moving to | `parent_in_another_list` |
+| The `parent` isn't a reminder Reminders holds | `parent_not_found` |
+| `list` moves a reminder that is a subtask | `subtask_moves_with_parent` |
+| `list` moves a reminder that has subtasks | `parent_moves_with_subtasks` |
+
+Reminders itself refuses to move a reminder with subtasks to another list, so the bridge refuses it first.
+
+### Sections
+
+A reminder's `section` is set by the section's name, not by the `id` the library serves. The name is looked for in the reminder's list, or in the list a change moves it to:
+
+1. A section whose name is exactly the one sent is used.
+1. If there is none, a section whose name differs only in letter case is used.
+1. If more than one section matches at either step: `422` with the code `section_ambiguous`.
+1. If none matches, the bridge creates the section after the list's other sections, which keep their order.
+
+`null` takes the reminder out of its section. An empty name is `422 invalid_request`. A subtask has no section of its own, so `section` on a reminder the change leaves a subtask is `422` with the code `section_on_subtask`: on a subtask the change doesn't take out of its parent, or together with a `parent` that isn't `null`. `parent: null` and a `section` in one change take a subtask out of its parent and put it in the section.
+
+### Tags
+
+A tag's name is 1 to 100 characters. Reminders removes spaces and `#` from a name, so the bridge refuses a name that holds white space or `#` with `422` and the code `invalid_tag`, and never writes a different tag from the one asked for. Reminders treats names that differ only in letter case as one tag, so the bridge does too:
+
+- Adding a tag the reminder holds in any spelling is applied without a save.
+- Removing a tag removes every spelling of it the reminder holds.
+
+The library serves each spelling a reminder holds.
+
+### URLs
+
+`url` is the reminder's own URL field. When a reminder's URL comes from a rich link, the library serves it with `urlSource: "attachment"`, and the bridge doesn't write it: a change with `url` applies its other parts and lists `url` in `notApplied` with the code `url_in_attachment`. A `url` equal to the one served is applied without a save.
+
+### Delete a reminder
+
+`POST /v1/reminders/reminders/<id>/delete`
+
+```json
+{"request": "…", "etag": "…", "subtasks": ["4D0A…"]}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `request` | string | Required. |
+| `etag` | string | Required. |
+| `subtasks` | array of strings | Required. The `id` of each subtask the caller expects the delete to take. Deleting a reminder deletes its subtasks. |
+
+The reminder and its subtasks move to Recently Deleted in Reminders. The answer:
+
+```json
+{"deleted": true}
+```
+
+A reminder that is already deleted answers the same. A reminder Reminders holds no trace of is `404 not_found`. If the reminder has a subtask that `subtasks` doesn't name, the bridge deletes nothing and answers `409 conflict`.
+
+### Restore a reminder
+
+`POST /v1/reminders/reminders/<id>/restore`
+
+```json
+{"request": "…", "list": "6A2C…"}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `request` | string | Required. |
+| `list` | string | Required. The `id` of the list to restore the reminder into. It may be another list than the one the reminder was in. |
+
+The bridge restores a reminder that is in Recently Deleted, under the same `id`, with its tags, flag, section, alarms and repeat rule. A reminder deleted with its parent comes back with the parent, as its subtask. A subtask deleted by itself comes back at the top level of the list. The answer:
+
+```json
+{"list": {}, "notApplied": [], "reminder": {}, "restored": "now"}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `restored` | string | `now`: this request restored it. `already`: the reminder wasn't deleted, and the bridge wrote nothing. Then it may be in another list than the one named. |
+| `reminder`, `list` | object | As for a create. |
+| `notApplied` | array | Always empty. |
+
+A reminder that Reminders has removed for good, or never held, is `404 not_found`. With the `restore` capability off, a restore of a deleted reminder is `422` with the code `capability_off`. A restore that saved and doesn't show in the read-back, even after a second save, is [`504 outcome_unknown`](#outcome-unknown). One whose saves both returned an error is `503 unavailable` with the reason `write_failed`.
+
+### Create a list
+
+`POST /v1/reminders/lists`
+
+```json
+{"request": "…", "name": "…", "account": null}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `request` | string | Required. |
+| `name` | string | Required. One line, and not empty. |
+| `account` | string or null | The `id` of the account to make the list in. Absent or `null`: the account of Reminders' default list. An account Reminders doesn't hold, or an inactive one, is `422` with the code `account_not_found`. |
+
+The answer:
+
+```json
+{"id": "6A2C…", "list": {}, "made": "new"}
+```
+
+`made` is as for a reminder: a list is made once for one `request`, and its `id` is checked after the save in the same way. When the owner has set a write limit, a list the plugin creates joins it, under the `id` Reminders holds.
+
+### Rename a list
+
+`POST /v1/reminders/lists/<id>/change`
+
+```json
+{"request": "…", "etag": "…", "name": "…"}
+```
+
+The answer is `{"list": {}}`, the list as the database holds it. If the name is still the old one after the save returned: [`504 outcome_unknown`](#outcome-unknown).
+
+### Delete a list
+
+`POST /v1/reminders/lists/<id>/delete`
+
+```json
+{"request": "…", "etag": "…"}
+```
+
+The bridge deletes a list only when it holds no reminder at all, completed ones and subtasks included, because Reminders deletes a list's reminders with it. It checks in the database and again on the list it fetched. Otherwise: `422` with the code `list_not_empty`. The answer is `{"deleted": true}`, and a list that is already deleted answers the same.
+
+### Capabilities
+
+`/v1/status` reports six capabilities for Reminders:
+
+| Capability | What needs it |
+| --- | --- |
+| `write` | Every write. It is `false` when the bridge doesn't have full access to Reminders, can't check inside its process whether a list is shared, or can't read the owner's [write limit](#the-owners-write-limit). |
+| `tags` | `tags` in a create or a change. |
+| `flag` | `flagged`. |
+| `subtasks` | `parent`. |
+| `sections` | `section`. |
+| `restore` | Restoring a deleted reminder. |
+
+The last five use ReminderKit, which Apple can change in any macOS release. Each is on while the bridge has full access to Reminders and both of these hold:
+
+1. **The probe passes.** The bridge asks whether this macOS has every ReminderKit method the capability calls. A macOS update turns nothing off by itself.
+1. **It hasn't turned itself off.** When a part written through ReminderKit doesn't show in the read-back, the bridge saves it once more. If it still doesn't show, and Reminders' history records no change to that reminder, or to its list for a section, by any other program since the first save, the bridge turns the capability off. It stays off, in memory only, until the bridge starts again, or until the owner runs `apple-bridge test reminders` and the test of that capability passes. A refusal ReminderKit makes about one reminder or list, such as the reminder having moved, never turns a capability off.
+
+The basic writes carry on while one of the last five is off. `capabilityMessages` holds a sentence for the owner for each capability that is off, and the refusal of a write that needs it carries the same sentence.
+
+### The self-test
+
+`apple-bridge test reminders` asks the running bridge to test every write on this Mac. The bridge makes two lists of its own, named "Apple Bridge self-test", runs each write in them through the same checks a plugin's write passes, reads each back, and deletes the lists and their reminders after. Its own write limit holds only those two lists, so none of its writes can reach another list. Its dates are years ahead, so nothing alerts. The deleted reminders stay in Reminders' Recently Deleted list until Reminders removes them. It tests every capability the probe passes, whether it is on or off, and turns none off: a capability whose checks all pass turns on again, and one whose checks fail stays as it was. No write waits on the self-test.
+
+### The owner's write limit
+
+The owner can limit the lists a plugin may write, with `apple-bridge limit apple-reminders --lists <id>…`, and lift the limit with `--clear`. While a limit is set, a write that touches any list outside it is `422` with the code `outside_limit`, and a list the plugin creates joins the limit. With no limit, the plugin may write every list that isn't shared. A limit file the bridge can't read refuses every write: `/v1/status` then reports `write` as `false` with a sentence that says so, and `writeLimit.readable` as `false`. The limit never changes what a plugin can read.
+
+### Write errors
+
+#### Conflict
+
+```json
+{"error": "conflict", "list": {}, "message": "<a sentence for the owner>", "reminder": {}}
+```
+
+`reminder` and `list` are as the database holds them now, with their current `etag`s: for a reminder, both; for a list, `list`, with `reminder` `null`. The bridge wrote nothing. A client reads `etag` from the answer, decides again, and sends a new write.
+
+#### Refusals
+
+```json
+{"code": "<code>", "error": "refused", "message": "<a sentence for the owner>"}
+```
+
+The bridge wrote nothing.
+
+| `code` | Meaning |
+| --- | --- |
+| `invalid_request` | The body isn't one this route can read. |
+| `shared_list` | A list the write touches is shared. |
+| `read_only_list` | A list the write touches is read only. |
+| `outside_limit` | A list the write touches is outside the owner's write limit. |
+| `list_not_found` | The list a create, a move or a restore names isn't one Reminders holds, or Reminders has no default list. |
+| `not_a_list` | The `id` names a group or a smart list. |
+| `account_not_found` | The account a list create names isn't one Reminders holds, or is inactive. |
+| `invalid_date` | See [The due date](#the-due-date). |
+| `invalid_priority` | `priority` isn't a whole number from 0 to 9. |
+| `invalid_url` | `url` isn't a URL with a scheme. |
+| `invalid_tag` | See [Tags](#tags). |
+| `nested_subtask`, `parent_in_another_list`, `parent_not_found`, `subtask_moves_with_parent`, `parent_moves_with_subtasks` | See [Subtasks](#subtasks). |
+| `section_ambiguous`, `section_on_subtask` | See [Sections](#sections). |
+| `list_not_empty` | See [Delete a list](#delete-a-list). |
+| `capability_off` | The write needs a [capability](#capabilities) that is off. `message` is that capability's sentence. |
+| `repeating_needs_occurrence`, `not_repeating_occurrence` | See [Repeating reminders](#repeating-reminders). |
+
+#### Outcome unknown
+
+```json
+{"error": "outcome_unknown", "message": "<a sentence for the owner>"}
+```
+
+The bridge can't tell whether the write was applied. It answers this:
+
+- when the write didn't finish inside the write deadline;
+- when a save returned and the database didn't show its result within the bridge's wait: a create, a delete, a restore, a list's create, rename or delete whose result doesn't show, and a new reminder or list whose `id` changed in its save;
+- when the database can't be read after a save returned;
+- when the write's first try, with the same `request`, is still running.
+
+A change answers `200` with each part that didn't show listed in `notApplied` with the code `outcome_unknown`, unless the database can't be read after its save. After a create's save, the answer also has `id`, the `id` Reminders holds for the new reminder or list.
+
+The write may still be applied. The deadline is shorter than a client's own 15 seconds. A client treats its own timeout the same way, reads the library before it decides, and sends a create again only with the same `request`.
 
 ## Test vector
 

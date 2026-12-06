@@ -2,6 +2,15 @@ import CryptoKit
 import Foundation
 import Synchronization
 
+// What a library read takes from each store. A write reads one reminder or one list, never the whole library.
+enum LibraryScope: Equatable {
+    case everything
+    // The reminder and its parent, with their list.
+    case reminder([UInt8])
+    // The list, with no reminder.
+    case list([UInt8])
+}
+
 // One store's part of the library, read inside one read transaction.
 struct StoreLibrary {
     typealias Violation = StoreContents.ShapeViolation
@@ -20,7 +29,7 @@ struct StoreLibrary {
 
     static func read(
         _ database: ReadOnlyDatabase, shape: LibraryShape, contents: StoreContents, floor: ChangedAtFloor,
-        find: [UInt8]?
+        scope: LibraryScope
     ) throws -> StoreLibrary {
         let reader = Reader(database: database, shape: shape)
         let listKeys = Dictionary(
@@ -28,11 +37,30 @@ struct StoreLibrary {
         let accountIDs = Dictionary(
             contents.accounts.map { ($0.primaryKey, $0.public.id) }, uniquingKeysWith: { first, _ in first })
 
-        let sections = try reader.sections()
-        let blobs = try reader.listBlobs()
+        let rows: [Row]
+        let scopedLists: Set<Int64>?
+        switch scope {
+        case .everything:
+            rows = try reader.reminders(nil).filter { row in row.list.map { listKeys[$0] != nil } ?? false }
+            scopedLists = nil
+        case .reminder(let identifier):
+            rows = try reader.reminders(.reminderAndParent(identifier)).filter { row in
+                row.list.map { listKeys[$0] != nil } ?? false
+            }
+            scopedLists = Set(rows.compactMap(\.list))
+        case .list(let identifier):
+            rows = []
+            let id = StoreContents.uuid(.blob(identifier))
+            scopedLists = Set(contents.entries.filter { $0.list.id == id }.map(\.primaryKey))
+        }
+        let rowKeys = scopedLists == nil ? nil : rows.map(\.primaryKey)
+        let entries = contents.entries.filter { scopedLists?.contains($0.primaryKey) ?? true }
+
+        let sections = try reader.sections(in: scopedLists)
+        let blobs = try reader.listBlobs(in: scopedLists)
         var lists: [LibraryList] = []
         var sectionKeys: [Int64: [String: String]] = [:]
-        for entry in contents.entries {
+        for entry in entries {
             var ordered = sections[entry.primaryKey] ?? []
             if let order = try blobs[entry.primaryKey]?.order.map(ReminderDecoding.sectionOrder) ?? nil {
                 let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
@@ -53,14 +81,17 @@ struct StoreLibrary {
             lists.append(LibraryList(list: entry.list, sections: ordered.map(\.public)))
         }
 
-        let rows = try reader.reminders().filter { row in row.list.map { listKeys[$0] != nil } ?? false }
         let served = Dictionary(rows.map { ($0.primaryKey, $0.id) }, uniquingKeysWith: { first, _ in first })
         var positions: [Int64: Int] = [:]
-        for (_, members) in Dictionary(grouping: rows, by: { $0.list ?? 0 }) {
-            let inOrder = members.sorted {
-                ($0.order ?? .max, $0.primaryKey) < ($1.order ?? .max, $1.primaryKey)
+        if scopedLists == nil {
+            for (_, members) in Dictionary(grouping: rows, by: { $0.list ?? 0 }) {
+                let inOrder = members.sorted {
+                    ($0.order ?? .max, $0.primaryKey) < ($1.order ?? .max, $1.primaryKey)
+                }
+                for (position, row) in inOrder.enumerated() { positions[row.primaryKey] = position }
             }
-            for (position, row) in inOrder.enumerated() { positions[row.primaryKey] = position }
+        } else {
+            for row in rows { positions[row.primaryKey] = try reader.position(of: row) }
         }
         var memberships: [Int64: [String: ReminderDecoding.Membership]] = [:]
         for (list, blob) in blobs {
@@ -73,12 +104,13 @@ struct StoreLibrary {
             memberships[list] = newest
         }
 
-        let tags = try reader.tags()
-        let alarms = try reader.alarms()
-        let triggers = try reader.triggers()
-        let attachments = try reader.attachments()
-        let rules = try reader.rules()
-        let history = try reader.changeTimes()
+        let tags = try reader.tags(of: rowKeys)
+        let alarms = try reader.alarms(of: rowKeys)
+        let triggers = try reader.triggers(
+            rowKeys == nil ? nil : alarms.values.flatMap { $0 }.compactMap(\.trigger.integer))
+        let attachments = try reader.attachments(of: rowKeys)
+        let rules = try reader.rules(of: rowKeys)
+        let history = try reader.changeTimes(of: rowKeys)
 
         var reminders: [LibraryReminder] = []
         var fingerprints: [String: String] = [:]
@@ -161,13 +193,16 @@ struct StoreLibrary {
                     unreadable: unreadable.sorted { $0.rawValue < $1.rawValue }))
         }
 
-        let found = try find.flatMap { identifier in
-            served.values.contains(StoreContents.uuid(.blob(identifier)) ?? "")
-                ? nil : try reader.notLive(identifier)
+        var found: ReminderLookup?
+        if case .reminder(let identifier) = scope, !served.values.contains(StoreContents.uuid(.blob(identifier)) ?? "")
+        {
+            found = try reader.notLive(identifier)
         }
+        let digest =
+            scopedLists == nil
+            ? digest(accounts: contents.accounts, lists: lists, reminders: reminders, fingerprints: fingerprints) : ""
         return StoreLibrary(
-            file: contents.file, accounts: contents.accounts, lists: lists, reminders: reminders,
-            digest: digest(accounts: contents.accounts, lists: lists, reminders: reminders, fingerprints: fingerprints),
+            file: contents.file, accounts: contents.accounts, lists: lists, reminders: reminders, digest: digest,
             found: found)
     }
 
@@ -213,6 +248,10 @@ final class ChangedAtFloor: Sendable {
 }
 
 extension StoreLibrary {
+    fileprivate enum RowFilter {
+        case reminderAndParent([UInt8])
+    }
+
     fileprivate struct Section {
         let `public`: ReminderSection
         // The names a membership or a section order may call it by, in capitals.
@@ -274,12 +313,12 @@ extension StoreLibrary {
         let database: ReadOnlyDatabase
         let shape: LibraryShape
 
-        func sections() throws -> [Int64: [Section]] {
+        func sections(in lists: Set<Int64>?) throws -> [Int64: [Section]] {
             let section = shape.section
             let sql =
                 "SELECT ZIDENTIFIER, ZCKIDENTIFIER, ZMARKEDFORDELETION, \(section.name), \(section.list) "
-                + "FROM ZREMCDBASESECTION WHERE Z_ENT = ? AND \(section.list) IS NOT NULL "
-                + "ORDER BY \(section.order ?? "Z_PK"), Z_PK"
+                + "FROM ZREMCDBASESECTION WHERE Z_ENT = ? AND \(section.list) IS NOT NULL"
+                + Self.among(section.list, lists) + " ORDER BY \(section.order ?? "Z_PK"), Z_PK"
             var sections: [Int64: [Section]] = [:]
             for row in try database.rows(sql, [section.entity]) {
                 if try StoreContents.flag(row[2], "section deletion flag") { continue }
@@ -296,12 +335,13 @@ extension StoreLibrary {
             return sections
         }
 
-        func listBlobs() throws -> [Int64: ListBlobs] {
+        func listBlobs(in lists: Set<Int64>?) throws -> [Int64: ListBlobs] {
             let memberships = "ZMEMBERSHIPSOFREMINDERSINSECTIONSASDATA"
             let order = "ZSECTIONIDSORDERINGASDATA"
             let sql =
                 "SELECT Z_PK, \(shape.listColumns.contains(memberships) ? memberships : "NULL"), "
-                + "\(shape.listColumns.contains(order) ? order : "NULL") FROM ZREMCDBASELIST"
+                + "\(shape.listColumns.contains(order) ? order : "NULL") FROM ZREMCDBASELIST WHERE 1"
+                + Self.among("Z_PK", lists)
             var blobs: [Int64: ListBlobs] = [:]
             for row in try database.rows(sql) {
                 guard let list = row[0].integer else { continue }
@@ -311,17 +351,26 @@ extension StoreLibrary {
             return blobs
         }
 
-        func reminders() throws -> [Row] {
+        func reminders(_ filter: RowFilter?) throws -> [Row] {
             let urgent = "ZISURGENTSTATEENABLEDFORCURRENTUSER"
             let early = "ZDUEDATEDELTAALERTSDATA"
+            var condition = ""
+            var arguments: [SQLiteValue] = []
+            switch filter {
+            case nil: break
+            case .reminderAndParent(let identifier):
+                condition =
+                    " WHERE ZIDENTIFIER = ? OR Z_PK = (SELECT ZPARENTREMINDER FROM ZREMCDREMINDER WHERE ZIDENTIFIER = ?)"
+                arguments = [.blob(identifier), .blob(identifier)]
+            }
             let sql = """
                 SELECT Z_PK, ZMARKEDFORDELETION, ZIDENTIFIER, ZCKIDENTIFIER, ZTITLE, ZNOTES, ZCOMPLETED, ZCOMPLETIONDATE,
                 ZDUEDATE, ZSTARTDATE, ZALLDAY, ZTIMEZONE, ZPRIORITY, ZFLAGGED, ZICSURL, ZLIST, ZACCOUNT, ZPARENTREMINDER,
                 Z_FOK_LIST, ZCREATIONDATE, ZLASTMODIFIEDDATE, \(shape.reminderColumns.contains(urgent) ? urgent : "NULL"),
-                \(shape.reminderColumns.contains(early) ? early : "NULL") FROM ZREMCDREMINDER ORDER BY Z_PK
+                \(shape.reminderColumns.contains(early) ? early : "NULL") FROM ZREMCDREMINDER\(condition) ORDER BY Z_PK
                 """
             var rows: [Row] = []
-            for row in try database.rows(sql) {
+            for row in try database.rows(sql, arguments) {
                 guard let primaryKey = row[0].integer else { throw Violation(detail: "a reminder without a key") }
                 if try StoreContents.flag(row[1], "reminder deletion flag") { continue }
                 guard let id = StoreContents.uuid(row[2]) else {
@@ -359,15 +408,34 @@ extension StoreLibrary {
             return rows
         }
 
+        // The row's place among the live rows of its list, as a whole read orders them.
+        func position(of row: Row) throws -> Int {
+            guard let list = row.list else { return 0 }
+            let order = "coalesce(Z_FOK_LIST, \(Int64.max))"
+            let sql =
+                "SELECT count(*) FROM ZREMCDREMINDER WHERE ZLIST = ? AND coalesce(ZMARKEDFORDELETION, 0) = 0 "
+                + "AND (\(order) < ? OR (\(order) = ? AND Z_PK < ?))"
+            let key = row.order ?? .max
+            let count = try database.rows(sql, [list, key, key, row.primaryKey]).first?[0].integer
+            return Int(count ?? 0)
+        }
+
+        // `AND column IN (…)` for a scoped read, nothing for a whole one.
+        static func among(_ column: String, _ keys: (some Collection<Int64>)?) -> String {
+            guard let keys else { return "" }
+            return " AND \(column) IN (\(keys.map(String.init).joined(separator: ", ")))"
+        }
+
         // The live rows of the entities in `entities` that name a reminder, by that reminder, in order.
         private func children(
-            of entities: [Int64], reminder: String, order: String?, columns: [String], _ what: String
+            of entities: [Int64], reminder: String, order: String?, columns: [String], reminders: [Int64]?,
+            _ what: String
         ) throws -> [Int64: [(entity: Int64, values: [SQLiteValue])]] {
-            guard !entities.isEmpty else { return [:] }
+            guard !entities.isEmpty, reminders?.isEmpty != true else { return [:] }
             let sql =
                 "SELECT \(reminder), Z_ENT, ZMARKEDFORDELETION\(columns.map { ", \($0)" }.joined()) FROM ZREMCDOBJECT "
-                + "WHERE Z_ENT IN (\(entities.map(String.init).joined(separator: ", "))) AND \(reminder) IS NOT NULL "
-                + "ORDER BY \(order ?? "Z_PK"), Z_PK"
+                + "WHERE Z_ENT IN (\(entities.map(String.init).joined(separator: ", "))) AND \(reminder) IS NOT NULL"
+                + Self.among(reminder, reminders) + " ORDER BY \(order ?? "Z_PK"), Z_PK"
             var children: [Int64: [(entity: Int64, values: [SQLiteValue])]] = [:]
             for row in try database.rows(sql) {
                 guard let owner = row[0].integer, let entity = row[1].integer else {
@@ -379,32 +447,37 @@ extension StoreLibrary {
             return children
         }
 
-        func tags() throws -> [Int64: [Tag]] {
-            var labels: [Int64: String] = [:]
-            for row in try database.rows("SELECT Z_PK, ZNAME FROM ZREMCDHASHTAGLABEL") {
-                guard let key = row[0].integer, let name = row[1].text else { continue }
-                labels[key] = name
-            }
+        func tags(of reminders: [Int64]?) throws -> [Int64: [Tag]] {
             let hashtag = shape.hashtag
-            return try children(
+            let rows = try children(
                 of: [hashtag.entity], reminder: hashtag.reminder, order: nil, columns: [hashtag.name, hashtag.label],
-                "a tag"
-            ).mapValues { rows in
+                reminders: reminders, "a tag")
+            let named = reminders == nil ? nil : Set(rows.values.flatMap { $0 }.compactMap { $0.values[1].integer })
+            var labels: [Int64: String] = [:]
+            if named?.isEmpty != true {
+                for row in try database.rows(
+                    "SELECT Z_PK, ZNAME FROM ZREMCDHASHTAGLABEL WHERE 1" + Self.among("Z_PK", named))
+                {
+                    guard let key = row[0].integer, let name = row[1].text else { continue }
+                    labels[key] = name
+                }
+            }
+            return rows.mapValues { rows in
                 rows.map { Tag(name: $0.values[0], label: $0.values[1].integer.flatMap { labels[$0] }) }
             }
         }
 
-        func alarms() throws -> [Int64: [AlarmRow]] {
+        func alarms(of reminders: [Int64]?) throws -> [Int64: [AlarmRow]] {
             let alarm = shape.alarm
             return try children(
                 of: [alarm.entity], reminder: alarm.reminder, order: alarm.order,
-                columns: [alarm.trigger, alarm.original], "an alarm"
+                columns: [alarm.trigger, alarm.original], reminders: reminders, "an alarm"
             ).mapValues { rows in rows.map { AlarmRow(trigger: $0.values[0], original: $0.values[1]) } }
         }
 
-        func triggers() throws -> [Int64: TriggerRow] {
+        func triggers(_ keys: [Int64]?) throws -> [Int64: TriggerRow] {
             let trigger = shape.trigger
-            guard !trigger.kinds.isEmpty else { return [:] }
+            guard !trigger.kinds.isEmpty, keys?.isEmpty != true else { return [:] }
             let columns = [
                 trigger.dateComponents, trigger.interval, trigger.title, trigger.address, trigger.latitude,
                 trigger.longitude, trigger.radius, trigger.proximity, trigger.event,
@@ -412,6 +485,7 @@ extension StoreLibrary {
             let sql =
                 "SELECT Z_PK, Z_ENT, ZMARKEDFORDELETION, \(columns.joined(separator: ", ")) FROM ZREMCDOBJECT "
                 + "WHERE Z_ENT IN (\(trigger.kinds.keys.sorted().map(String.init).joined(separator: ", ")))"
+                + Self.among("Z_PK", keys)
             var triggers: [Int64: TriggerRow] = [:]
             for row in try database.rows(sql) {
                 guard let key = row[0].integer, let entity = row[1].integer else { continue }
@@ -421,18 +495,20 @@ extension StoreLibrary {
             return triggers
         }
 
-        func attachments() throws -> [Int64: [AttachmentRow]] {
+        func attachments(of reminders: [Int64]?) throws -> [Int64: [AttachmentRow]] {
             let attachment = shape.attachment
             return try children(
                 of: attachment.kinds.keys.sorted(), reminder: attachment.reminder, order: attachment.order,
-                columns: [attachment.type, attachment.name, attachment.size, attachment.url], "an attachment"
+                columns: [attachment.type, attachment.name, attachment.size, attachment.url], reminders: reminders,
+                "an attachment"
             ).mapValues { rows in rows.map { AttachmentRow(entity: $0.entity, values: $0.values) } }
         }
 
-        func rules() throws -> [Int64: [[SQLiteValue]]] {
+        func rules(of reminders: [Int64]?) throws -> [Int64: [[SQLiteValue]]] {
             let rule = shape.repeat
             return try children(
-                of: [rule.entity], reminder: rule.reminder, order: rule.order, columns: rule.columns, "a repeat rule"
+                of: [rule.entity], reminder: rule.reminder, order: rule.order, columns: rule.columns,
+                reminders: reminders, "a repeat rule"
             ).mapValues { rows in rows.map(\.values) }
         }
 
@@ -514,7 +590,7 @@ extension StoreLibrary {
 
         // For each reminder row, the time of its newest history transaction that is not Reminders' own
         // bookkeeping. `nil` when the store's history does not reach back to its first transaction.
-        func changeTimes() throws -> [Int64: Double]? {
+        func changeTimes(of reminders: [Int64]?) throws -> [Int64: Double]? {
             guard shape.history,
                 try database.rows("SELECT min(Z_PK) FROM ATRANSACTION").first?[0] == .integer(1)
             else { return nil }
@@ -527,7 +603,8 @@ extension StoreLibrary {
             let sql =
                 "SELECT c.ZENTITYPK, max(t.ZTIMESTAMP) FROM ACHANGE c JOIN ATRANSACTION t ON t.Z_PK = c.ZTRANSACTIONID "
                 + "WHERE c.ZENTITY = ? AND c.ZCHANGETYPE IN (0, 1) "
-                + "AND (t.ZAUTHORTS IS NULL OR t.ZAUTHORTS NOT IN (\(known))) GROUP BY c.ZENTITYPK"
+                + "AND (t.ZAUTHORTS IS NULL OR t.ZAUTHORTS NOT IN (\(known)))" + Self.among("c.ZENTITYPK", reminders)
+                + " GROUP BY c.ZENTITYPK"
             var times: [Int64: Double] = [:]
             for row in try database.rows(sql, [shape.reminderEntity]) {
                 guard let key = row[0].integer, case .some(.some(let time)) = Self.number(row[1]),

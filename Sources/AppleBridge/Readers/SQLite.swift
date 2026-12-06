@@ -37,6 +37,7 @@ enum SQLiteValue: Equatable {
 // A read-only connection to a database another program owns and writes.
 final class ReadOnlyDatabase {
     private let handle: OpaquePointer
+    private(set) var rowsRead = 0
 
     // `mode=ro`, never `immutable=1`, which would skip the WAL where the newest changes sit. A
     // read-only connection still writes read marks to `-shm`, and SQLite may create `-shm` and `-wal`
@@ -101,6 +102,7 @@ final class ReadOnlyDatabase {
             let count = sqlite3_column_count(statement)
             rows.append((0..<count).map { Self.value(statement, $0) })
         }
+        rowsRead += rows.count
         return rows
     }
 

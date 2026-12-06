@@ -54,12 +54,18 @@ public final class BridgeServer: Sendable {
         self.configuration = configuration
         self.onStateChange = onStateChange
         let messages = AvailabilityMessages(programName: configuration.programName)
+        let reader = RemindersReader(
+            storesFolder: configuration.remindersStores, messages: messages,
+            busyTimeout: configuration.storeBusyTimeout)
+        let rich = ReminderKitWriter()
+        let gate = WriteGate(missing: { rich.missing($0) })
+        let engine = WriteEngine(
+            store: reader, basic: EventKitWriter(), rich: rich, gate: gate,
+            limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleReminders),
+            journal: WriteJournal(home: configuration.home), messages: messages)
         self.core = BridgeCore(
-            approvals: Approvals(home: configuration.home),
-            reminders: RemindersReader(
-                storesFolder: configuration.remindersStores, messages: messages,
-                busyTimeout: configuration.storeBusyTimeout),
-            messages: messages)
+            approvals: Approvals(home: configuration.home), reminders: reader, messages: messages,
+            writes: WriteDoor(engine: engine, gate: gate))
     }
 
     public var state: State { stateBox.withLock { $0 } }
@@ -102,6 +108,21 @@ public final class BridgeServer: Sendable {
             logger: logger
         )
         let group = ServiceGroup(services: [application], gracefulShutdownSignals: [], logger: logger)
+        let selfTests = Task { [home = configuration.home, writes = core.writes] in
+            guard let writes else { return }
+            while !Task.isCancelled {
+                if let request = SelfTestFiles.take(home: home) {
+                    let report = await writes.selfTest(request: request)
+                    do {
+                        try SelfTestFiles.write(report, home: home)
+                    } catch {
+                        Log.writes.error("The self-test report could not be written")
+                    }
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        defer { selfTests.cancel() }
         do {
             try await withTaskCancellationHandler {
                 try await group.run()

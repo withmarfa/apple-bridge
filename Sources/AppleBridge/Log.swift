@@ -6,4 +6,5 @@ enum Log {
     static let server = Logger(subsystem: subsystem, category: "server")
     static let auth = Logger(subsystem: subsystem, category: "auth")
     static let reminders = Logger(subsystem: subsystem, category: "reminders")
+    static let writes = Logger(subsystem: subsystem, category: "writes")
 }

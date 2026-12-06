@@ -9,13 +9,17 @@ public struct Unavailable: Error, Sendable, Equatable {
         case storeBusy = "store_busy"
         case noAccount = "no_account"
         case notSupported = "not_supported"
+        case remindersAccess = "reminders_access"
+        case sharingUnknown = "sharing_unknown"
+        case writeFailed = "write_failed"
+        case writeBusy = "write_busy"
     }
 
     public let reason: Reason
     public let message: String
 
     /// Whether the same request may succeed soon with nothing changed.
-    public var retry: Bool { reason == .storeBusy }
+    public var retry: Bool { reason == .storeBusy || reason == .writeFailed || reason == .writeBusy }
 
     public init(_ reason: Reason, message: String) {
         self.reason = reason

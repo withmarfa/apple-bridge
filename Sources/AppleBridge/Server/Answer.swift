@@ -54,13 +54,50 @@ public struct AppStatus: Sendable, Equatable, Codable {
         }
     }
 
+    /// The owner's limit on the lists a plugin may write.
+    public struct WriteLimit: Sendable, Equatable, Codable {
+        /// The identifier of each list the plugin may write, sorted, or `nil` when no limit is set or it can't be read.
+        public let lists: [String]?
+        /// Whether the bridge can read the limit.
+        ///
+        /// While it can't, it refuses every write.
+        public let readable: Bool
+        /// How many writes the bridge refused as outside the limit since it started.
+        public let refused: Int
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(lists, forKey: .lists)
+            try container.encode(readable, forKey: .readable)
+            try container.encode(refused, forKey: .refused)
+        }
+    }
+
     public let app: BridgedApp
     public let available: Bool
     public let reason: Unavailable.Reason?
     public let message: String?
     public let permissions: Permissions
-    /// Features that can turn off on their own, each `true` while it works; empty in this version.
+    /// Features that can turn off on their own, each `true` while it works.
     public let capabilities: [String: Bool]
+    /// A sentence for the owner for each capability that is `false`.
+    public let capabilityMessages: [String: String]
+    public let writeLimit: WriteLimit?
+
+    init(
+        app: BridgedApp, available: Bool, reason: Unavailable.Reason?, message: String?, permissions: Permissions,
+        capabilities: Capabilities, writeLimit: WriteLimit?
+    ) {
+        self.app = app
+        self.available = available
+        self.reason = reason
+        self.message = message
+        self.permissions = permissions
+        self.capabilities = Dictionary(uniqueKeysWithValues: capabilities.off.keys.map { ($0, false) })
+            .merging(capabilities.on.map { ($0, true) }) { _, on in on }
+        self.capabilityMessages = capabilities.off
+        self.writeLimit = writeLimit
+    }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -70,5 +107,15 @@ public struct AppStatus: Sendable, Equatable, Codable {
         try container.encode(message, forKey: .message)
         try container.encode(permissions, forKey: .permissions)
         try container.encode(capabilities, forKey: .capabilities)
+        try container.encode(capabilityMessages, forKey: .capabilityMessages)
+        try container.encode(writeLimit, forKey: .writeLimit)
     }
+}
+
+// Each capability by name: the ones that work, and for each that doesn't, why.
+struct Capabilities: Sendable, Equatable {
+    var on: Set<String>
+    var off: [String: String]
+
+    static let none = Capabilities(on: [], off: [:])
 }
