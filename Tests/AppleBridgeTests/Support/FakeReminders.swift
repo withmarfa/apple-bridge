@@ -122,10 +122,12 @@ final class FakeReminders: Sendable {
         // The identifiers new reminders and lists take when they are saved, in place of the one fixed before.
         var savedIdentifiers: [String] = []
         var missing: [PrivateAction: [String]] = [:]
-        // Runs once a save has touched a reminder, as another writer would.
+        // Runs once a save has touched a reminder or made a list, as another writer would.
         var afterSave: (@Sendable (inout State, String) -> Void)?
         // Runs between a writer's journal record and its save.
         var beforeSave: (@Sendable (inout State) -> Void)?
+        // The error a create's save returns after the journal record.
+        var createRefusal: WriterRefusal?
         var log: [String] = []
     }
 
@@ -308,6 +310,7 @@ extension FakeReminders: BasicWriting {
                 throw .journal(String(describing: error))
             }
             state.beforeSave?(&state)
+            if let refusal = state.createRefusal { throw refusal }
             let saved = state.savedIdentifiers.isEmpty ? id : state.savedIdentifiers.removeFirst()
             var draft = ReminderDraft(id: saved, list: list, title: "")
             try Self.apply(fields, to: &draft, dropping: state.dropped)
@@ -358,8 +361,10 @@ extension FakeReminders: BasicWriting {
                 throw .journal(String(describing: error))
             }
             state.beforeSave?(&state)
+            if let refusal = state.createRefusal { throw refusal }
             let saved = state.savedIdentifiers.isEmpty ? id : state.savedIdentifiers.removeFirst()
             state.lists[saved] = FakeReminders.list(saved, name)
+            state.afterSave?(&state, saved)
             return saved
         }
     }
@@ -556,16 +561,21 @@ final class FakeLimit: WriteLimit, Sendable {
 }
 
 final class FakeJournal: CreateJournal, Sendable {
-    let entries = Mutex<[String: String]>([:])
+    let entries = Mutex<[String: JournalEntry]>([:])
     let failsToRecord = Mutex(false)
 
-    func identifier(for request: String, kind: JournalKind) throws -> String? {
+    func entry(for request: String, kind: JournalKind) throws -> JournalEntry? {
         entries.withLock { $0["\(kind.rawValue) \(request)"] }
     }
 
-    func record(_ request: String, kind: JournalKind, identifier: String) throws {
+    func record(_ request: String, kind: JournalKind, identifier: String, at date: Date) throws {
         if failsToRecord.withLock({ $0 }) { throw FixtureError("the disk is full") }
-        entries.withLock { $0["\(kind.rawValue) \(request)"] = identifier }
+        entries.withLock { $0["\(kind.rawValue) \(request)"] = JournalEntry(id: identifier, saved: nil) }
+    }
+
+    func recordSaved(_ request: String, kind: JournalKind, identifier: String, at date: Date) throws {
+        if failsToRecord.withLock({ $0 }) { throw FixtureError("the disk is full") }
+        entries.withLock { $0["\(kind.rawValue) \(request)"] = JournalEntry(id: identifier, saved: date) }
     }
 }
 
@@ -575,13 +585,18 @@ struct DoorUnderTest {
     let limit = FakeLimit()
     let journal = FakeJournal()
     let gate: WriteGate
-    let access = AccessBox()
+    let access = Shared(RemindersAuthorization.fullAccess)
+    let now = Shared(Date(timeIntervalSince1970: 1_900_000_000))
     let engine: WriteEngine
 
-    final class AccessBox: Sendable {
-        private let value = Mutex(RemindersAuthorization.fullAccess)
+    final class Shared<Value: Sendable>: Sendable {
+        private let value: Mutex<Value>
 
-        func withLock<Value>(_ body: (inout RemindersAuthorization) -> Value) -> Value {
+        init(_ value: Value) {
+            self.value = Mutex(value)
+        }
+
+        func withLock<Result>(_ body: (inout Value) -> Result) -> Result {
             value.withLock { body(&$0) }
         }
     }
@@ -594,6 +609,8 @@ struct DoorUnderTest {
             store: reminders, basic: reminders, rich: reminders, gate: gate, limit: limit, journal: journal,
             messages: AvailabilityMessages(programName: "Test Bridge"))
         engine.access = { access.withLock { $0 } }
+        let now = self.now
+        engine.now = { now.withLock { $0 } }
         engine.settle = Settle(attempts: 2, interval: .milliseconds(1))
         self.engine = engine
     }

@@ -21,6 +21,7 @@ This page is the reference for the HTTP protocol the Apple bridge serves to Marf
 | Library page | 4 MiB of reminders, or one reminder that is larger than that. The accounts and lists come on top of that in every page. |
 | Library snapshot | One for each plugin, kept for 120 seconds after the bridge read it. |
 | Write deadline | 10 seconds for a write to finish, from the moment the bridge has verified the request. A write that isn't finished by then gets `504 outcome_unknown`. |
+| Create wait | 10 minutes after a create's save returned. A create sent again inside that time, whose reminder or list doesn't show yet, gets `504 outcome_unknown` and makes nothing. See [Create a reminder](#create-a-reminder). |
 
 ## Checks before routing
 
@@ -710,15 +711,16 @@ The answer:
 | `list` | object or null | The reminder's list as the database holds it, with its sections. `null` when `made` is `deleted`. |
 | `notApplied` | array | See [The read-back](#the-read-back). |
 
-**A create is made once for one `request`.** EventKit gives a new reminder its `id` before the first save. Before it saves, the bridge records the `request` and the `id` in a journal in its own folder. When the same `request` arrives again, the bridge looks for that `id`:
+**A create is made once for one `request`.** EventKit gives a new reminder its `id` before the first save. Before it saves, the bridge records the `request` and the `id` in a journal in its own folder. When the save returns, the bridge records in the journal that it returned, and when. When the same `request` arrives again, the bridge looks for that `id`:
 
 - The reminder exists: the bridge makes nothing. It saves any tag, flag, parent or section of the request that the reminder doesn't have, and answers `made: "already"`. It never writes the basic fields a second time, so an edit made since is kept.
 - The reminder is deleted, or a delete record in Reminders' history names it: the bridge makes nothing and answers `made: "deleted"`.
-- Reminders holds no trace of it: the first save never landed, so the bridge creates the reminder.
+- Reminders holds no trace of it, and the first save returned less than 10 minutes ago: the reminder may still show, so the bridge makes nothing and answers [`504 outcome_unknown`](#outcome-unknown) with the `id`. Reminders shows a saved reminder within moments of its save, so one that still doesn't show after that never landed.
+- Reminders holds no trace of it, and the first save returned an error, didn't return, or returned 10 minutes ago or more: the first save never landed, so the bridge creates the reminder.
 
 After the save, the bridge reads the new reminder's `id` again. EventKit keeps the one it gave before the save in an iCloud account; accounts of other kinds are untested. If the `id` changed, the bridge records the new one in the journal against the same `request`, and answers [`504 outcome_unknown`](#outcome-unknown) with the `id` Reminders holds. The same `request` sent again then finds that reminder and makes no second one.
 
-The journal holds the 1,000 newest creates and lists, and no title, note, tag or URL. A `request` older than that makes a new reminder. A `request` whose first try is still running gets `504 outcome_unknown`.
+The journal holds the 1,000 newest creates and lists. For each, it holds the `request`, the `id`, when the bridge recorded it and when its save returned, and no title, note, tag or URL. A `request` older than that makes a new reminder. A `request` whose first try is still running gets `504 outcome_unknown`.
 
 With a capability off, a create still makes the reminder, and lists the part in `notApplied` with the code `capability_off`.
 
@@ -871,7 +873,7 @@ The answer:
 {"id": "6A2C…", "list": {}, "made": "new"}
 ```
 
-`made` is as for a reminder: a list is made once for one `request`, and its `id` is checked after the save in the same way. When the owner has set a write limit, a list the plugin creates joins it, under the `id` Reminders holds.
+`made` is as for a reminder: a list is made once for one `request`, in the same way. A list sent again whose save returned less than 10 minutes ago and that doesn't show yet gets [`504 outcome_unknown`](#outcome-unknown) with its `id`, and the bridge makes nothing. Its `id` is checked after the save in the same way. When the owner has set a write limit, a list the plugin creates joins it, under the `id` Reminders holds.
 
 ### Rename a list
 
@@ -969,7 +971,8 @@ The bridge can't tell whether the write was applied. It answers this:
 - when the write didn't finish inside the write deadline;
 - when a save returned and the database didn't show its result within the bridge's wait: a create, a delete, a restore, a list's create, rename or delete whose result doesn't show, and a new reminder or list whose `id` changed in its save;
 - when the database can't be read after a save returned;
-- when the write's first try, with the same `request`, is still running.
+- when the write's first try, with the same `request`, is still running;
+- when a create's first try, with the same `request`, saved less than 10 minutes ago and its reminder or list doesn't show yet.
 
 A change answers `200` with each part that didn't show listed in `notApplied` with the code `outcome_unknown`, unless the database can't be read after its save. After a create's save, the answer also has `id`, the `id` Reminders holds for the new reminder or list.
 

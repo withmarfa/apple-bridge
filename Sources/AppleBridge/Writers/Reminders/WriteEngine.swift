@@ -31,6 +31,7 @@ struct WriteEngine: Sendable {
     var access: @Sendable () -> RemindersAuthorization = { Access.reminders() }
     var settle = Settle()
     var outsideLimit = RefusalCount()
+    var now: @Sendable () -> Date = { Date() }
 
     private struct Stop: Error {
         let answer: WriteAnswer
@@ -74,16 +75,16 @@ struct WriteEngine: Sendable {
     private func createReminder(request: String, fields: ReminderFields, tags: [String]) throws(Stop) -> WriteAnswer {
         let wanted = RichChange(addTags: tags, flagged: fields.flagged, parent: fields.parent, section: fields.section)
         if let recorded = try journaled(request, .reminder) {
-            switch try read({ () throws(Unavailable) in try store.reminder(recorded) }) {
+            switch try read({ () throws(Unavailable) in try store.reminder(recorded.id) }) {
             case .live(let existing):
                 return try finishAlreadyMade(existing, wanted: wanted)
             case .deleted, .purged, .unlisted:
                 return .ok([
-                    "id": .string(recorded), "list": .null, "made": "deleted", "notApplied": .array([]),
+                    "id": .string(recorded.id), "list": .null, "made": "deleted", "notApplied": .array([]),
                     "reminder": .null,
                 ])
             case .absent:
-                break
+                if recorded.mayStillShow(at: now()) { throw Stop(.outcomeUnknown(id: recorded.id)) }
             }
         }
 
@@ -120,15 +121,15 @@ struct WriteEngine: Sendable {
         do throws(WriterRefusal) {
             id = try basic.createReminder(in: target, basics) { identifier in
                 fixed = identifier
-                try journal.record(request, kind: .reminder, identifier: identifier)
+                try journal.record(request, kind: .reminder, identifier: identifier, at: now())
             }
         } catch {
             throw Stop(answer(for: error, reminder: nil))
         }
         Log.writes.info("Created a reminder")
+        recordSaved(request, .reminder, id)
         if let fixed, fixed != id {
             Log.writes.error("EventKit gave a new reminder another identifier when it saved it")
-            try? journal.record(request, kind: .reminder, identifier: id)
             throw Stop(.outcomeUnknown(id: id))
         }
 
@@ -476,12 +477,13 @@ struct WriteEngine: Sendable {
 
     private func createList(request: String, name: String, account: String?) throws(Stop) -> WriteAnswer {
         if let recorded = try journaled(request, .list) {
-            if let list = try list(recorded) {
-                return .ok(["id": .string(recorded), "list": JSONValue(encoding: list), "made": "already"])
+            if let list = try list(recorded.id) {
+                return .ok(["id": .string(recorded.id), "list": JSONValue(encoding: list), "made": "already"])
             }
-            if try read({ () throws(Unavailable) in try store.listIsDeleted(recorded) }) {
-                return .ok(["id": .string(recorded), "list": .null, "made": "deleted"])
+            if try read({ () throws(Unavailable) in try store.listIsDeleted(recorded.id) }) {
+                return .ok(["id": .string(recorded.id), "list": .null, "made": "deleted"])
             }
+            if recorded.mayStillShow(at: now()) { throw Stop(.outcomeUnknown(id: recorded.id)) }
         }
         if let account {
             guard try read({ () throws(Unavailable) in try store.accountIsActive(account) }) else {
@@ -493,15 +495,15 @@ struct WriteEngine: Sendable {
         do throws(WriterRefusal) {
             id = try basic.createList(named: name, account: account) { identifier in
                 fixed = identifier
-                try journal.record(request, kind: .list, identifier: identifier)
+                try journal.record(request, kind: .list, identifier: identifier, at: now())
                 try limit.add(identifier)
             }
         } catch {
             throw Stop(answer(for: error, reminder: nil))
         }
+        recordSaved(request, .list, id)
         if let fixed, fixed != id {
             Log.writes.error("EventKit gave a new list another identifier when it saved it")
-            try? journal.record(request, kind: .list, identifier: id)
             try? limit.add(id)
             throw Stop(.outcomeUnknown(id: id))
         }
@@ -659,12 +661,20 @@ struct WriteEngine: Sendable {
         return JSONValue(encoding: list)
     }
 
-    private func journaled(_ request: String, _ kind: JournalKind) throws(Stop) -> String? {
+    private func journaled(_ request: String, _ kind: JournalKind) throws(Stop) -> JournalEntry? {
         do {
-            return try journal.identifier(for: request, kind: kind)
+            return try journal.entry(for: request, kind: kind)
         } catch {
             throw Stop(
                 .unavailable(messages.writeFailed("The bridge can't read its record of creates (journal.json).")))
+        }
+    }
+
+    private func recordSaved(_ request: String, _ kind: JournalKind, _ id: String) {
+        do {
+            try journal.recordSaved(request, kind: kind, identifier: id, at: now())
+        } catch {
+            Log.writes.error("The bridge couldn't record that a create's save returned")
         }
     }
 

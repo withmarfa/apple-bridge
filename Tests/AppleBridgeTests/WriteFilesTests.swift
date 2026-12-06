@@ -22,22 +22,54 @@ import Testing
         return info.st_mode & 0o777
     }
 
+    static let recorded = Date(timeIntervalSince1970: 1_900_000_000)
+    static let saved = Date(timeIntervalSince1970: 1_900_000_002)
+
     @Test func theJournalFindsACreateByItsRequestAndKind() throws {
         let journal = WriteJournal(home: home)
-        #expect(try journal.identifier(for: "c-1", kind: .reminder) == nil)
-        try journal.record("c-1", kind: .reminder, identifier: Self.first)
-        try journal.record("c-1", kind: .list, identifier: Self.second)
-        #expect(try journal.identifier(for: "c-1", kind: .reminder) == Self.first)
-        #expect(try journal.identifier(for: "c-1", kind: .list) == Self.second)
+        #expect(try journal.entry(for: "c-1", kind: .reminder) == nil)
+        try journal.record("c-1", kind: .reminder, identifier: Self.first, at: Self.recorded)
+        try journal.record("c-1", kind: .list, identifier: Self.second, at: Self.recorded)
+        #expect(try journal.entry(for: "c-1", kind: .reminder) == JournalEntry(id: Self.first, saved: nil))
+        #expect(try journal.entry(for: "c-1", kind: .list) == JournalEntry(id: Self.second, saved: nil))
         #expect(mode(home.journalFile) == 0o600)
+    }
+
+    @Test func theJournalKeepsWhenASaveReturnedUnderTheIdentifierItGave() throws {
+        let journal = WriteJournal(home: home)
+        try journal.record("c-1", kind: .reminder, identifier: Self.first, at: Self.recorded)
+        try journal.recordSaved("c-1", kind: .reminder, identifier: Self.second, at: Self.saved)
+        #expect(try journal.entry(for: "c-1", kind: .reminder) == JournalEntry(id: Self.second, saved: Self.saved))
+        let text = try String(contentsOf: home.journalFile, encoding: .utf8)
+        #expect(
+            text == """
+                {"creates":[{"at":"2030-03-17T17:46:40Z","id":"\(Self.second)","kind":"reminder",\
+                "request":"c-1","saved":"2030-03-17T17:46:42Z"}]}
+                """)
+    }
+
+    @Test func aCreateWhoseSaveHasNotReturnedIsWrittenAsNotSaved() throws {
+        try WriteJournal(home: home).record("c-1", kind: .list, identifier: Self.first, at: Self.recorded)
+        let text = try String(contentsOf: home.journalFile, encoding: .utf8)
+        #expect(text.contains(#""saved":null"#))
+    }
+
+    @Test func aJournalEntryWithoutItsSaveIsNotTheJSONTheBridgeWrites() throws {
+        try home.prepare()
+        let entry = #"{"creates":[{"at":"2030-03-17T17:46:40Z","id":"x","kind":"reminder","request":"c-1"}]}"#
+        try home.writeAtomically(Data(entry.utf8), to: home.journalFile)
+        #expect(throws: (any Error).self) { try WriteJournal(home: home).entry(for: "c-1", kind: .reminder) }
     }
 
     @Test func theJournalIsBoundedByCountOldestFirst() throws {
         let journal = WriteJournal(home: home, capacity: 3)
-        for index in 0..<5 { try journal.record("c-\(index)", kind: .reminder, identifier: UUID().uuidString) }
-        #expect(try journal.identifier(for: "c-1", kind: .reminder) == nil)
-        #expect(try journal.identifier(for: "c-2", kind: .reminder) != nil)
-        #expect(try journal.identifier(for: "c-4", kind: .reminder) != nil)
+        for index in 0..<5 {
+            try journal.record("c-\(index)", kind: .reminder, identifier: UUID().uuidString, at: Self.recorded)
+        }
+        try journal.recordSaved("c-4", kind: .reminder, identifier: Self.first, at: Self.saved)
+        #expect(try journal.entry(for: "c-1", kind: .reminder) == nil)
+        #expect(try journal.entry(for: "c-2", kind: .reminder) != nil)
+        #expect(try journal.entry(for: "c-4", kind: .reminder)?.saved == Self.saved)
     }
 
     @Test func theJournalHoldsIdentifiersOnly() throws {
@@ -55,13 +87,13 @@ import Testing
         let text = try String(contentsOf: home.journalFile, encoding: .utf8)
         #expect(!text.contains("secret"))
         let object = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: [[String: Any]]])
-        #expect(object["creates"]?.first.map { Set($0.keys) } == ["at", "id", "kind", "request"])
+        #expect(object["creates"]?.first.map { Set($0.keys) } == ["at", "id", "kind", "request", "saved"])
     }
 
     @Test func anUnreadableJournalIsNeverReadAsEmpty() throws {
         try home.prepare()
         try home.writeAtomically(Data("not json".utf8), to: home.journalFile)
-        #expect(throws: (any Error).self) { try WriteJournal(home: home).identifier(for: "c-1", kind: .reminder) }
+        #expect(throws: (any Error).self) { try WriteJournal(home: home).entry(for: "c-1", kind: .reminder) }
     }
 
     @Test func theLimitIsSetLiftedAndJoinedByAListThePluginMakes() throws {
