@@ -88,6 +88,7 @@ struct ReminderKitWriter: RichWriting {
         case .shared: return .shared
         case .sharingUnknown: return .sharingUnknown
         case .nestedSubtask: return .nestedSubtask
+        case .sectionOnSubtask: return .sectionOnSubtask
         case .parentNotFound: return .parentNotFound
         case .parentInAnotherList: return .parentInAnotherList
         case .sectionAmbiguous: return .sectionAmbiguous

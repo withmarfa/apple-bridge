@@ -25,7 +25,11 @@ typedef NS_ERROR_ENUM(ABReminderKitErrorDomain, ABReminderKitError) {
     ABReminderKitErrorSectionAmbiguous = 9,
     ABReminderKitErrorFailed = 10,
     ABReminderKitErrorException = 11,
+    ABReminderKitErrorSectionOnSubtask = 12,
 };
+
+// Whether a change that writes a section leaves the reminder a subtask, which has no section of its own.
+BOOL ABSectionLeftOnSubtask(BOOL changesParent, BOOL setsParent, BOOL isSubtask);
 
 typedef NS_ENUM(NSInteger, ABSharing) {
     ABSharingUnknown = 0,
@@ -53,6 +57,8 @@ typedef NS_ENUM(NSInteger, ABSharing) {
 @interface ABReminderKit : NSObject
 // Every selector `action` calls that this macOS lacks: `base`, `tags`, `flag`, `subtasks`, `sections` or `restore`.
 + (NSArray<NSString *> *)missingSelectorsForAction:(NSString *)action;
+// Every selector `action` calls, as "Class -selector" or "Class +selector", whether or not this macOS has it.
++ (NSArray<NSString *> *)requiredSelectorsForAction:(NSString *)action;
 - (ABSharing)sharingOfList:(NSString *)listID;
 - (BOOL)applyChange:(ABReminderKitChange *)change error:(NSError **)error;
 - (BOOL)restoreReminder:(NSString *)reminderID intoList:(NSString *)listID error:(NSError **)error;

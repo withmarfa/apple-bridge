@@ -17,6 +17,10 @@ NSString *ABCatchException(NS_NOESCAPE void (^block)(void)) {
     }
 }
 
+BOOL ABSectionLeftOnSubtask(BOOL changesParent, BOOL setsParent, BOOL isSubtask) {
+    return changesParent ? setsParent : isSubtask;
+}
+
 NSNumber *ABIntegerValue(id object, NSString *key) {
     if (!object || ![object respondsToSelector:NSSelectorFromString(key)]) return nil;
     @try {
@@ -122,6 +126,7 @@ static NSDictionary<NSString *, NSArray<NSArray<NSString *> *> *> *requirements(
             ],
             @"subtasks": @[
                 @[@"REMReminder", @"-", @"isSubtask"],
+                @[@"REMReminder", @"-", @"storage"],
                 @[@"REMReminder", @"-", @"subtaskContext"],
                 @[@"REMReminderStorage", @"-", @"parentReminderID"],
                 @[@"REMReminderSubtaskContext", @"-", @"fetchRemindersWithError:"],
@@ -226,6 +231,14 @@ static NSString *sectionName(id section) {
         if (!present) [missing addObject:[NSString stringWithFormat:@"%@ %@%@", entry[0], entry[1], entry[2]]];
     }
     return missing;
+}
+
++ (NSArray<NSString *> *)requiredSelectorsForAction:(NSString *)action {
+    NSMutableArray *selectors = [NSMutableArray array];
+    for (NSArray<NSString *> *entry in requirements()[action] ?: @[]) {
+        [selectors addObject:[NSString stringWithFormat:@"%@ %@%@", entry[0], entry[1], entry[2]]];
+    }
+    return selectors;
 }
 
 - (instancetype)init {
@@ -350,8 +363,8 @@ static NSString *sectionName(id section) {
     }
 
     if (change.changesSection) {
-        if ([reminder isSubtask] || (change.changesParent && change.parent))
-            return failure(ABReminderKitErrorNestedSubtask, nil);
+        if (ABSectionLeftOnSubtask(change.changesParent, change.parent != nil, [reminder isSubtask]))
+            return failure(ABReminderKitErrorSectionOnSubtask, nil);
         listItem = listItem ?: [save updateList:list];
         id context = [listItem sectionsContextChangeItem];
         NSUUID *group = nil;
