@@ -398,6 +398,8 @@ import Testing
         }
         #expect(create(["list": .string(Fake.errands)]).body.object?["made"] == "deleted")
         door.reminders.with { $0.purgedReminders = [] }
+        #expect(create(["list": .string(Fake.errands)]).status == 504)
+        door.now.withLock { $0 += 10 * 60 }
         #expect(create(["list": .string(Fake.errands)]).body.object?["made"] == "new")
     }
 
@@ -459,6 +461,8 @@ import Testing
         let first = create(["list": .string(Fake.errands)])
         #expect(first.status == 504)
         #expect(first.body.object?["id"]?.string == saved)
+        let entry = door.journal.entries.withLock { $0["reminder c-1"] }
+        #expect(entry == JournalEntry(id: saved, saved: door.now.withLock { $0 }))
         let again = create(["list": .string(Fake.errands)])
         #expect(again.body.object?["made"] == "already")
         #expect(again.body.object?["id"]?.string == saved)
@@ -475,6 +479,78 @@ import Testing
         #expect(door.limit.allowed.withLock { $0?.contains(saved) } == true)
         let again = door.send(.createList, ["request": "l-1", "name": "Groceries"])
         #expect(again.body.object?["made"] == "already")
+        #expect(door.reminders.with { $0.lists.count } == 4)
+    }
+
+    private var creates: Int {
+        saves.filter { $0.hasPrefix("basic create") }.count
+    }
+
+    private func createSavedAndNotShown(after elapsed: TimeInterval) throws -> (id: String, again: WriteAnswer) {
+        door.reminders.with { $0.afterSave = { state, id in state.reminders[id] = nil } }
+        let first = create(["list": .string(Fake.errands)])
+        #expect(first.status == 504)
+        let id = try #require(first.body.object?["id"]?.string)
+        door.reminders.with { $0.afterSave = nil }
+        door.now.withLock { $0 += elapsed }
+        return (id, create(["list": .string(Fake.errands)]))
+    }
+
+    @Test func aCreateWhoseSaveReturnedAndDoesNotShowYetIsNeverMadeTwice() throws {
+        let (id, again) = try createSavedAndNotShown(after: 10 * 60 - 1)
+        #expect(again.status == 504)
+        #expect(again.body.object?["id"]?.string == id)
+        #expect(door.reminders.with { $0.reminders.isEmpty })
+        #expect(creates == 1)
+    }
+
+    @Test func aCreateSavedTenMinutesAgoThatStillDoesNotShowIsMadeAgain() throws {
+        let (id, again) = try createSavedAndNotShown(after: 10 * 60)
+        #expect(again.body.object?["made"] == "new")
+        #expect(again.body.object?["id"]?.string != id)
+        #expect(door.reminders.with { $0.reminders.count } == 1)
+        #expect(creates == 2)
+    }
+
+    @Test func aCreateWhoseSaveReturnedAnErrorIsMadeOnTheRetry() {
+        door.reminders.with { $0.createRefusal = .failed("remindd 4097") }
+        #expect(create(["list": .string(Fake.errands)]).reason == "write_failed")
+        door.reminders.with { $0.createRefusal = nil }
+        #expect(create(["list": .string(Fake.errands)]).body.object?["made"] == "new")
+        #expect(door.reminders.with { $0.reminders.count } == 1)
+    }
+
+    private func listSavedAndNotShown(after elapsed: TimeInterval) throws -> (id: String, again: WriteAnswer) {
+        door.reminders.with { $0.afterSave = { state, id in state.lists[id] = nil } }
+        let first = door.send(.createList, ["request": "l-1", "name": "Groceries"])
+        #expect(first.status == 504)
+        let id = try #require(first.body.object?["id"]?.string)
+        door.reminders.with { $0.afterSave = nil }
+        door.now.withLock { $0 += elapsed }
+        return (id, door.send(.createList, ["request": "l-1", "name": "Groceries"]))
+    }
+
+    @Test func aListWhoseSaveReturnedAndDoesNotShowYetIsNeverMadeTwice() throws {
+        let (id, again) = try listSavedAndNotShown(after: 10 * 60 - 1)
+        #expect(again.status == 504)
+        #expect(again.body.object?["id"]?.string == id)
+        #expect(door.reminders.with { $0.lists.count } == 3)
+        #expect(creates == 1)
+    }
+
+    @Test func aListSavedTenMinutesAgoThatStillDoesNotShowIsMadeAgain() throws {
+        let (id, again) = try listSavedAndNotShown(after: 10 * 60)
+        #expect(again.body.object?["made"] == "new")
+        #expect(again.body.object?["id"]?.string != id)
+        #expect(door.reminders.with { $0.lists.count } == 4)
+        #expect(creates == 2)
+    }
+
+    @Test func aListWhoseSaveReturnedAnErrorIsMadeOnTheRetry() {
+        door.reminders.with { $0.createRefusal = .failed("remindd 4097") }
+        #expect(door.send(.createList, ["request": "l-1", "name": "Groceries"]).reason == "write_failed")
+        door.reminders.with { $0.createRefusal = nil }
+        #expect(door.send(.createList, ["request": "l-1", "name": "Groceries"]).body.object?["made"] == "new")
         #expect(door.reminders.with { $0.lists.count } == 4)
     }
 

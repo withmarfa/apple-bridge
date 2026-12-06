@@ -154,7 +154,7 @@ The bridge keeps its files in `~/Library/Application Support/WithMarfa/Apple Bri
 | `plugins.json` | Each approved plugin, its key and when it was approved. Mode 0600. |
 | `bridge.json` | The port. Mode 0600. |
 | `limits.json` | The lists each plugin may write, when the owner set a limit. Mode 0600. |
-| `journal.json` | The identifier given to each of the newest 1,000 creates, by the caller's request identifier, so a create sent again isn't made twice. No title or other content. Mode 0600. |
+| `journal.json` | The identifier given to each of the newest 1,000 creates, by the caller's request identifier, and when its save returned, so a create sent again isn't made twice. No title or other content. Mode 0600. |
 | `selftest-request.json`, `selftest-report.json` | A self-test asked for by `apple-bridge test reminders`, and its report. Mode 0600. |
 
 The tool and the bridge write these files atomically. They refuse to overwrite `plugins.json`, `bridge.json`, `limits.json` or `journal.json` when they can't read it, so a hand-edited mistake is never lost, and a write that needs `limits.json` or `journal.json` is refused until it's fixed.

@@ -467,14 +467,18 @@ final class OwnListsLimit: WriteLimit {
 }
 
 final class MemoryJournal: CreateJournal {
-    private let entries = Mutex<[String: String]>([:])
+    private let entries = Mutex<[String: JournalEntry]>([:])
 
-    func identifier(for request: String, kind: JournalKind) throws -> String? {
+    func entry(for request: String, kind: JournalKind) throws -> JournalEntry? {
         entries.withLock { $0["\(kind.rawValue) \(request)"] }
     }
 
-    func record(_ request: String, kind: JournalKind, identifier: String) throws {
-        entries.withLock { $0["\(kind.rawValue) \(request)"] = identifier }
+    func record(_ request: String, kind: JournalKind, identifier: String, at date: Date) throws {
+        entries.withLock { $0["\(kind.rawValue) \(request)"] = JournalEntry(id: identifier, saved: nil) }
+    }
+
+    func recordSaved(_ request: String, kind: JournalKind, identifier: String, at date: Date) throws {
+        entries.withLock { $0["\(kind.rawValue) \(request)"] = JournalEntry(id: identifier, saved: date) }
     }
 }
 
