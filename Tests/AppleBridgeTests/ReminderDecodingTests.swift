@@ -24,7 +24,8 @@ import Testing
     func anAllDayDateIsTheStoredDayWhateverTheSeason(year: Int, month: Int, day: Int) throws {
         let date = try ReminderDecoding.date(
             seconds: Self.seconds(year, month, day), allDay: true, timeZone: nil, "due date")
-        #expect(date == ReminderDate(date: String(format: "%04d-%02d-%02d", year, month, day), time: nil, timeZone: nil))
+        #expect(
+            date == ReminderDate(date: String(format: "%04d-%02d-%02d", year, month, day), time: nil, timeZone: nil))
     }
 
     @Test(arguments: [(2026, 7, 1), (2026, 1, 15), (2026, 3, 29), (2026, 10, 25)])
@@ -32,7 +33,8 @@ import Testing
         let date = try ReminderDecoding.date(
             seconds: Self.seconds(year, month, day, 9, 30), allDay: false, timeZone: nil, "due date")
         #expect(
-            date == ReminderDate(date: String(format: "%04d-%02d-%02d", year, month, day), time: "09:30", timeZone: nil))
+            date == ReminderDate(date: String(format: "%04d-%02d-%02d", year, month, day), time: "09:30", timeZone: nil)
+        )
     }
 
     @Test func aZonedDateIsTheWallClockTimeInItsZone() throws {
@@ -54,7 +56,9 @@ import Testing
         #expect(throws: StoreContents.ShapeViolation.self) {
             try ReminderDecoding.date(seconds: 0, allDay: false, timeZone: "Synthetic/Nowhere", "due date")
         }
-        for value: SQLiteValue in [.real(.infinity), .real(.nan), .real(1e300), .integer(.max), .text("soon"), .blob([1])] {
+        for value: SQLiteValue in [
+            .real(.infinity), .real(.nan), .real(1e300), .integer(.max), .text("soon"), .blob([1]),
+        ] {
             #expect(throws: StoreContents.ShapeViolation.self) {
                 try ReminderDecoding.optionalSeconds(value, "due date")
             }
@@ -75,7 +79,9 @@ import Testing
                     + #""timeZone":{"identifier":"Europe/London"}}"#)
                 == ReminderDate(date: "2026-03-14", time: "09:30", timeZone: "Europe/London"))
         #expect(
-            date(#"{"minute":5,"timeZone":{"identifier":"GMT"},"day":1,"isLeapMonth":false,"hour":0,"month":7,"year":2026}"#)
+            date(
+                #"{"minute":5,"timeZone":{"identifier":"GMT"},"day":1,"isLeapMonth":false,"hour":0,"month":7,"year":2026}"#
+            )
                 == ReminderDate(date: "2026-07-01", time: "00:05", timeZone: "GMT"))
         #expect(
             date(#"{"year":2026,"month":7,"day":1,"hour":18,"minute":0,"weekday":4,"nanosecond":0}"#)
@@ -85,9 +91,30 @@ import Testing
                 == ReminderDate(date: "2026-07-01", time: nil, timeZone: nil))
     }
 
+    // Foundation's calendar rolls components past their range into the next unit, and Reminders stores
+    // such alarms: a copy of an alarm snoozed to the next morning holds hour 33 on macOS 27.0.1.
+    @Test func triggerDateComponentsPastTheirRangeRollOver() {
+        func date(_ json: String) -> ReminderDate? { ReminderDecoding.triggerDate(Array(json.utf8)) }
+        #expect(
+            date(
+                #"{"era":1,"year":2026,"month":6,"day":1,"hour":33,"minute":0,"timeZone":{"identifier":"Europe/London"}}"#
+            )
+                == ReminderDate(date: "2026-06-02", time: "09:00", timeZone: "Europe/London"))
+        #expect(
+            date(#"{"year":2026,"month":2,"day":31,"hour":9,"minute":75}"#)
+                == ReminderDate(date: "2026-03-03", time: "10:15", timeZone: nil))
+        #expect(
+            date(#"{"year":2026,"month":12,"day":31,"hour":48}"#)
+                == ReminderDate(date: "2027-01-02", time: "00:00", timeZone: nil))
+        #expect(
+            date(#"{"year":2024,"month":2,"day":30}"#) == ReminderDate(date: "2024-03-01", time: nil, timeZone: nil))
+    }
+
     @Test(arguments: [
         "not JSON", "[2026, 7, 1]", #"{"month":7,"day":1}"#, #"{"year":2026,"month":13,"day":1}"#,
-        #"{"year":"2026","month":7,"day":1}"#, #"{"year":2026,"month":7,"day":1,"hour":25}"#,
+        #"{"year":"2026","month":7,"day":1}"#, #"{"year":2026,"month":7,"day":1,"hour":-1}"#,
+        #"{"year":2026,"month":7,"day":1,"hour":9,"minute":-5}"#, #"{"year":2026,"month":7,"day":0}"#,
+        #"{"year":9999,"month":12,"day":31,"hour":24}"#,
         #"{"year":2026,"month":7,"day":1,"timeZone":"Europe/London"}"#,
         #"{"year":2026,"month":7,"day":1,"calendar":{"identifier":"hebrew"}}"#,
         #"{"era":0,"year":2026,"month":7,"day":1}"#, #"{"year":true,"month":7,"day":1}"#,

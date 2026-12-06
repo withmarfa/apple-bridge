@@ -487,7 +487,7 @@ The numbers are Reminders' own. On macOS 27.0.1 a rule that repeats every day ha
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `type` | string | `date`, `interval`, `location`, `vehicle`, or `unreadable` for an alarm the bridge couldn't decode. |
-| `date` | object or null | For `date`: when the alarm fires, in the form of [Dates](#dates). An alarm at the due time of a timed reminder is usually one of these. |
+| `date` | object or null | For `date`: when the alarm fires, in the form of [Dates](#dates). An alarm at the due time of a timed reminder is usually one of these. Reminders can store a day, an hour or a minute past its range, such as hour 33 for an alarm snoozed to the next morning; the bridge rolls it into the next unit, as Foundation's calendar does, so `date` is always a real date and time. |
 | `interval` | number or null | For `interval`: seconds from the due date. `0` is at the due time. |
 | `location` | object or null | For `location`: `title`, `address`, `latitude`, `longitude`, `radius` in meters, and `proximity`, Reminders' own number for arriving or leaving. Each is `null` when Reminders holds no value. |
 | `vehicleEvent` | number or null | For `vehicle`: Reminders' own number for the event. |

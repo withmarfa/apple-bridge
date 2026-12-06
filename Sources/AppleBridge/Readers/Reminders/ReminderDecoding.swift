@@ -58,19 +58,25 @@ enum ReminderDecoding {
         if let calendar = object["calendar"] {
             guard (calendar as? [String: Any])?["identifier"] as? String == "gregorian" else { return nil }
         }
-        var time: String?
+        var minutes: Int64?
         if let hour = object["hour"] {
-            guard let hour = integer(hour), (0...23).contains(hour) else { return nil }
             let minute = object["minute"].map(integer) ?? 0
-            guard let minute, (0...59).contains(minute) else { return nil }
-            time = String(format: "%02lld:%02lld", hour, minute)
+            guard let hour = integer(hour), let minute, (0...9_999).contains(hour), (0...9_999).contains(minute)
+            else { return nil }
+            minutes = hour * 60 + minute
         }
         var zone: String?
         if let timeZone = object["timeZone"] {
             guard let identifier = (timeZone as? [String: Any])?["identifier"] as? String else { return nil }
             zone = identifier
         }
-        return ReminderDate(date: String(format: "%04lld-%02lld-%02lld", year, month, day), time: time, timeZone: zone)
+        // Foundation's calendar rolls a day, an hour or a minute past its range into the next unit.
+        let seconds =
+            (daysFromCivil(year: year, month: month) + day - 1) * 86_400 + (minutes ?? 0) * 60
+            - secondsFrom1970To2001
+        guard servedSeconds.contains(Double(seconds)) else { return nil }
+        let clock = civil(seconds)
+        return ReminderDate(date: clock.date, time: minutes == nil ? nil : clock.time, timeZone: zone)
     }
 
     struct Membership {
@@ -173,6 +179,16 @@ enum ReminderDecoding {
         // `HH:MM`.
         let time: String
         let second: Int64
+    }
+
+    // Days from 1970-01-01 to the first day of `month` in the proleptic Gregorian calendar.
+    private static func daysFromCivil(year: Int64, month: Int64) -> Int64 {
+        let shiftedYear = month <= 2 ? year - 1 : year
+        let era = shiftedYear.floorDivided(by: 400)
+        let yearOfEra = shiftedYear - era * 400
+        let dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        return era * 146_097 + dayOfEra - 719_468
     }
 
     // The proleptic Gregorian date and time of a count of seconds since 2001, read as UTC.
