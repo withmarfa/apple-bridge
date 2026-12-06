@@ -58,4 +58,39 @@ import Testing
         #expect(!DueAlert.isDated(floating, at: parts(2031, 3, 14, 9, 31, 0)))
         #expect(DueAlert.isRelativeZero(zoned) && !DueAlert.isRelativeZero(floating))
     }
+
+    // What the plan removes and adds, as "relative 0", "dated HH:MM" or "other".
+    private func plan(_ alarms: [EKAlarm], from old: DateComponents?, to new: DateComponents?) -> [String] {
+        let plan = DueAlert.plan(alarms, oldDue: old, newDue: new)
+        func name(_ alarm: EKAlarm) -> String {
+            if DueAlert.isRelativeZero(alarm) { return "relative 0" }
+            guard let date = alarm.absoluteDate else { return "other" }
+            let parts = Calendar(identifier: .gregorian).dateComponents(in: .current, from: date)
+            return String(format: "dated %02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        }
+        return plan.remove.map { "remove \(name($0))" } + (plan.add.map { ["add \(name($0))"] } ?? [])
+    }
+
+    @Test func theBridgesAlertFollowsItsDueDateAndNoOtherAlarmIsTouched() {
+        let zoned = parts(2031, 3, 14, 9, 30, 0, zone: "Europe/London")
+        let otherZoned = parts(2031, 3, 15, 10, 0, 0, zone: "Europe/London")
+        let floating = parts(2031, 3, 14, 7, 15, 0)
+        let otherFloating = parts(2031, 3, 15, 8, 45, 0)
+        let allDay = parts(2031, 4, 1)
+        let relative = EKAlarm(relativeOffset: 0)
+        let dated = EKAlarm(absoluteDate: DueAlert.instant(floating) ?? Date())
+        let owners = [EKAlarm(relativeOffset: -3600), EKAlarm(absoluteDate: DueAlert.instant(otherZoned) ?? Date())]
+
+        #expect(plan(owners + [relative], from: zoned, to: nil) == ["remove relative 0"])
+        #expect(plan(owners + [relative], from: zoned, to: allDay) == ["remove relative 0"])
+        #expect(plan(owners + [relative], from: zoned, to: floating) == ["remove relative 0", "add dated 07:15"])
+        #expect(plan(owners + [relative], from: zoned, to: otherZoned).isEmpty)
+        #expect(plan(owners + [dated], from: floating, to: nil) == ["remove dated 07:15"])
+        #expect(plan(owners + [dated], from: floating, to: otherFloating) == ["remove dated 07:15", "add dated 08:45"])
+        #expect(plan(owners + [dated], from: floating, to: zoned) == ["remove dated 07:15", "add relative 0"])
+        #expect(plan(owners, from: nil, to: zoned) == ["add relative 0"])
+        #expect(plan(owners, from: allDay, to: floating) == ["add dated 07:15"])
+        #expect(plan(owners, from: zoned, to: nil).isEmpty)
+        #expect(plan([], from: nil, to: allDay).isEmpty)
+    }
 }
