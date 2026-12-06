@@ -331,7 +331,8 @@ struct WriteEngine: Sendable {
             } catch {
                 if let refused = refusal(error, reminder: before.id) {
                     refusedAgain = true
-                    refusedParts = Self.parts(Array(retried), refusedBy: error, refused)
+                    // The first save returned and may yet show, so a refused retry leaves its parts unknown.
+                    if !richReturned { refusedParts = Self.parts(Array(retried), refusedBy: error, refused) }
                 } else {
                     Log.writes.error("A ReminderKit save failed again: \(Self.describe(error), privacy: .public)")
                 }

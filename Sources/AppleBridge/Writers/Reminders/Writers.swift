@@ -81,8 +81,8 @@ enum WriterRefusal: Error, Sendable, Equatable {
     case journal(String)
 }
 
-// The public writer. Every call makes its own store object and keeps none. A create answers the identifier the new
-// reminder or list holds after its save, which `beforeSave` was given before it.
+// The public writer. Every call makes its own store object and keeps none. A create returns the identifier the new
+// reminder or list holds after its save, which can differ from the one `beforeSave` was given.
 protocol BasicWriting: Sendable {
     var canCheckSharing: Bool { get }
     func defaultList() -> String?

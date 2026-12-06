@@ -327,6 +327,18 @@ import Testing
         #expect(door.gate.offMessage(.flag) == nil)
     }
 
+    @Test func aRefusedRetryAfterASaveThatReturnedLeavesThePartUnknown() {
+        let reminder = door.reminders.add(Fake.reminder())
+        door.reminders.with {
+            $0.dropped = [.flagged]
+            $0.afterSave = { state, _ in state.richRefusal = .listChanged }
+        }
+        let answer = change(reminder, ["flagged": true])
+        #expect(answer.status == 200)
+        #expect(answer.notApplied == ["flagged:outcome_unknown"])
+        #expect(door.gate.offMessage(.flag) == nil)
+    }
+
     @Test(arguments: [true, nil] as [Bool?])
     func anotherWriterOrAnUnknownHistoryKeepsTheActionOn(others: Bool?) {
         let reminder = door.reminders.add(Fake.reminder())
