@@ -996,7 +996,7 @@ final class StoreBox: @unchecked Sendable {
 
         let reader = RemindersReader.fixture(stores)
         #expect(try reader.library().reminders.count == 1)
-        _ = try reader.reminder(id: UUID().uuidString)
+        _ = try reader.reminder(UUID().uuidString)
 
         #expect(try Data(contentsOf: store.url) == before)
     }
@@ -1031,21 +1031,21 @@ final class StoreBox: @unchecked Sendable {
 
         let reader = RemindersReader.fixture(stores)
 
-        guard case .live(let found) = try reader.reminder(id: live.uuidString.lowercased()) else {
+        guard case .live(let found) = try reader.reminder(live.uuidString.lowercased()) else {
             Issue.record("the live reminder was not found")
             return
         }
         #expect(found == (try reminder(live)))
-        #expect(try reader.reminder(id: alone.uuidString) == .notLive(.tombstone(list: nil)))
-        #expect(try reader.reminder(id: withList.uuidString) == .notLive(.tombstone(list: deadListID.uuidString)))
-        #expect(try reader.reminder(id: unlisted.uuidString) == .notLive(.unlisted))
-        #expect(try reader.reminder(id: purged.uuidString) == .notLive(.deleted))
-        #expect(try reader.reminder(id: otherEntity.uuidString) == .absent)
-        #expect(try reader.reminder(id: UUID().uuidString) == .absent)
-        #expect(try reader.reminder(id: "not an identifier") == .absent)
+        #expect(try reader.reminder(alone.uuidString) == .deleted(list: nil))
+        #expect(try reader.reminder(withList.uuidString) == .deleted(list: deadListID.uuidString))
+        #expect(try reader.reminder(unlisted.uuidString) == .unlisted)
+        #expect(try reader.reminder(purged.uuidString) == .purged)
+        #expect(try reader.reminder(otherEntity.uuidString) == .absent)
+        #expect(try reader.reminder(UUID().uuidString) == .absent)
+        #expect(try reader.reminder("not an identifier") == .absent)
 
-        #expect(try reader.list(id: listID.uuidString.lowercased())?.list.id == listID.uuidString)
-        #expect(try reader.list(id: deadListID.uuidString) == nil)
+        #expect(try reader.list(listID.uuidString.lowercased())?.list.id == listID.uuidString)
+        #expect(try reader.list(deadListID.uuidString) == nil)
         #expect(Set(try reader.subtasks(of: live.uuidString)) == Set(subtasks.map(\.uuidString)))
         #expect(try reader.subtasks(of: subtasks[0].uuidString).isEmpty)
     }
@@ -1058,7 +1058,7 @@ final class StoreBox: @unchecked Sendable {
             tombstone: ReminderStore.bytes(id))
         try store.reminder(id: id, list: try store.list(account: try store.account()))
 
-        guard case .live = try RemindersReader.fixture(stores).reminder(id: id.uuidString) else {
+        guard case .live = try RemindersReader.fixture(stores).reminder(id.uuidString) else {
             Issue.record("the reminder was not live")
             return
         }

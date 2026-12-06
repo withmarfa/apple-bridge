@@ -72,9 +72,9 @@ struct RealStoreTests {
             #expect(again.revision(timeZone: "UTC") == library.revision(timeZone: "UTC"))
         }
         if let any = reminders.first {
-            #expect(try reader.reminder(id: any.id) == .live(try #require(again.reminders.first { $0.id == any.id })))
+            #expect(try reader.reminder(any.id) == .live(try #require(again.reminders.first { $0.id == any.id })))
         }
-        #expect(try reader.reminder(id: UUID().uuidString) == .absent)
+        #expect(try reader.reminder(UUID().uuidString) == .absent)
 
         let shared = Set(library.lists.filter(\.list.shared).map(\.list.id))
         let alarms = reminders.flatMap(\.alarms)

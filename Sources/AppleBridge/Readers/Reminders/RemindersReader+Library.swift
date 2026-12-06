@@ -1,9 +1,13 @@
 import Foundation
 
-enum ReminderState: Equatable {
+enum ReminderLookup: Equatable {
     case live(LibraryReminder)
-    case notLive(NonLiveReminder)
-    // No store holds or remembers it.
+    // In Recently Deleted. `list` is the list the row still names, which a reminder deleted by itself does not.
+    case deleted(list: String?)
+    // Not marked for deletion, and its list is gone or marked for deletion.
+    case unlisted
+    // No row, and a delete record in the store's history names it.
+    case purged
     case absent
 }
 
@@ -20,16 +24,16 @@ extension RemindersReader {
         return library
     }
 
-    func reminder(id: String) throws(Unavailable) -> ReminderState {
+    func reminder(_ id: String) throws(Unavailable) -> ReminderLookup {
         guard let uuid = UUID(uuidString: id) else { return .absent }
         let identifier = withUnsafeBytes(of: uuid.uuid) { Array($0) }
         let read = try read(find: identifier)
         if let live = read.library.reminders.first(where: { $0.id == uuid.uuidString }) { return .live(live) }
         let found = read.found.sorted { Self.rank($0) < Self.rank($1) }
-        return found.first.map(ReminderState.notLive) ?? .absent
+        return found.first ?? .absent
     }
 
-    func list(id: String) throws(Unavailable) -> LibraryList? {
+    func list(_ id: String) throws(Unavailable) -> LibraryList? {
         try read(find: nil).library.lists.first { $0.list.id == id.uppercased() }
     }
 
@@ -56,7 +60,7 @@ extension RemindersReader {
         return digests
     }
 
-    private func read(find: [UInt8]?) throws(Unavailable) -> (library: RemindersLibrary, found: [NonLiveReminder]) {
+    private func read(find: [UInt8]?) throws(Unavailable) -> (library: RemindersLibrary, found: [ReminderLookup]) {
         for _ in 0..<Self.libraryReadAttempts {
             let files = try storeFiles()
             guard !files.isEmpty else { throw messages.storeMissing(.reminders) }
@@ -105,7 +109,7 @@ extension RemindersReader {
 
     private func assemble(
         _ stores: [(library: StoreLibrary, mark: StoreMark)]
-    ) throws(Unavailable) -> (library: RemindersLibrary, found: [NonLiveReminder]) {
+    ) throws(Unavailable) -> (library: RemindersLibrary, found: [ReminderLookup]) {
         let combined = try combine(stores.map { ($0.library.file, $0.library.accounts, $0.library.lists) })
         var reminders: [LibraryReminder] = []
         var seen: Set<String> = []
@@ -143,11 +147,13 @@ extension RemindersReader {
         }
     }
 
-    private static func rank(_ state: NonLiveReminder) -> Int {
+    private static func rank(_ state: ReminderLookup) -> Int {
         switch state {
-        case .unlisted: 0
-        case .tombstone: 1
+        case .live: 0
+        case .unlisted: 1
         case .deleted: 2
+        case .purged: 3
+        case .absent: 4
         }
     }
 }

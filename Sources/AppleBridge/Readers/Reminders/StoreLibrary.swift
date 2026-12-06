@@ -2,16 +2,6 @@ import CryptoKit
 import Foundation
 import Synchronization
 
-// A reminder that is not live, as the store remembers it.
-enum NonLiveReminder: Equatable {
-    // Its row is marked for deletion. `list` is the identifier of the list the row still names.
-    case tombstone(list: String?)
-    // Its row is not marked for deletion, and its list is gone or marked for deletion.
-    case unlisted
-    // No row holds it, and a delete record in the store's history names it.
-    case deleted
-}
-
 // One store's part of the library, read inside one read transaction.
 struct StoreLibrary {
     typealias Violation = StoreContents.ShapeViolation
@@ -21,7 +11,8 @@ struct StoreLibrary {
     let lists: [LibraryList]
     let reminders: [LibraryReminder]
     let digest: String
-    let found: NonLiveReminder?
+    // What the store remembers of the reminder looked for, when it holds it but not live.
+    let found: ReminderLookup?
 
     static let bookkeepingAuthors = [
         "lastBannerPresentationDate", "RDDisplayDateUpdater", "com.apple.remindd.alarmEngine", "RDHashtagLabelUpdater",
@@ -172,7 +163,7 @@ struct StoreLibrary {
 
         let found = try find.flatMap { identifier in
             served.values.contains(StoreContents.uuid(.blob(identifier)) ?? "")
-                ? nil : try reader.nonLive(identifier, lists: contents)
+                ? nil : try reader.notLive(identifier)
         }
         return StoreLibrary(
             file: contents.file, accounts: contents.accounts, lists: lists, reminders: reminders,
@@ -547,20 +538,20 @@ extension StoreLibrary {
             return times
         }
 
-        func nonLive(_ identifier: [UInt8], lists: StoreContents) throws -> NonLiveReminder? {
+        func notLive(_ identifier: [UInt8]) throws -> ReminderLookup? {
             let rows = try database.rows(
                 "SELECT ZMARKEDFORDELETION, ZLIST FROM ZREMCDREMINDER WHERE ZIDENTIFIER = ?", [.blob(identifier)])
             if let row = rows.first {
                 guard try StoreContents.flag(row[0], "reminder deletion flag") else { return .unlisted }
-                guard let list = row[1].integer else { return .tombstone(list: nil) }
+                guard let list = row[1].integer else { return .deleted(list: nil) }
                 let named = try database.rows("SELECT ZIDENTIFIER FROM ZREMCDBASELIST WHERE Z_PK = ?", [list])
-                return .tombstone(list: named.first.flatMap { StoreContents.uuid($0[0]) })
+                return .deleted(list: named.first.flatMap { StoreContents.uuid($0[0]) })
             }
             guard shape.history else { return nil }
             let deleted = try database.rows(
                 "SELECT 1 FROM ACHANGE WHERE ZCHANGETYPE = 2 AND ZENTITY = ? AND ZTOMBSTONE1 = ? LIMIT 1",
                 [.integer(shape.reminderEntity), .blob(identifier)])
-            return deleted.isEmpty ? nil : .deleted
+            return deleted.isEmpty ? nil : .purged
         }
 
         private func blob(_ value: SQLiteValue, _ what: String) throws -> [UInt8]? {
