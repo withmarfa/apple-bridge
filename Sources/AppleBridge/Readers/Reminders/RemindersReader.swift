@@ -78,7 +78,8 @@ public struct RemindersReader: Sendable {
         for file in files {
             let contents = try withStore(file) { database in
                 try Self.passingOverAnEmptyStore(database, file) {
-                    try StoreContents.read(database, shape: try RemindersShape.check(database), file: file.lastPathComponent)
+                    try StoreContents.read(
+                        database, shape: try RemindersShape.check(database), file: file.lastPathComponent)
                 }
             }
             if let contents { stores.append(contents) }

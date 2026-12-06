@@ -194,7 +194,9 @@ final class ReminderStore {
             "(\(number), '\(name)', \(supers[name].flatMap { model.numbers[$0] } ?? 0), 0)"
         }
         if model.history {
-            entities += ["(16001, 'CHANGE', 0, 0)", "(16002, 'TRANSACTION', 0, 0)", "(16003, 'TRANSACTIONSTRING', 0, 0)"]
+            entities += [
+                "(16001, 'CHANGE', 0, 0)", "(16002, 'TRANSACTION', 0, 0)", "(16003, 'TRANSACTIONSTRING', 0, 0)",
+            ]
         }
         return """
             CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER);
@@ -420,7 +422,8 @@ final class ReminderStore {
         var row: [String: Value] = [
             "Z_ENT": .integer(model.numbers[entity, default: 0]), "ZIDENTIFIER": .blob(Self.bytes(UUID())),
             model.columns.attachmentReminder: reminder.map(Value.integer) ?? .null,
-            model.columns.attachmentOrder: .integer((last ?? 0) + 1024), "ZMARKEDFORDELETION": .integer(deleted ? 1 : 0),
+            model.columns.attachmentOrder: .integer((last ?? 0) + 1024),
+            "ZMARKEDFORDELETION": .integer(deleted ? 1 : 0),
         ]
         row.merge(values, uniquingKeysWith: { _, new in new })
         return try insert("ZREMCDOBJECT", row)
@@ -430,7 +433,8 @@ final class ReminderStore {
     @discardableResult
     func rule(reminder: Int64?, deleted: Bool = false, _ values: [String: Value] = [:]) throws -> Int64 {
         var row: [String: Value] = [
-            "Z_ENT": .integer(model.numbers["REMCDRecurrenceRule", default: 0]), "ZIDENTIFIER": .blob(Self.bytes(UUID())),
+            "Z_ENT": .integer(model.numbers["REMCDRecurrenceRule", default: 0]),
+            "ZIDENTIFIER": .blob(Self.bytes(UUID())),
             model.columns.ruleReminder: reminder.map(Value.integer) ?? .null, model.columns.ruleOrder: .integer(2048),
             "ZFREQUENCY": .integer(0), "ZINTERVAL": .integer(1), "ZFIRSTDAYOFTHEWEEK": .integer(0),
             "ZOCCURRENCECOUNT": .integer(0), "ZDAYSOFTHEWEEK": .json("[]"),

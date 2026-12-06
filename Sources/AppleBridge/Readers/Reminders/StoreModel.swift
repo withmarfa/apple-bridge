@@ -64,7 +64,9 @@ struct StoreModel: Sendable {
 
     // `Z_MODELCACHE.Z_CONTENT` is a keyed archive of the model, compressed as a raw DEFLATE stream.
     init(modelCache: [UInt8]) throws {
-        guard let archive = Self.inflate(modelCache) else { throw Failure(detail: "a model cache that does not inflate") }
+        guard let archive = Self.inflate(modelCache) else {
+            throw Failure(detail: "a model cache that does not inflate")
+        }
         guard let model = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSManagedObjectModel.self, from: archive)
         else { throw Failure(detail: "a model cache that is not a model") }
         var entities: [String: Entity] = [:]

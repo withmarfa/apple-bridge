@@ -25,7 +25,8 @@ import Testing
         list = try store.list(id: listID, account: try store.account())
         var keys: [Int64] = []
         for index in 0..<5 {
-            keys.append(try store.reminder(list: list, title: "Reminder \(index)", ["ZNOTES": .text("Synthetic notes")]))
+            keys.append(
+                try store.reminder(list: list, title: "Reminder \(index)", ["ZNOTES": .text("Synthetic notes")]))
         }
         reminders = keys
         try store.transaction(author: "com.apple.reminders:42", at: 800_000_000, keys.map { (39, $0) }, type: 0)
@@ -52,7 +53,8 @@ import Testing
         let signed = Signed(
             plugin: plugin.rawValue, key: key, method: method, target: target,
             timestamp: Int64(core.now().timeIntervalSince1970))
-        let answer = await core.answer(method: method, target: target, authorization: [signed.authorization], body: Data())
+        let answer = await core.answer(
+            method: method, target: target, authorization: [signed.authorization], body: Data())
         #expect(
             BridgeSignature.isValidResponse(
                 header: answer.signature, nonce: signed.nonce, status: answer.status, body: answer.body, key: key),
@@ -207,7 +209,9 @@ import Testing
         let first = try await revision(core)
         #expect(first == (try await page("/v1/reminders/library", core).revision))
         #expect(try await revision(core) == first)
-        #expect(String(decoding: await get("/v1/reminders/revision", core).body, as: UTF8.self) == #"{"revision":"\#(first)"}"#)
+        #expect(
+            String(decoding: await get("/v1/reminders/revision", core).body, as: UTF8.self)
+                == #"{"revision":"\#(first)"}"#)
     }
 
     // The witness that an unchanged store is not read: a change no transaction records is not seen,
@@ -219,7 +223,8 @@ import Testing
             let reminder = try store.reminder(list: try store.list(account: try store.account()))
             try store.transaction(author: "com.apple.reminders:42", at: 800_000_000, [(39, reminder)], type: 0)
             let core = core(stores: folder)
-            let first = readsLibraryFirst ? try await page("/v1/reminders/library", core).revision : try await revision(core)
+            let first =
+                readsLibraryFirst ? try await page("/v1/reminders/library", core).revision : try await revision(core)
 
             try store.execute("DROP TABLE ZREMCDHASHTAGLABEL")
             #expect(reply(await get("/v1/reminders/library", core))?.reason == "store_shape")

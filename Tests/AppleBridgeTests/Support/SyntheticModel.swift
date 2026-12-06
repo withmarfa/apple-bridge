@@ -71,8 +71,10 @@ enum SyntheticModel {
                     ("sharedToMeReminderPlaceholder", "REMCDSharedToMeReminderPlaceholder", "reminder"),
                 ],
                 toMany: [
-                    ("alarmStorage", "REMCDAlarm", "reminder", true), ("assignments", "REMCDAssignment", "reminder", false),
-                    ("attachments", "REMCDAttachment", "reminder", true), ("children", "REMCDReminder", "parentReminder", false),
+                    ("alarmStorage", "REMCDAlarm", "reminder", true),
+                    ("assignments", "REMCDAssignment", "reminder", false),
+                    ("attachments", "REMCDAttachment", "reminder", true),
+                    ("children", "REMCDReminder", "parentReminder", false),
                     ("hashtags", "REMCDHashtag", "reminder", false),
                     ("recurrenceRules", "REMCDRecurrenceRule", "reminder", true),
                 ]),

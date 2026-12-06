@@ -210,7 +210,7 @@ public struct ReminderRepeat: Sendable, Equatable, Codable {
         public let frequency: Int64?
         public let interval: Int64?
         public let firstDayOfTheWeek: Int64?
-        /// How many times the reminder repeats, or `nil` when the count does not end it.
+        /// How many times the reminder repeats, or 0 when a count does not end it.
         public let occurrenceCount: Int64?
         /// The instant the repeat ends, ISO 8601 in UTC.
         public let endDate: String?
@@ -334,7 +334,8 @@ public struct LibraryReminder: Sendable, Equatable, Codable {
     init(
         id: String, list: String, account: String?, title: String?, notes: String?, completed: Bool,
         completionDate: String?, due: ReminderDate?, start: ReminderDate?, priority: Int64, flagged: Bool, url: String?,
-        urlSource: URLSource?, tags: [String], parent: String?, section: String?, position: Int, repeat: ReminderRepeat?,
+        urlSource: URLSource?, tags: [String], parent: String?, section: String?, position: Int,
+        repeat: ReminderRepeat?,
         alarms: [ReminderAlarm], urgent: Bool?, earlyReminders: [EarlyReminder], attachments: [ReminderAttachment],
         creationDate: String?, changedAt: String?, unreadable: [Part]
     ) {

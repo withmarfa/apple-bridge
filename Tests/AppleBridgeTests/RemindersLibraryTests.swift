@@ -223,11 +223,13 @@ final class StoreBox: @unchecked Sendable {
         #expect(store.model.accountRemindersColumn == "Z15REMINDERS")
         let list = try store.list(account: try store.account(type: 1))
         let id = UUID()
-        let reminder = try store.reminder(id: id, list: list, ["ZDUEDATE": .integer(Int64(Seconds.seconds(2026, 7, 1)))])
+        let reminder = try store.reminder(
+            id: id, list: list, ["ZDUEDATE": .integer(Int64(Seconds.seconds(2026, 7, 1)))])
         try store.set("ZREMCDREMINDER", reminder, ["ZALLDAY": .integer(1)])
         try store.tag(reminder: reminder, name: "synthetic")
         try store.alarm(reminder: reminder, .interval(0))
-        try store.attachment(reminder: reminder, ["ZURL": .text("https://example.com/older"), "ZUTI": .text("public.url")])
+        try store.attachment(
+            reminder: reminder, ["ZURL": .text("https://example.com/older"), "ZUTI": .text("public.url")])
         try store.rule(reminder: reminder)
 
         let read = try self.reminder(id)
@@ -274,7 +276,8 @@ final class StoreBox: @unchecked Sendable {
 
         // `ZREMINDER5` is the placeholder's column in this model, and no other entity's.
         try store.insert(
-            "ZREMCDOBJECT", ["Z_ENT": .integer(store.model.numbers[entity, default: 0]), "ZREMINDER5": .integer(reminder)])
+            "ZREMCDOBJECT",
+            ["Z_ENT": .integer(store.model.numbers[entity, default: 0]), "ZREMINDER5": .integer(reminder)])
 
         #expect(reason { _ = try library() } == .storeShape)
     }
@@ -385,7 +388,8 @@ final class StoreBox: @unchecked Sendable {
         try store.reminder(id: childOfDead, list: list, parent: deadInList)
 
         try store.tag(reminder: live, name: "tombstone", deleted: true)
-        try store.set("ZREMCDOBJECT", try store.tag(reminder: live, name: "marked"), ["ZMARKEDFORDELETION": .integer(1)])
+        try store.set(
+            "ZREMCDOBJECT", try store.tag(reminder: live, name: "marked"), ["ZMARKEDFORDELETION": .integer(1)])
         try store.tag(reminder: dead, name: "orphan")
         try store.tag(reminder: nil, name: "ownerless")
         try store.tag(reminder: 424_242, name: "dangling")
@@ -585,7 +589,8 @@ final class StoreBox: @unchecked Sendable {
         try store.reminder(list: list)
         let dead = try store.reminder(list: nil, title: "Broken", deleted: true)
         try store.tag(reminder: dead, name: "broken")
-        try store.execute("UPDATE ZREMCDREMINDER SET ZTITLE = x'00', ZDUEDATE = 'never', ZIDENTIFIER = NULL WHERE ZTITLE = 'Broken'")
+        try store.execute(
+            "UPDATE ZREMCDREMINDER SET ZTITLE = x'00', ZDUEDATE = 'never', ZIDENTIFIER = NULL WHERE ZTITLE = 'Broken'")
         try store.execute("UPDATE ZREMCDOBJECT SET ZNAME1 = x'01' WHERE ZNAME1 = 'broken'")
 
         #expect(try library().reminders.count == 1)
@@ -650,7 +655,10 @@ final class StoreBox: @unchecked Sendable {
         #expect(read.earlyReminders.isEmpty)
         #expect(
             read.attachments
-                == [ReminderAttachment(kind: .unreadable), ReminderAttachment(kind: .url, url: "https://example.com/kept")])
+                == [
+                    ReminderAttachment(kind: .unreadable),
+                    ReminderAttachment(kind: .url, url: "https://example.com/kept"),
+                ])
         #expect(read.url == "https://example.com/kept")
         #expect(read.repeat?.decoded == false)
         let rule = try #require(read.repeat?.rules.first)
@@ -711,7 +719,8 @@ final class StoreBox: @unchecked Sendable {
         let store = try store()
         let list = try store.list(account: try store.account())
         let id = UUID()
-        let reminder = try store.reminder(id: id, list: list, ["ZDUEDATE": .integer(Int64(Seconds.seconds(2026, 7, 1, 9)))])
+        let reminder = try store.reminder(
+            id: id, list: list, ["ZDUEDATE": .integer(Int64(Seconds.seconds(2026, 7, 1, 9)))])
         let other = try store.reminder(list: list)
         try store.alarm(reminder: reminder, .interval(0))
         let before = try library()
@@ -723,9 +732,11 @@ final class StoreBox: @unchecked Sendable {
                 "ZLASTBANNERPRESENTATIONDATE": .real(900_000_000), "Z_FOK_LIST": .integer(9999),
                 "ZISURGENTSTATEENABLEDFORCURRENTUSER": .integer(1), "ZLASTMODIFIEDDATE": .real(900_000_000),
                 "ZSTARTDATE": .integer(Int64(Seconds.seconds(2026, 7, 1, 9))),
-                "ZDUEDATEDELTAALERTSDATA": .json(#"{"dueDateDeltaAlerts":[{"dueDateDeltaUnit":1,"dueDateDeltaCount":-1}]}"#),
+                "ZDUEDATEDELTAALERTSDATA": .json(
+                    #"{"dueDateDeltaAlerts":[{"dueDateDeltaUnit":1,"dueDateDeltaCount":-1}]}"#),
             ])
-        try store.alarm(reminder: reminder, .date(#"{"year":2026,"month":7,"day":1,"hour":9,"minute":5}"#), original: "x")
+        try store.alarm(
+            reminder: reminder, .date(#"{"year":2026,"month":7,"day":1,"hour":9,"minute":5}"#), original: "x")
         try store.attachment(
             reminder: reminder, entity: "REMCDImageAttachment", ["ZFILENAME": .text("synthetic.png")])
         try store.transaction(
@@ -770,9 +781,11 @@ final class StoreBox: @unchecked Sendable {
         try store.section(id: section, list: list)
         let id = UUID()
         let reminder = try store.reminder(
-            id: id, list: list, ["ZDUEDATE": .integer(Int64(Seconds.seconds(2026, 7, 1, 9))), "ZTIMEZONE": .text("Europe/London")])
+            id: id, list: list,
+            ["ZDUEDATE": .integer(Int64(Seconds.seconds(2026, 7, 1, 9))), "ZTIMEZONE": .text("Europe/London")])
         let other = UUID()
-        try store.attachment(reminder: try store.reminder(id: other, list: list), ["ZURL": .text("https://example.com/other")])
+        try store.attachment(
+            reminder: try store.reminder(id: other, list: list), ["ZURL": .text("https://example.com/other")])
         try store.tag(reminder: reminder, name: "tagged")
         try store.memberships(list: list, [(id, section)])
         let before = try library()
@@ -846,7 +859,8 @@ final class StoreBox: @unchecked Sendable {
             "com.apple.remindd.RDDisplayDateUpdater", "com.apple.remindd.alarmEngine:731",
             "com.apple.remindd.RDHashtagLabelUpdater.author",
         ].enumerated() {
-            try store.transaction(author: author, at: base + 200 + Double(offset), [(entity, keys[0]), (entity, keys[1])])
+            try store.transaction(
+                author: author, at: base + 200 + Double(offset), [(entity, keys[0]), (entity, keys[1])])
         }
         try store.transaction(author: "com.example.unknown:7", at: base + 300, [(entity, keys[2])])
         try store.transaction(author: nil, at: base + 400, [(entity, keys[3])])
@@ -886,8 +900,10 @@ final class StoreBox: @unchecked Sendable {
         let modified = ReminderDecoding.instant(ReminderStore.modified)
         #expect(try reminder(id).changedAt == modified)
 
-        try store.transaction(author: "com.apple.reminders:42", at: ReminderStore.modified - 10, [(entity, key)], type: 0)
-        try store.transaction(author: "com.apple.remindd.ICCloudContext", at: ReminderStore.modified + 60, [(entity, key)])
+        try store.transaction(
+            author: "com.apple.reminders:42", at: ReminderStore.modified - 10, [(entity, key)], type: 0)
+        try store.transaction(
+            author: "com.apple.remindd.ICCloudContext", at: ReminderStore.modified + 60, [(entity, key)])
         let reader = RemindersReader.fixture(stores)
         let served = try #require(try reader.library().reminders.first?.changedAt)
         #expect(served == ReminderDecoding.instant(ReminderStore.modified + 60))

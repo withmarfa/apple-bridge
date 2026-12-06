@@ -54,7 +54,8 @@ final class LibraryService: Sendable {
         state.withLock { state in
             state.snapshots[plugin] = snapshot
             state.stores = Dictionary(
-                library.stores.filter(\.mark.provesUnchanged).map { ($0.file, $0) }, uniquingKeysWith: { first, _ in first })
+                library.stores.filter(\.mark.provesUnchanged).map { ($0.file, $0) },
+                uniquingKeysWith: { first, _ in first })
         }
         // Frees the snapshot once it has expired even when no request follows.
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + limits.snapshotLifetime + 1) { [weak self] in
@@ -70,7 +71,8 @@ final class LibraryService: Sendable {
         let parts = token.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 2, let index = Int(parts[1]), String(index) == parts[1] else { return nil }
         return state.withLock { state in
-            guard let snapshot = state.snapshots[plugin], snapshot.id == parts[0], snapshot.pages.indices.contains(index)
+            guard let snapshot = state.snapshots[plugin], snapshot.id == parts[0],
+                snapshot.pages.indices.contains(index)
             else { return nil }
             return snapshot.pages[index]
         }

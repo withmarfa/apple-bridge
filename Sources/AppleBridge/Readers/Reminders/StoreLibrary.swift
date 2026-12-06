@@ -32,7 +32,8 @@ struct StoreLibrary {
         find: [UInt8]?
     ) throws -> StoreLibrary {
         let reader = Reader(database: database, shape: shape)
-        let listKeys = Dictionary(contents.entries.map { ($0.primaryKey, $0.list) }, uniquingKeysWith: { first, _ in first })
+        let listKeys = Dictionary(
+            contents.entries.map { ($0.primaryKey, $0.list) }, uniquingKeysWith: { first, _ in first })
         let accountIDs = Dictionary(
             contents.accounts.map { ($0.primaryKey, $0.public.id) }, uniquingKeysWith: { first, _ in first })
 
