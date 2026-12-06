@@ -66,7 +66,9 @@ struct RealStoreTests {
         #expect(reminders.allSatisfy { $0.changedAt != nil })
 
         // Two reads of a store nothing wrote to in between agree; Reminders may write between them.
+        let warmStart = clock.now
         let again = try reader.library()
+        let warmElapsed = clock.now - warmStart
         if again.stores == library.stores {
             #expect(again.reminders.map(\.etag) == reminders.map(\.etag))
             #expect(again.revision(timeZone: "UTC") == library.revision(timeZone: "UTC"))
@@ -111,6 +113,7 @@ struct RealStoreTests {
             "changedAfterCreation": reminders.filter { ($0.changedAt ?? "") > ($0.creationDate ?? "") }.count,
             "encodedKilobytes": pageBytes / 1024,
             "milliseconds": Int(elapsed / .milliseconds(1)),
+            "warmMilliseconds": Int(warmElapsed / .milliseconds(1)),
         ]
         for kind in [ReminderAlarm.Kind.date, .interval, .location, .vehicle, .unreadable] {
             counts["alarms.\(kind.rawValue)"] = alarms.filter { $0.type == kind }.count
