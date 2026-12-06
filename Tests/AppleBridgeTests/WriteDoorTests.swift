@@ -142,6 +142,9 @@ import Testing
         door.limit.fails.withLock { $0 = true }
         #expect(create(["list": .string(Fake.home)], request: "c-3").reason == "write_failed")
         #expect(door.door().capabilities().off["write"]?.contains("limits.json") == true)
+        #expect(door.door().writeLimit() == AppStatus.WriteLimit(lists: nil, readable: false, refused: 2))
+        door.limit.fails.withLock { $0 = false }
+        #expect(door.door().writeLimit() == AppStatus.WriteLimit(lists: [Fake.home], readable: true, refused: 2))
     }
 
     // MARK: Conflicts and deletes
