@@ -7,7 +7,7 @@ struct RemindersShape {
         "ZACCOUNT", "ZISGROUP", "ZPARENTLIST", "ZPARENTLIST1", "ZSHARINGSTATUS", "ZSHAREDOWNERIDENTIFIER",
         "ZSHAREDOWNERNAME", "ZSHAREDOWNERADDRESS", "ZSMARTLISTTYPE",
     ]
-    static let optionalListColumns = ["ZCOLOR", "ZDAISREADONLY"]
+    static let optionalListColumns = ["ZCOLOR", "ZDAISREADONLY", "ZCKSERVERSHAREDATA"]
     static let requiredObjectColumns = [
         "Z_PK", "Z_ENT", "ZIDENTIFIER", "ZNAME", "ZTYPE", "ZINACTIVE", "ZMARKEDFORDELETION", "ZLIST",
     ]
@@ -69,7 +69,7 @@ struct RemindersShape {
         return true
     }
 
-    private static func columns(of table: String, in database: ReadOnlyDatabase) throws -> Set<String> {
+    static func columns(of table: String, in database: ReadOnlyDatabase) throws -> Set<String> {
         Set(try database.rows("SELECT name FROM pragma_table_info('\(table)')").compactMap(\.first?.text))
     }
 }

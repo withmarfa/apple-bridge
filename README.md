@@ -16,7 +16,7 @@ The wire protocol is in [docs/protocol.md](docs/protocol.md).
 
 The bridge is in early development and targets macOS 27 only.
 
-- Reminders: the bridge reads accounts and lists, read only. It doesn't read reminders yet.
+- Reminders: the bridge reads the whole library, read only: accounts, lists with their sections, and every reminder with its fields. It doesn't write to Reminders yet.
 - Notes and Voice Memos: a plugin can be approved, and the bridge answers that it can't read the app yet.
 - The development app is built and signed locally. It isn't notarized or released as an app.
 - The Marfa plugins that use the bridge aren't released yet.
@@ -155,13 +155,13 @@ To use another folder, such as for tests, set `APPLE_BRIDGE_HOME` to its path.
 
 ## Check the reader against your own Reminders
 
-A test checks the Reminders reader against the real databases on your Mac. It reads them read only and prints counts only, never a name. It's skipped unless you ask for it, and never runs in CI. The terminal that runs it needs Full Disk Access.
+Two tests check the Reminders reader against the real databases on your Mac: one reads the lists and one the whole library. They read the databases read only and print counts only, never a name or a title. They're skipped unless you ask for them, and never run in CI. The terminal that runs them needs Full Disk Access.
 
 ```sh
 APPLE_BRIDGE_REAL_STORE=1 swift test --filter RealStoreTests
 ```
 
-To compare the counts with what Reminders shows, set `APPLE_BRIDGE_REAL_STORE_EXPECT` to the counts you expect, such as `lists=6,groups=3,smart=13`.
+To compare the counts with what Reminders shows, set `APPLE_BRIDGE_REAL_STORE_EXPECT` to the counts you expect, such as `lists=6,groups=3,smart=13,reminders=120`.
 
 ## License
 

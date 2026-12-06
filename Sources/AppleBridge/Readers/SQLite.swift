@@ -74,13 +74,24 @@ final class ReadOnlyDatabase {
         }
     }
 
-    func rows(_ sql: String, _ arguments: [Int64] = []) throws -> [[SQLiteValue]] {
+    func rows(_ sql: String, _ arguments: [Int64]) throws -> [[SQLiteValue]] {
+        try rows(sql, arguments.map(SQLiteValue.integer))
+    }
+
+    func rows(_ sql: String, _ arguments: [SQLiteValue] = []) throws -> [[SQLiteValue]] {
         var statement: OpaquePointer?
         let prepared = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
         guard prepared == SQLITE_OK, let statement else { throw Self.error(prepared, handle) }
         defer { sqlite3_finalize(statement) }
         for (index, argument) in arguments.enumerated() {
-            sqlite3_bind_int64(statement, Int32(index + 1), argument)
+            let position = Int32(index + 1)
+            switch argument {
+            case .null: sqlite3_bind_null(statement, position)
+            case .integer(let number): sqlite3_bind_int64(statement, position, number)
+            case .real(let number): sqlite3_bind_double(statement, position, number)
+            case .text(let text): sqlite3_bind_text(statement, position, text, -1, Self.transient)
+            case .blob(let bytes): sqlite3_bind_blob(statement, position, bytes, Int32(bytes.count), Self.transient)
+            }
         }
         var rows: [[SQLiteValue]] = []
         while true {
@@ -131,6 +142,8 @@ final class ReadOnlyDatabase {
             return .failed(code, String(cString: sqlite3_errmsg(handle)))
         }
     }
+
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     private static func percentEncoded(_ path: String) -> String {
         var allowed = CharacterSet.alphanumerics

@@ -45,11 +45,18 @@ struct ErrorReply: Decodable, Equatable {
         core = Self.makeCore(home: home, stores: stores)
     }
 
-    static func makeCore(home: BridgeHome, stores: URL, nonces: NonceCache = NonceCache()) -> BridgeCore {
+    // The default list and the time zone are always given, so no test asks EventKit or the Mac.
+    static func makeCore(
+        home: BridgeHome, stores: URL, nonces: NonceCache = NonceCache(),
+        clock: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: TimeInterval(now)) },
+        defaultList: @escaping @Sendable () -> String? = { nil },
+        timeZone: @escaping @Sendable () -> String = { "Europe/London" },
+        limits: LibraryService.Limits = LibraryService.Limits()
+    ) -> BridgeCore {
         let messages = AvailabilityMessages(programName: "Test Bridge")
         return BridgeCore(
             approvals: Approvals(home: home), reminders: .fixture(stores), messages: messages, nonces: nonces,
-            now: { Date(timeIntervalSince1970: TimeInterval(now)) })
+            now: clock, defaultRemindersList: defaultList, timeZone: timeZone, libraryLimits: limits)
     }
 
     private func send(

@@ -1,10 +1,10 @@
 import Darwin
 import Foundation
 
-/// Reads Reminders' lists from its databases, read only.
+/// Reads Reminders' lists and its whole library from its databases, read only.
 ///
-/// Throws ``Unavailable`` when any store that may hold accounts or lists cannot be read, so a failed
-/// read is never mistaken for an empty one.
+/// Throws ``Unavailable`` when any store that may hold data cannot be read, so a failed read is never
+/// mistaken for an empty or a shorter one.
 public struct RemindersReader: Sendable {
     public static var defaultStoresFolder: URL {
         realHomeDirectory().appending(
@@ -15,6 +15,10 @@ public struct RemindersReader: Sendable {
     public let messages: AvailabilityMessages
     let busyTimeout: Duration
     var readEntry: @Sendable (UnsafeMutablePointer<DIR>) -> UnsafeMutablePointer<dirent>? = { readdir($0) }
+    // Called after each store of a library read, between its read and the check that no store moved.
+    var afterStoreRead: @Sendable (URL) -> Void = { _ in }
+    let models = StoreModelCache()
+    let changedAtFloor = ChangedAtFloor()
 
     public init(
         storesFolder: URL = RemindersReader.defaultStoresFolder, messages: AvailabilityMessages,
@@ -72,31 +76,44 @@ public struct RemindersReader: Sendable {
         guard !files.isEmpty else { throw messages.storeMissing(.reminders) }
         var stores: [StoreContents] = []
         for file in files {
-            if let contents = try read(file) { stores.append(contents) }
+            let contents = try withStore(file) { database in
+                try Self.passingOverAnEmptyStore(database, file) {
+                    try StoreContents.read(
+                        database, shape: try RemindersShape.check(database), file: file.lastPathComponent)
+                }
+            }
+            if let contents { stores.append(contents) }
         }
-        return try combine(stores)
+        let combined = try combine(stores.map { ($0.file, $0.accounts, $0.lists) })
+        return RemindersLists(accounts: combined.accounts, lists: combined.lists)
     }
 
-    private func read(_ file: URL) throws(Unavailable) -> StoreContents? {
+    // `nil` for a store of a shape the reader does not know that holds nothing to read.
+    static func passingOverAnEmptyStore<Value>(
+        _ database: ReadOnlyDatabase, _ file: URL, _ body: () throws -> Value
+    ) throws -> Value? {
+        do {
+            return try body()
+        } catch let failure as RemindersShape.Failure {
+            let name = file.lastPathComponent
+            if try RemindersShape.holdsNothingToRead(database) {
+                Log.reminders.info("Passed over empty store \(name, privacy: .public) of unknown shape")
+                return nil
+            }
+            Log.reminders.error(
+                "Store \(name, privacy: .public) lacks \(failure.missing.joined(separator: ", "), privacy: .public)")
+            throw failure
+        }
+    }
+
+    // Runs `body` in one read transaction on `file`, and says why when the store cannot be read.
+    func withStore<Value>(_ file: URL, _ body: (ReadOnlyDatabase) throws -> Value) throws(Unavailable) -> Value {
         let name = file.lastPathComponent
         do {
             let database = try ReadOnlyDatabase(path: file.path, busyTimeout: busyTimeout)
-            return try database.read { database -> StoreContents? in
-                let shape: RemindersShape
-                do {
-                    shape = try RemindersShape.check(database)
-                } catch let failure as RemindersShape.Failure {
-                    if try RemindersShape.holdsNothingToRead(database) {
-                        Log.reminders.info("Passed over empty store \(name, privacy: .public) of unknown shape")
-                        return nil
-                    }
-                    Log.reminders.error(
-                        "Store \(name, privacy: .public) lacks \(failure.missing.joined(separator: ", "), privacy: .public)"
-                    )
-                    throw failure
-                }
-                return try StoreContents.read(database, shape: shape, file: name)
-            }
+            return try database.read(body)
+        } catch let error as Unavailable {
+            throw error
         } catch let error as SQLiteError {
             switch error {
             case .busy, .missing:
@@ -118,28 +135,43 @@ public struct RemindersReader: Sendable {
         }
     }
 
-    private func combine(_ stores: [StoreContents]) throws(Unavailable) -> RemindersLists {
+    // One answer from every store: an account once, and a list identifier in one store only.
+    func combine<List>(
+        _ stores: [(file: String, accounts: [StoreContents.Account], lists: [List])]
+    ) throws(Unavailable) -> (accounts: [RemindersAccount], lists: [List]) where List: Identified {
         guard stores.contains(where: { $0.accounts.contains { !$0.deleted } }) else {
             throw messages.noAccount(.reminders)
         }
         var accounts: [RemindersAccount] = []
         var seenAccounts: Set<String> = []
-        var lists: [RemindersList] = []
+        var lists: [List] = []
         var seenLists: Set<String> = []
         for store in stores {
             for account in store.accounts where seenAccounts.insert(account.public.id).inserted {
                 accounts.append(account.public)
             }
             for list in store.lists {
-                guard seenLists.insert(list.id).inserted else {
+                guard seenLists.insert(list.identifier).inserted else {
                     Log.reminders.error("Store \(store.file, privacy: .public) repeats a list identifier")
                     throw messages.storeShape(.reminders)
                 }
                 lists.append(list)
             }
         }
-        return RemindersLists(accounts: accounts, lists: lists)
+        return (accounts, lists)
     }
+}
+
+protocol Identified {
+    var identifier: String { get }
+}
+
+extension RemindersList: Identified {
+    var identifier: String { id }
+}
+
+extension LibraryList: Identified {
+    var identifier: String { list.id }
 }
 
 struct StoreContents {
@@ -149,13 +181,20 @@ struct StoreContents {
         let `public`: RemindersAccount
     }
 
+    struct ListEntry {
+        let primaryKey: Int64
+        let list: RemindersList
+    }
+
     struct ShapeViolation: Error {
         let detail: String
     }
 
     let file: String
     let accounts: [Account]
-    let lists: [RemindersList]
+    let entries: [ListEntry]
+
+    var lists: [RemindersList] { entries.map(\.list) }
 
     private struct Row {
         let primaryKey: Int64
@@ -193,7 +232,7 @@ struct StoreContents {
         let accountIDs = Dictionary(
             accounts.map { ($0.primaryKey, $0.public.id) }, uniquingKeysWith: { first, _ in first })
         let byKey = Dictionary(rows.map { ($0.primaryKey, $0) }, uniquingKeysWith: { first, _ in first })
-        var lists: [RemindersList] = []
+        var entries: [ListEntry] = []
         for row in rows where !row.deleted {
             var group: String?
             if let parent = row.parent, let parentRow = byKey[parent] {
@@ -202,22 +241,24 @@ struct StoreContents {
                 }
                 group = parentRow.deleted ? nil : parentRow.id
             }
-            lists.append(
-                RemindersList(
-                    id: row.id,
-                    ckIdentifier: row.ckIdentifier,
-                    externalIdentifier: row.externalIdentifier,
-                    name: row.name,
-                    kind: row.kind,
-                    account: row.account.flatMap { accountIDs[$0] },
-                    group: group,
-                    smartType: row.smartType,
-                    shared: row.sharingSignal || sharedLists.contains(row.primaryKey),
-                    readOnly: row.readOnly,
-                    color: row.color
-                ))
+            entries.append(
+                ListEntry(
+                    primaryKey: row.primaryKey,
+                    list: RemindersList(
+                        id: row.id,
+                        ckIdentifier: row.ckIdentifier,
+                        externalIdentifier: row.externalIdentifier,
+                        name: row.name,
+                        kind: row.kind,
+                        account: row.account.flatMap { accountIDs[$0] },
+                        group: group,
+                        smartType: row.smartType,
+                        shared: row.sharingSignal || sharedLists.contains(row.primaryKey),
+                        readOnly: row.readOnly,
+                        color: row.color
+                    )))
         }
-        return StoreContents(file: file, accounts: accounts, lists: lists)
+        return StoreContents(file: file, accounts: accounts, entries: entries)
     }
 
     private static func readAccounts(_ database: ReadOnlyDatabase, shape: RemindersShape) throws -> [Account] {
@@ -244,11 +285,12 @@ struct StoreContents {
     private static func readLists(_ database: ReadOnlyDatabase, shape: RemindersShape) throws -> [Row] {
         let hasColor = shape.optionalListColumns.contains("ZCOLOR")
         let hasReadOnly = shape.optionalListColumns.contains("ZDAISREADONLY")
+        let hasShareData = shape.optionalListColumns.contains("ZCKSERVERSHAREDATA")
         let sql = """
             SELECT Z_PK, Z_ENT, ZIDENTIFIER, ZCKIDENTIFIER, ZEXTERNALIDENTIFIER, ZNAME, ZMARKEDFORDELETION, ZACCOUNT,
             ZISGROUP, ZPARENTLIST, ZPARENTLIST1, ZSHARINGSTATUS, ZSHAREDOWNERIDENTIFIER, ZSHAREDOWNERNAME,
-            ZSHAREDOWNERADDRESS, ZSMARTLISTTYPE, \(hasColor ? "ZCOLOR" : "NULL"), \(hasReadOnly ? "ZDAISREADONLY" : "NULL")
-            FROM ZREMCDBASELIST ORDER BY Z_PK
+            ZSHAREDOWNERADDRESS, ZSMARTLISTTYPE, \(hasColor ? "ZCOLOR" : "NULL"), \(hasReadOnly ? "ZDAISREADONLY" : "NULL"),
+            \(hasShareData ? "ZCKSERVERSHAREDATA IS NOT NULL" : "0") FROM ZREMCDBASELIST ORDER BY Z_PK
             """
         return try database.rows(sql).map { row in
             guard let primaryKey = row[0].integer, let entity = row[1].integer else {
@@ -285,6 +327,7 @@ struct StoreContents {
             }
             let sharingSignal =
                 (sharingStatus ?? 0) != 0 || !row[12].isNull || !row[13].isNull || !row[14].isNull
+                || row[18] == .integer(1)
             return Row(
                 primaryKey: primaryKey,
                 kind: kind,
@@ -303,7 +346,7 @@ struct StoreContents {
         }
     }
 
-    private static func uuid(_ value: SQLiteValue) -> String? {
+    static func uuid(_ value: SQLiteValue) -> String? {
         guard let bytes = value.blob, bytes.count == 16 else { return nil }
         let uuid = UUID(
             uuid: (
@@ -313,7 +356,7 @@ struct StoreContents {
         return uuid.uuidString
     }
 
-    private static func optionalText(_ value: SQLiteValue, _ what: String) throws -> String? {
+    static func optionalText(_ value: SQLiteValue, _ what: String) throws -> String? {
         switch value {
         case .null: return nil
         case .text(let text): return text
@@ -321,7 +364,7 @@ struct StoreContents {
         }
     }
 
-    private static func optionalInteger(_ value: SQLiteValue, _ what: String) throws -> Int64? {
+    static func optionalInteger(_ value: SQLiteValue, _ what: String) throws -> Int64? {
         switch value {
         case .null: return nil
         case .integer(let number): return number
@@ -329,7 +372,7 @@ struct StoreContents {
         }
     }
 
-    private static func flag(_ value: SQLiteValue, _ what: String) throws -> Bool {
+    static func flag(_ value: SQLiteValue, _ what: String) throws -> Bool {
         (try optionalInteger(value, what) ?? 0) != 0
     }
 }

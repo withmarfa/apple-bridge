@@ -10,11 +10,15 @@ struct BridgeAnswer: Sendable, Equatable {
 enum Route: CaseIterable {
     case status
     case remindersLists
+    case remindersLibrary
+    case remindersRevision
 
     var path: String {
         switch self {
         case .status: "/v1/status"
         case .remindersLists: "/v1/reminders/lists"
+        case .remindersLibrary: "/v1/reminders/library"
+        case .remindersRevision: "/v1/reminders/revision"
         }
     }
 
@@ -24,7 +28,7 @@ enum Route: CaseIterable {
     var app: BridgedApp? {
         switch self {
         case .status: nil
-        case .remindersLists: .reminders
+        case .remindersLists, .remindersLibrary, .remindersRevision: .reminders
         }
     }
 
@@ -38,16 +42,22 @@ final class BridgeCore: Sendable {
     let approvals: ApprovalsCache
     let nonces: NonceCache
     let reminders: RemindersReader
+    let library: LibraryService
     let messages: AvailabilityMessages
     let now: @Sendable () -> Date
 
     init(
         approvals: Approvals, reminders: RemindersReader, messages: AvailabilityMessages,
-        nonces: NonceCache = NonceCache(), now: @escaping @Sendable () -> Date = { Date() }
+        nonces: NonceCache = NonceCache(), now: @escaping @Sendable () -> Date = { Date() },
+        defaultRemindersList: @escaping @Sendable () -> String? = Access.defaultRemindersList,
+        timeZone: @escaping @Sendable () -> String = Access.timeZone,
+        libraryLimits: LibraryService.Limits = LibraryService.Limits()
     ) {
         self.approvals = ApprovalsCache(approvals: approvals)
         self.nonces = nonces
         self.reminders = reminders
+        self.library = LibraryService(
+            reader: reminders, defaultList: defaultRemindersList, timeZone: timeZone, now: now, limits: libraryLimits)
         self.messages = messages
         self.now = now
     }
@@ -88,18 +98,37 @@ final class BridgeCore: Sendable {
         case .status:
             return caller.sign(200, Answer.encode(await status(for: caller.plugin.app)))
         case .remindersLists:
-            switch await readReminders() {
-            case .success(let lists): return caller.sign(200, Answer.encode(lists))
-            case .failure(let unavailable): return caller.sign(503, Answer.unavailableBody(unavailable))
+            let reader = reminders
+            return caller.sign(await Self.read { () throws(Unavailable) in Answer.encode(try reader.lists()) })
+        case .remindersLibrary:
+            let library = library
+            let plugin = caller.plugin
+            guard let token = Self.query("page", in: target) else {
+                return caller.sign(await Self.read { () throws(Unavailable) in try library.firstPage(for: plugin) })
             }
+            guard let page = library.page(token, for: plugin) else {
+                return caller.sign(
+                    409,
+                    Answer.errorBody(
+                        code: "snapshot_expired",
+                        message: "The bridge no longer holds that read of the library. Read it again from the start."))
+            }
+            return caller.sign(200, page)
+        case .remindersRevision:
+            let library = library
+            return caller.sign(
+                await Self.read { () throws(Unavailable) in
+                    Answer.encode(LibraryRevision(revision: try library.revision()))
+                })
         }
     }
 
     func status(for app: BridgedApp) async -> AppStatus {
         switch app {
         case .reminders:
+            let reader = reminders
             let failure: Unavailable? =
-                switch await readReminders() {
+                switch await Self.read({ () throws(Unavailable) in _ = try reader.library() }) {
                 case .success: nil
                 case .failure(let unavailable): unavailable
                 }
@@ -118,18 +147,28 @@ final class BridgeCore: Sendable {
     }
 
     // SQLite may wait on its busy timeout, so the read runs off the cooperative pool.
-    private func readReminders() async -> Result<RemindersLists, Unavailable> {
-        let reader = reminders
-        return await withCheckedContinuation { continuation in
+    private static func read<Value: Sendable>(
+        _ body: @escaping @Sendable () throws(Unavailable) -> Value
+    ) async -> Result<Value, Unavailable> {
+        await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do throws(Unavailable) {
-                    continuation.resume(returning: .success(try reader.lists()))
+                    continuation.resume(returning: .success(try body()))
                 } catch {
                     Log.reminders.notice("Reminders unavailable: \(error.reason.rawValue, privacy: .public)")
                     continuation.resume(returning: .failure(error))
                 }
             }
         }
+    }
+
+    private static func query(_ name: String, in target: String) -> String? {
+        guard let start = target.firstIndex(of: "?") else { return nil }
+        for item in target[target.index(after: start)...].split(separator: "&") {
+            let parts = item.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            if parts.count == 2, parts[0] == name { return String(parts[1]) }
+        }
+        return nil
     }
 
     private struct Caller {
@@ -141,6 +180,13 @@ final class BridgeCore: Sendable {
             BridgeAnswer(
                 status: status, body: body,
                 signature: BridgeSignature.responseHeader(nonce: nonce, status: status, body: body, key: key))
+        }
+
+        func sign(_ read: Result<Data, Unavailable>) -> BridgeAnswer {
+            switch read {
+            case .success(let body): sign(200, body)
+            case .failure(let unavailable): sign(503, Answer.unavailableBody(unavailable))
+            }
         }
     }
 

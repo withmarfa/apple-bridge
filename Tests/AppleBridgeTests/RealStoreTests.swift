@@ -9,7 +9,7 @@ import Testing
 //     APPLE_BRIDGE_REAL_STORE=1 swift test --filter RealStoreTests
 //
 // `APPLE_BRIDGE_REAL_STORE_EXPECT` adds the counts to compare, such as
-// `stores=4,lists=8,groups=3,smart=13,shared=1,activeAccounts=2`.
+// `stores=4,lists=8,groups=3,smart=13,shared=1,activeAccounts=2,reminders=120,subtasks=4`.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["APPLE_BRIDGE_REAL_STORE"] == "1"))
 struct RealStoreTests {
     @Test func theListsReaderReadsTheRealStore() throws {
@@ -40,7 +40,99 @@ struct RealStoreTests {
         ]
         print("Real store:", counts.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
         #expect(counts["activeAccounts", default: 0] >= 1)
+        Self.compare(counts, among: ["stores", "lists", "groups", "smart", "shared", "grouped", "activeAccounts"])
+    }
 
+    @Test func theLibraryReaderReadsTheRealStore() throws {
+        let reader = RemindersReader(messages: AvailabilityMessages(programName: "the test runner"))
+        let clock = ContinuousClock()
+        let start = clock.now
+        let library = try reader.library()
+        let elapsed = clock.now - start
+
+        let reminders = library.reminders
+        let ids = Set(reminders.map(\.id))
+        let lists = Dictionary(library.lists.map { ($0.list.id, $0) }, uniquingKeysWith: { first, _ in first })
+        #expect(ids.count == reminders.count)
+        #expect(reminders.allSatisfy { lists[$0.list] != nil })
+        #expect(reminders.allSatisfy { $0.parent.map(ids.contains) ?? true })
+        let sectionIDs = library.lists.map { ($0.list.id, Set($0.sections.map(\.id))) }
+        let sectionsByList = Dictionary(sectionIDs, uniquingKeysWith: { first, _ in first })
+        let inTheirListsSections = reminders.allSatisfy { reminder in
+            reminder.section.map { sectionsByList[reminder.list]?.contains($0) ?? false } ?? true
+        }
+        #expect(inTheirListsSections)
+        #expect(reminders.allSatisfy { $0.completed == ($0.completionDate != nil) })
+        #expect(reminders.allSatisfy { $0.changedAt != nil })
+
+        // Two reads of a store nothing wrote to in between agree; Reminders may write between them.
+        let warmStart = clock.now
+        let again = try reader.library()
+        let warmElapsed = clock.now - warmStart
+        if again.stores == library.stores {
+            #expect(again.reminders.map(\.etag) == reminders.map(\.etag))
+            #expect(again.revision(timeZone: "UTC") == library.revision(timeZone: "UTC"))
+        }
+        if let any = reminders.first {
+            #expect(try reader.reminder(any.id) == .live(try #require(again.reminders.first { $0.id == any.id })))
+        }
+        #expect(try reader.reminder(UUID().uuidString) == .absent)
+
+        let shared = Set(library.lists.filter(\.list.shared).map(\.list.id))
+        let alarms = reminders.flatMap(\.alarms)
+        let attachments = reminders.flatMap(\.attachments)
+        let pageBytes = reminders.map { Answer.encode($0).count }.reduce(0, +)
+        var counts: [String: Int] = [
+            "reminders": reminders.count,
+            "open": reminders.filter { !$0.completed }.count,
+            "subtasks": reminders.filter { $0.parent != nil }.count,
+            "tagOccurrences": reminders.map(\.tags.count).reduce(0, +),
+            "tagged": reminders.filter { !$0.tags.isEmpty }.count,
+            "sections": library.lists.map(\.sections.count).reduce(0, +),
+            "listsWithSections": library.lists.filter { !$0.sections.isEmpty }.count,
+            "inASection": reminders.filter { $0.section != nil }.count,
+            "inASharedList": reminders.filter { shared.contains($0.list) }.count,
+            "listsWithReminders": Set(reminders.map(\.list)).count,
+            "dueAllDay": reminders.filter { $0.due != nil && $0.due?.time == nil }.count,
+            "dueFloating": reminders.filter { $0.due?.time != nil && $0.due?.timeZone == nil }.count,
+            "dueZoned": reminders.filter { $0.due?.timeZone != nil }.count,
+            "noDue": reminders.filter { $0.due == nil }.count,
+            "start": reminders.filter { $0.start != nil }.count,
+            "priority": reminders.filter { $0.priority != 0 }.count,
+            "flagged": reminders.filter(\.flagged).count,
+            "urgent": reminders.filter { $0.urgent == true }.count,
+            "notes": reminders.filter { $0.notes != nil }.count,
+            "urlField": reminders.filter { $0.urlSource == .field }.count,
+            "urlAttachment": reminders.filter { $0.urlSource == .attachment }.count,
+            "repeating": reminders.filter { $0.repeat != nil }.count,
+            "earlyReminders": reminders.filter { !$0.earlyReminders.isEmpty }.count,
+            "alarms": alarms.count,
+            "alarmCopies": alarms.filter(\.copy).count,
+            "attachments": attachments.count,
+            "unreadableReminders": reminders.filter { !$0.unreadable.isEmpty }.count,
+            "changedAfterCreation": reminders.filter { ($0.changedAt ?? "") > ($0.creationDate ?? "") }.count,
+            "encodedKilobytes": pageBytes / 1024,
+            "milliseconds": Int(elapsed / .milliseconds(1)),
+            "warmMilliseconds": Int(warmElapsed / .milliseconds(1)),
+        ]
+        for kind in [ReminderAlarm.Kind.date, .interval, .location, .vehicle, .unreadable] {
+            counts["alarms.\(kind.rawValue)"] = alarms.filter { $0.type == kind }.count
+        }
+        for kind in [ReminderAttachment.Kind.image, .audio, .file, .url, .unreadable] {
+            counts["attachments.\(kind.rawValue)"] = attachments.filter { $0.kind == kind }.count
+        }
+        for part in [LibraryReminder.Part.alarms, .attachments, .earlyReminders, .repeat] {
+            counts["unreadable.\(part.rawValue)"] = reminders.filter { $0.unreadable.contains(part) }.count
+        }
+        print(
+            "Real library:", counts.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
+        Self.compare(
+            counts,
+            among: ["reminders", "open", "subtasks", "tagOccurrences", "sections", "inASharedList", "repeating"])
+    }
+
+    // Checks the counts `APPLE_BRIDGE_REAL_STORE_EXPECT` names among those this test prints.
+    private static func compare(_ counts: [String: Int], among names: [String]) {
         let expected = ProcessInfo.processInfo.environment["APPLE_BRIDGE_REAL_STORE_EXPECT"] ?? ""
         for pair in expected.split(separator: ",") {
             let parts = pair.split(separator: "=")
@@ -48,7 +140,7 @@ struct RealStoreTests {
                 Issue.record("APPLE_BRIDGE_REAL_STORE_EXPECT has a malformed entry: \(pair)")
                 continue
             }
-            #expect(counts[String(parts[0])] == value, "\(parts[0])")
+            if names.contains(String(parts[0])) { #expect(counts[String(parts[0])] == value, "\(parts[0])") }
         }
     }
 }
