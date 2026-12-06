@@ -68,6 +68,7 @@ enum WriterRefusal: Error, Sendable, Equatable {
     case repeatingNeedsOccurrence
     case notRepeatingOccurrence
     case nestedSubtask
+    case sectionOnSubtask
     case parentNotFound
     case parentInAnotherList
     case sectionAmbiguous
@@ -80,7 +81,8 @@ enum WriterRefusal: Error, Sendable, Equatable {
     case journal(String)
 }
 
-// The public writer. Every call makes its own store object and keeps none.
+// The public writer. Every call makes its own store object and keeps none. A create answers the identifier the new
+// reminder or list holds after its save, which `beforeSave` was given before it.
 protocol BasicWriting: Sendable {
     var canCheckSharing: Bool { get }
     func defaultList() -> String?

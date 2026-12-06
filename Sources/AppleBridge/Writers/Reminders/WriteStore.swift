@@ -1,37 +1,5 @@
 import Foundation
 
-struct WriteView: Sendable {
-    let library: RemindersLibrary
-    private let lists: [String: LibraryList]
-    private let reminders: [String: LibraryReminder]
-    private let children: [String: [String]]
-    private let counts: [String: Int]
-
-    init(_ library: RemindersLibrary) {
-        self.library = library
-        lists = Dictionary(library.lists.map { ($0.list.id, $0) }, uniquingKeysWith: { first, _ in first })
-        reminders = Dictionary(library.reminders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var children: [String: [String]] = [:]
-        var counts: [String: Int] = [:]
-        for reminder in library.reminders {
-            if let parent = reminder.parent { children[parent, default: []].append(reminder.id) }
-            counts[reminder.list, default: 0] += 1
-        }
-        self.children = children.mapValues { $0.sorted() }
-        self.counts = counts
-    }
-
-    func list(_ id: String) -> LibraryList? { lists[id] }
-    func reminder(_ id: String) -> LibraryReminder? { reminders[id] }
-    func subtasks(of id: String) -> [String] { children[id] ?? [] }
-    // Every live reminder in the list, completed ones and subtasks included.
-    func reminderCount(inList id: String) -> Int { counts[id] ?? 0 }
-
-    func accountIsActive(_ id: String) -> Bool {
-        library.accounts.contains { $0.id == id && $0.active }
-    }
-}
-
 struct WritableFields: Sendable, Equatable {
     var title: String
     var notes: String

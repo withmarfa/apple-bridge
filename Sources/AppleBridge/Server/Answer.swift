@@ -56,14 +56,19 @@ public struct AppStatus: Sendable, Equatable, Codable {
 
     /// The owner's limit on the lists a plugin may write.
     public struct WriteLimit: Sendable, Equatable, Codable {
-        /// The identifier of each list the plugin may write, sorted, or `nil` when no limit is set.
+        /// The identifier of each list the plugin may write, sorted, or `nil` when no limit is set or it can't be read.
         public let lists: [String]?
+        /// Whether the bridge can read the limit.
+        ///
+        /// While it can't, it refuses every write.
+        public let readable: Bool
         /// How many writes the bridge refused as outside the limit since it started.
         public let refused: Int
 
         public func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(lists, forKey: .lists)
+            try container.encode(readable, forKey: .readable)
             try container.encode(refused, forKey: .refused)
         }
     }

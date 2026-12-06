@@ -209,7 +209,10 @@ struct BridgeTool: Sendable {
             line += "\n  Writes \(name): \(status.capabilities[name] == true ? "on" : "off")\(message)"
         }
         if let limit = status.writeLimit {
-            line += "\n  Write limit: \(limit.lists.map { "\($0.count) lists" } ?? "none"), \(limit.refused) refused"
+            let lists =
+                limit.readable
+                ? limit.lists.map { "\($0.count) lists" } ?? "none" : "can't be read, so every write is refused"
+            line += "\n  Write limit: \(lists), \(limit.refused) refused"
         }
         if !status.available { healthy = false }
         return line

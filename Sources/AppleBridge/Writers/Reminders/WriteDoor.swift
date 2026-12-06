@@ -50,10 +50,14 @@ final class WriteDoor: Sendable {
             capabilities.off = Dictionary(uniqueKeysWithValues: names.map { ($0, message) })
             return capabilities
         }
-        if engine.basic.canCheckSharing {
-            capabilities.on.insert("write")
-        } else {
+        if !engine.basic.canCheckSharing {
             capabilities.off["write"] = engine.messages.sharingUnknown().message
+        } else if !limitIsReadable {
+            capabilities.off["write"] =
+                WriteEngine.limitUnreadable + " Correct or remove limits.json in the bridge's "
+                + "folder, or set the limit again with apple-bridge limit."
+        } else {
+            capabilities.on.insert("write")
         }
         for action in PrivateAction.allCases {
             if let message = gate.offMessage(action) {
@@ -66,7 +70,21 @@ final class WriteDoor: Sendable {
     }
 
     func writeLimit() -> AppStatus.WriteLimit {
-        AppStatus.WriteLimit(lists: (try? engine.limit.lists())?.sorted(), refused: engine.outsideLimit.value)
+        do {
+            return AppStatus.WriteLimit(
+                lists: try engine.limit.lists()?.sorted(), readable: true, refused: engine.outsideLimit.value)
+        } catch {
+            return AppStatus.WriteLimit(lists: nil, readable: false, refused: engine.outsideLimit.value)
+        }
+    }
+
+    private var limitIsReadable: Bool {
+        do {
+            _ = try engine.limit.lists()
+            return true
+        } catch {
+            return false
+        }
     }
 
     // Runs on the write queue, so no other write runs while the self-test does.

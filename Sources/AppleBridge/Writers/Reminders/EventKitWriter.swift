@@ -26,7 +26,7 @@ struct EventKitWriter: BasicWriting {
             throw .journal(String(describing: error))
         }
         try save { try store.save(reminder, commit: true) }
-        return id
+        return reminder.calendarItemIdentifier.uppercased()
     }
 
     func changeReminder(_ id: String, expectedList: String, _ change: BasicChange) throws(WriterRefusal) {
@@ -69,12 +69,7 @@ struct EventKitWriter: BasicWriting {
             throw .journal(String(describing: error))
         }
         try save { try store.saveCalendar(calendar, commit: true) }
-        let saved = calendar.calendarIdentifier.uppercased()
-        guard saved == id else {
-            Log.writes.error("EventKit gave a new list another identifier when it saved it")
-            throw .failed("the new list's identifier changed when it was saved")
-        }
-        return id
+        return calendar.calendarIdentifier.uppercased()
     }
 
     func renameList(_ id: String, to name: String) throws(WriterRefusal) {

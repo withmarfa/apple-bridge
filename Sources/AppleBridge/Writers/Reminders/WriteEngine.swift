@@ -87,16 +87,15 @@ struct WriteEngine: Sendable {
             }
         }
 
-        let view = try currentView()
         guard let target = fields.list ?? basic.defaultList() else {
             throw .refused(
                 .listNotFound, "Reminders has no default list for new reminders, so the request must name one.")
         }
-        let list = try writable(target, in: view)
+        let list = try writable(target)
         var parent: LibraryReminder?
-        if case .set(let parentID) = fields.parent, let found = view.reminder(parentID) {
+        if case .set(let parentID) = fields.parent, let found = try live(parentID) {
             parent = found
-            if found.list != target { _ = try writable(found.list, in: view) }
+            if found.list != target { _ = try writable(found.list) }
         }
 
         try validate(fields, tags: tags, occurrence: nil)
@@ -116,60 +115,71 @@ struct WriteEngine: Sendable {
         let basics = BasicChange(
             title: fields.title, notes: fields.notes, due: fields.due, priority: fields.priority, url: fields.url,
             completed: fields.completed)
+        var fixed: String?
         let id: String
         do throws(WriterRefusal) {
             id = try basic.createReminder(in: target, basics) { identifier in
+                fixed = identifier
                 try journal.record(request, kind: .reminder, identifier: identifier)
             }
         } catch {
             throw Stop(answer(for: error, reminder: nil))
         }
         Log.writes.info("Created a reminder")
+        if let fixed, fixed != id {
+            Log.writes.error("EventKit gave a new reminder another identifier when it saved it")
+            try? journal.record(request, kind: .reminder, identifier: id)
+            throw Stop(.outcomeUnknown(id: id))
+        }
 
-        let found = try settled { () throws(Stop) -> (WriteView, LibraryReminder)? in
-            let view = try currentView()
-            return view.reminder(id).map { (view, $0) }
+        let found = try settled { () throws(Stop) -> LibraryReminder? in
+            try live(id, saved: true)
         } until: {
             $0 != nil
         }
-        guard let (createdView, created) = found else { throw Stop(.outcomeUnknown) }
+        guard let created = found else { throw Stop(.outcomeUnknown(id: id)) }
         let empty = WritableFields(emptyIn: target)
         let missing = basics.parts.filter {
             !Self.applied(
                 $0, basics: basics, riches: RichChange(), before: empty, after: WritableFields(created),
                 sections: [])
         }
-        let (after, notApplied) = try apply(
-            basic: BasicChange(), rich: allowed, to: created, in: createdView, tolerant: true)
-        return try madeAnswer(after, made: "new", notApplied: missing.map(NotApplied.notChanged) + off + notApplied)
+        let applied = try apply(
+            basic: BasicChange(), rich: allowed, to: created, sections: list.sections, tolerant: true, saved: true)
+        return try madeAnswer(
+            applied.reminder, made: "new",
+            notApplied: missing.map(NotApplied.outcomeUnknown) + off + applied.notApplied, saved: true)
     }
 
     // Finishes only what ReminderKit writes: the basic fields were all in the one save that made the reminder, and
     // writing them again would undo a change the owner made since.
     private func finishAlreadyMade(_ existing: LibraryReminder, wanted: RichChange) throws(Stop) -> WriteAnswer {
         let (allowed, off) = withoutOffParts(wanted)
-        let view = try currentView()
+        let current = try list(existing.list)
         do throws(Stop) {
-            _ = try writable(existing.list, in: view)
+            _ = try check(current, existing.list)
         } catch {
             guard case .object(let body) = error.answer.body, error.answer.status == 422,
                 let code = body["code"]?.string, let message = body["message"]?.string
             else { throw error }
-            let sections = view.list(existing.list)?.sections ?? []
-            let pending = Self.pending(allowed, against: WritableFields(existing), sections: sections)
+            let pending = Self.pending(allowed, against: WritableFields(existing), sections: current?.sections ?? [])
             return try madeAnswer(
                 existing, made: "already",
-                notApplied: off + pending.parts.map { NotApplied(part: $0, code: code, message: message) })
+                notApplied: off + pending.parts.map { NotApplied(part: $0, code: code, message: message) },
+                saved: false)
         }
-        let (after, notApplied) = try apply(basic: BasicChange(), rich: allowed, to: existing, in: view, tolerant: true)
-        return try madeAnswer(after, made: "already", notApplied: off + notApplied)
+        let applied = try apply(
+            basic: BasicChange(), rich: allowed, to: existing, sections: current?.sections ?? [], tolerant: true,
+            saved: false)
+        return try madeAnswer(
+            applied.reminder, made: "already", notApplied: off + applied.notApplied, saved: applied.saved)
     }
 
-    private func madeAnswer(_ reminder: LibraryReminder, made: String, notApplied: [NotApplied]) throws(Stop)
-        -> WriteAnswer
+    private func madeAnswer(_ reminder: LibraryReminder, made: String, notApplied: [NotApplied], saved: Bool)
+        throws(Stop) -> WriteAnswer
     {
         .ok([
-            "id": .string(reminder.id), "list": try listJSON(reminder.list), "made": .string(made),
+            "id": .string(reminder.id), "list": try listJSON(reminder.list, saved: saved), "made": .string(made),
             "notApplied": .array(notApplied.map(\.json)), "reminder": JSONValue(encoding: reminder),
         ])
     }
@@ -178,15 +188,14 @@ struct WriteEngine: Sendable {
         _ id: String, etag: String, fields: ReminderFields, addTags: [String], removeTags: [String],
         occurrence: ReminderDate?
     ) throws(Stop) -> WriteAnswer {
-        let view = try currentView()
-        guard let before = view.reminder(id) else { throw Stop(.notFound(Self.noSuchReminder)) }
-        let current = try writable(before.list, in: view)
+        guard let before = try live(id) else { throw Stop(.notFound(Self.noSuchReminder)) }
+        let current = try writable(before.list)
         var destination = current
-        if let moved = fields.list, moved != before.list { destination = try writable(moved, in: view) }
+        if let moved = fields.list, moved != before.list { destination = try writable(moved) }
         var parent: LibraryReminder?
-        if case .set(let parentID) = fields.parent, before.parent != parentID, let found = view.reminder(parentID) {
+        if case .set(let parentID) = fields.parent, before.parent != parentID, let found = try live(parentID) {
             parent = found
-            if found.list != destination.list.id { _ = try writable(found.list, in: view) }
+            if found.list != destination.list.id { _ = try writable(found.list) }
         }
 
         guard before.etag == etag else {
@@ -197,15 +206,18 @@ struct WriteEngine: Sendable {
         }
 
         try validate(fields, tags: addTags + removeTags, occurrence: occurrence)
+        var subtasks: [String]?
+        func hasSubtasks() throws(Stop) -> Bool {
+            if subtasks == nil { subtasks = try read { () throws(Unavailable) in try store.subtasks(of: id) } }
+            return subtasks?.isEmpty == false
+        }
         if destination.list.id != before.list {
             guard before.parent == nil else { throw .refused(.subtaskMovesWithParent, Self.subtaskMovesWithParent) }
-            guard view.subtasks(of: id).isEmpty else {
-                throw .refused(.parentMovesWithSubtasks, Self.parentMovesWithSubtasks)
-            }
+            guard try !hasSubtasks() else { throw .refused(.parentMovesWithSubtasks, Self.parentMovesWithSubtasks) }
         }
         if case .set(let parentID) = fields.parent, before.parent != parentID {
             guard let parent else { throw .refused(.parentNotFound, Self.parentNotFound) }
-            guard parent.id != id, parent.parent == nil, view.subtasks(of: id).isEmpty else {
+            guard parent.id != id, parent.parent == nil, try !hasSubtasks() else {
                 throw .refused(.nestedSubtask, Self.nestedSubtask)
             }
             guard parent.list == destination.list.id else {
@@ -245,23 +257,31 @@ struct WriteEngine: Sendable {
             }
         }
 
-        let (after, notApplied) = try apply(basic: basics, rich: wanted, to: before, in: view, tolerant: false)
+        let applied = try apply(
+            basic: basics, rich: wanted, to: before, sections: destination.sections, tolerant: false, saved: false)
         return .ok([
-            "list": try listJSON(after.list), "notApplied": .array(notApplied.map(\.json)),
-            "reminder": JSONValue(encoding: after),
+            "list": try listJSON(applied.reminder.list, saved: applied.saved),
+            "notApplied": .array(applied.notApplied.map(\.json)), "reminder": JSONValue(encoding: applied.reminder),
         ])
     }
 
-    // Saves what the reminder doesn't hold yet, and reads it back. `tolerant` reports a refusal ReminderKit made
-    // in the process as parts not applied, as a create does; otherwise such a refusal is the answer when nothing
-    // was saved before it.
+    private struct Applied {
+        let reminder: LibraryReminder
+        let notApplied: [NotApplied]
+        // Whether a save returned in this write, so a read that fails after it leaves the outcome unknown.
+        let saved: Bool
+    }
+
+    // Saves what the reminder doesn't hold yet, and reads it back. `sections` are those of the list the reminder
+    // is in after the basic save. `tolerant` reports a refusal ReminderKit made in the process as parts not
+    // applied, as a create does; otherwise such a refusal is the answer when nothing was saved before it.
+    // `saved` says a save of this write has returned already.
     private func apply(
-        basic wantedBasic: BasicChange, rich wantedRich: RichChange, to before: LibraryReminder, in view: WriteView,
-        tolerant: Bool
-    ) throws(Stop) -> (LibraryReminder, [NotApplied]) {
+        basic wantedBasic: BasicChange, rich wantedRich: RichChange, to before: LibraryReminder,
+        sections: [ReminderSection], tolerant: Bool, saved alreadySaved: Bool
+    ) throws(Stop) -> Applied {
         let held = WritableFields(before)
         let destination = wantedBasic.list ?? before.list
-        let sections = view.list(destination)?.sections ?? []
         var basics = Self.pending(wantedBasic, against: held)
         var notApplied: [NotApplied] = []
         if held.urlFromAttachment, !basics.url.isKeep {
@@ -269,71 +289,84 @@ struct WriteEngine: Sendable {
             notApplied.append(.urlInAttachment)
         }
         let riches = Self.pending(wantedRich, against: held, sections: sections)
-        if basics.isEmpty, riches.isEmpty { return (before, notApplied) }
+        if basics.isEmpty, riches.isEmpty { return Applied(reminder: before, notApplied: notApplied, saved: false) }
 
+        var saved = alreadySaved
         if !basics.isEmpty {
             do throws(WriterRefusal) {
                 try basic.changeReminder(before.id, expectedList: before.list, basics)
             } catch {
                 throw Stop(answer(for: error, reminder: before.id))
             }
+            saved = true
         }
 
+        var richReturned = false
         var refusedParts: [NotApplied] = []
         var mark: HistoryMark?
         let order = sections.map(\.id)
         if !riches.isEmpty {
-            mark = try read { () throws(Unavailable) in try store.historyMark() }
+            mark = try read(saved: saved) { () throws(Unavailable) in try store.historyMark() }
             do throws(WriterRefusal) {
                 try rich.change(before.id, expectedList: destination, sectionOrder: order, riches)
+                richReturned = true
             } catch {
-                if let refusal = Self.inProcessRefusal(error) {
-                    let refused = answer(for: error, reminder: before.id)
-                    guard tolerant || !basics.isEmpty else { throw Stop(refused) }
-                    let message = refused.body.object?["message"]?.string ?? ""
-                    refusedParts = riches.parts.map {
-                        NotApplied(part: $0, code: refusal.rawValue, message: message)
-                    }
+                if let refused = refusal(error, reminder: before.id) {
+                    guard tolerant || saved else { throw Stop(refused) }
+                    refusedParts = Self.parts(riches.parts, refusedBy: error, refused)
                 } else {
                     Log.writes.error("A ReminderKit save failed: \(Self.describe(error), privacy: .public)")
                 }
             }
         }
 
-        var (after, failing) = try readBack(before.id, held, basics: basics, riches: riches)
+        var (after, failing) = try readBack(
+            before.id, held, basics: basics, riches: riches, saved: saved || richReturned)
         let retried = Set(failing).intersection(riches.parts)
         if refusedParts.isEmpty, !retried.isEmpty {
+            var refusedAgain = false
             do throws(WriterRefusal) {
                 try rich.change(before.id, expectedList: destination, sectionOrder: order, riches.keeping(retried))
+                richReturned = true
             } catch {
-                Log.writes.error("A ReminderKit save failed again: \(Self.describe(error), privacy: .public)")
+                if let refused = refusal(error, reminder: before.id) {
+                    refusedAgain = true
+                    refusedParts = Self.parts(Array(retried), refusedBy: error, refused)
+                } else {
+                    Log.writes.error("A ReminderKit save failed again: \(Self.describe(error), privacy: .public)")
+                }
             }
-            (after, failing) = try readBack(before.id, held, basics: basics, riches: riches)
-            if let mark {
+            (after, failing) = try readBack(
+                before.id, held, basics: basics, riches: riches, saved: saved || richReturned)
+            if let mark, !refusedAgain {
                 for part in failing where retried.contains(part) {
                     guard let action = part.action else { continue }
                     let target: HistoryTarget = part == .section ? .list(destination) : .reminder(before.id)
-                    let others = try read { () throws(Unavailable) in try store.othersChanged(target, since: mark) }
+                    let others = try read(saved: true) { () throws(Unavailable) in
+                        try store.othersChanged(target, since: mark)
+                    }
                     if others == false { gate.turnOff(action) }
                 }
             }
         }
         let refusedNames = Set(refusedParts.map(\.part))
-        return (
-            after,
-            notApplied + refusedParts + failing.filter { !refusedNames.contains($0) }.map(NotApplied.notChanged)
-        )
+        let unshown = failing.filter { !refusedNames.contains($0) }.map { part in
+            // A part whose save returned may yet show; one whose every save returned an error was never written.
+            let returned = riches.parts.contains(part) ? richReturned : true
+            return returned ? NotApplied.outcomeUnknown(part) : NotApplied.notChanged(part)
+        }
+        return Applied(
+            reminder: after, notApplied: notApplied + refusedParts + unshown, saved: saved || richReturned)
     }
 
-    private func readBack(_ id: String, _ before: WritableFields, basics: BasicChange, riches: RichChange)
-        throws(Stop) -> (LibraryReminder, [WritePart])
-    {
+    private func readBack(
+        _ id: String, _ before: WritableFields, basics: BasicChange, riches: RichChange, saved: Bool
+    ) throws(Stop) -> (LibraryReminder, [WritePart]) {
         try settled { () throws(Stop) -> (LibraryReminder, [WritePart]) in
-            let view = try currentView()
-            guard let after = view.reminder(id) else {
+            guard let after = try live(id, saved: saved) else {
                 throw Stop(.notFound("The reminder was deleted in Reminders while the bridge was changing it."))
             }
-            let sections = view.list(after.list)?.sections ?? []
+            let sections = riches.section.isKeep ? [] : try list(after.list, saved: saved)?.sections ?? []
             let fields = WritableFields(after)
             let failing = (basics.parts + riches.parts).filter {
                 !Self.applied($0, basics: basics, riches: riches, before: before, after: fields, sections: sections)
@@ -345,21 +378,21 @@ struct WriteEngine: Sendable {
     }
 
     private func deleteReminder(_ id: String, etag: String, expected: Set<String>) throws(Stop) -> WriteAnswer {
-        let view = try currentView()
-        guard let before = view.reminder(id) else {
-            switch try read({ () throws(Unavailable) in try store.reminder(id) }) {
-            case .deleted, .purged, .unlisted: return .ok(["deleted": .bool(true)])
-            case .live, .absent: throw Stop(.notFound(Self.noSuchReminder))
-            }
+        let before: LibraryReminder
+        switch try read({ () throws(Unavailable) in try store.reminder(id) }) {
+        case .live(let found): before = found
+        case .deleted, .purged, .unlisted: return .ok(["deleted": .bool(true)])
+        case .absent: throw Stop(.notFound(Self.noSuchReminder))
         }
-        let list = try writable(before.list, in: view)
+        let list = try writable(before.list)
         guard before.etag == etag else {
             throw Stop(
                 .conflict(
                     "The reminder changed in Reminders after it was last read. Nothing was deleted.",
                     reminder: before, list: list))
         }
-        guard Set(view.subtasks(of: id)).isSubset(of: expected) else {
+        let subtasks = try read { () throws(Unavailable) in try store.subtasks(of: id) }
+        guard Set(subtasks).isSubset(of: expected) else {
             throw Stop(
                 .conflict(
                     "The reminder has a subtask this delete doesn't name. Nothing was deleted.", reminder: before,
@@ -371,7 +404,7 @@ struct WriteEngine: Sendable {
             throw Stop(answer(for: error, reminder: id))
         }
         let gone = try settled { () throws(Stop) -> Bool in
-            try currentView().reminder(id) == nil
+            try live(id, saved: true) == nil
         } until: {
             $0
         }
@@ -381,54 +414,60 @@ struct WriteEngine: Sendable {
     }
 
     private func restoreReminder(_ id: String, into listID: String) throws(Stop) -> WriteAnswer {
-        let view = try currentView()
-        if let live = view.reminder(id) {
-            return .ok([
-                "list": try listJSON(live.list), "notApplied": .array([]), "reminder": JSONValue(encoding: live),
-                "restored": "already",
-            ])
-        }
         let formerList: String?
         switch try read({ () throws(Unavailable) in try store.reminder(id) }) {
+        case .live(let live):
+            return .ok([
+                "list": try listJSON(live.list, saved: false), "notApplied": .array([]),
+                "reminder": JSONValue(encoding: live), "restored": "already",
+            ])
         case .deleted(let list): formerList = list
-        case .live, .unlisted, .purged, .absent:
+        case .unlisted, .purged, .absent:
             throw Stop(.notFound("Reminders no longer holds this deleted reminder."))
         }
-        _ = try writable(listID, in: view)
-        if let formerList, formerList != listID, view.list(formerList) != nil {
-            _ = try writable(formerList, in: view)
+        _ = try writable(listID)
+        if let formerList, formerList != listID, try list(formerList) != nil {
+            _ = try writable(formerList)
         }
         if let message = gate.offMessage(.restore) { throw .refused(.capabilityOff, message) }
 
         let mark = try read { () throws(Unavailable) in try store.historyMark() }
         var restored: LibraryReminder?
+        var returned = false
         for attempt in 1...2 {
             do throws(WriterRefusal) {
                 try rich.restore(id, into: listID)
+                returned = true
             } catch {
-                if Self.inProcessRefusal(error) != nil || error == .notFound {
-                    throw Stop(answer(for: error, reminder: nil))
+                if var refused = refusal(error, reminder: nil) {
+                    if error == .listChanged { refused = answer(for: .listNotFound, reminder: nil) }
+                    throw Stop(returned ? .outcomeUnknown : refused)
                 }
                 Log.writes.error("A ReminderKit restore failed: \(Self.describe(error), privacy: .public)")
             }
             restored = try settled { () throws(Stop) -> LibraryReminder? in
-                try currentView().reminder(id)
+                try live(id, saved: returned)
             } until: {
                 $0 != nil
             }
             if restored != nil { break }
             if attempt == 2 {
-                let others = try read { () throws(Unavailable) in try store.othersChanged(.reminder(id), since: mark) }
+                let others = try read(saved: returned) { () throws(Unavailable) in
+                    try store.othersChanged(.reminder(id), since: mark)
+                }
                 if others == false { gate.turnOff(.restore) }
             }
         }
         guard let restored else {
-            throw Stop(.unavailable(messages.writeFailed("Reminders didn't restore the reminder.")))
+            guard returned else {
+                throw Stop(.unavailable(messages.writeFailed("Reminders refused to restore the reminder.")))
+            }
+            throw Stop(.outcomeUnknown)
         }
         Log.writes.info("Restored a reminder")
         return .ok([
-            "list": try listJSON(restored.list), "notApplied": .array([]), "reminder": JSONValue(encoding: restored),
-            "restored": "now",
+            "list": try listJSON(restored.list, saved: true), "notApplied": .array([]),
+            "reminder": JSONValue(encoding: restored), "restored": "now",
         ])
     }
 
@@ -436,7 +475,7 @@ struct WriteEngine: Sendable {
 
     private func createList(request: String, name: String, account: String?) throws(Stop) -> WriteAnswer {
         if let recorded = try journaled(request, .list) {
-            if let list = try currentView().list(recorded) {
+            if let list = try list(recorded) {
                 return .ok(["id": .string(recorded), "list": JSONValue(encoding: list), "made": "already"])
             }
             if try read({ () throws(Unavailable) in try store.listIsDeleted(recorded) }) {
@@ -444,33 +483,40 @@ struct WriteEngine: Sendable {
             }
         }
         if let account {
-            guard try currentView().accountIsActive(account) else {
+            guard try read({ () throws(Unavailable) in try store.accountIsActive(account) }) else {
                 throw .refused(.accountNotFound, "Reminders has no active account with that identifier.")
             }
         }
+        var fixed: String?
         let id: String
         do throws(WriterRefusal) {
             id = try basic.createList(named: name, account: account) { identifier in
+                fixed = identifier
                 try journal.record(request, kind: .list, identifier: identifier)
                 try limit.add(identifier)
             }
         } catch {
             throw Stop(answer(for: error, reminder: nil))
         }
+        if let fixed, fixed != id {
+            Log.writes.error("EventKit gave a new list another identifier when it saved it")
+            try? journal.record(request, kind: .list, identifier: id)
+            try? limit.add(id)
+            throw Stop(.outcomeUnknown(id: id))
+        }
         let created = try settled { () throws(Stop) -> LibraryList? in
-            try currentView().list(id)
+            try list(id, saved: true)
         } until: {
             $0 != nil
         }
-        guard let created else { throw Stop(.outcomeUnknown) }
+        guard let created else { throw Stop(.outcomeUnknown(id: id)) }
         Log.writes.info("Created a list")
         return .ok(["id": .string(id), "list": JSONValue(encoding: created), "made": "new"])
     }
 
     private func renameList(_ id: String, etag: String, name: String) throws(Stop) -> WriteAnswer {
-        let view = try currentView()
-        guard view.list(id) != nil else { throw Stop(.notFound(Self.noSuchList)) }
-        let before = try writable(id, in: view)
+        guard let found = try list(id) else { throw Stop(.notFound(Self.noSuchList)) }
+        let before = try check(found, id)
         guard before.etag == etag else { throw Stop(Self.listConflict(before)) }
         if before.list.name == name { return .ok(["list": JSONValue(encoding: before)]) }
         do throws(WriterRefusal) {
@@ -479,35 +525,34 @@ struct WriteEngine: Sendable {
             throw Stop(answer(for: error, reminder: nil))
         }
         let after = try settled { () throws(Stop) -> LibraryList? in
-            try currentView().list(id)
+            try list(id, saved: true)
         } until: {
             $0?.list.name != before.list.name
         }
         guard let after else { throw Stop(.notFound(Self.noSuchList)) }
-        guard after.list.name != before.list.name else {
-            throw Stop(.unavailable(messages.writeFailed("Reminders didn't keep the list's new name.")))
-        }
+        guard after.list.name != before.list.name else { throw Stop(.outcomeUnknown) }
         return .ok(["list": JSONValue(encoding: after)])
     }
 
     private func deleteList(_ id: String, etag: String) throws(Stop) -> WriteAnswer {
-        let view = try currentView()
-        guard view.list(id) != nil else {
+        guard let found = try list(id) else {
             if try read({ () throws(Unavailable) in try store.listIsDeleted(id) }) {
                 return .ok(["deleted": .bool(true)])
             }
             throw Stop(.notFound(Self.noSuchList))
         }
-        let before = try writable(id, in: view)
+        let before = try check(found, id)
         guard before.etag == etag else { throw Stop(Self.listConflict(before)) }
-        guard view.reminderCount(inList: id) == 0 else { throw .refused(.listNotEmpty, Self.listNotEmpty(before)) }
+        guard try read({ () throws(Unavailable) in try store.reminderCount(inList: id) }) == 0 else {
+            throw .refused(.listNotEmpty, Self.listNotEmpty(before))
+        }
         do throws(WriterRefusal) {
             try basic.deleteList(id)
         } catch {
             throw Stop(answer(for: error, reminder: nil, list: before))
         }
         let gone = try settled { () throws(Stop) -> Bool in
-            try currentView().list(id) == nil
+            try list(id, saved: true) == nil
         } until: {
             $0
         }
@@ -518,8 +563,12 @@ struct WriteEngine: Sendable {
 
     // MARK: The checks
 
-    private func writable(_ id: String, in view: WriteView) throws(Stop) -> LibraryList {
-        guard let found = view.list(id) else {
+    private func writable(_ id: String) throws(Stop) -> LibraryList {
+        try check(try list(id), id)
+    }
+
+    private func check(_ found: LibraryList?, _ id: String) throws(Stop) -> LibraryList {
+        guard let found else {
             throw .refused(.listNotFound, "Reminders has no list with the identifier \(id).")
         }
         let list = found.list
@@ -537,8 +586,7 @@ struct WriteEngine: Sendable {
         do {
             allowed = try limit.lists()
         } catch {
-            throw Stop(
-                .unavailable(messages.writeFailed("The bridge can't read the owner's write limit (limits.json).")))
+            throw Stop(.unavailable(messages.writeFailed(Self.limitUnreadable)))
         }
         if let allowed, !allowed.contains(id) {
             let count = outsideLimit.add()
@@ -584,20 +632,29 @@ struct WriteEngine: Sendable {
 
     // MARK: Reading
 
-    private func read<Value>(_ body: () throws(Unavailable) -> Value) throws(Stop) -> Value {
+    // `saved`: a save of this write has returned, so a read that fails can't show whether the write landed.
+    private func read<Value>(saved: Bool = false, _ body: () throws(Unavailable) -> Value) throws(Stop) -> Value {
         do throws(Unavailable) {
             return try body()
         } catch {
-            throw Stop(.unavailable(error))
+            guard saved else { throw Stop(.unavailable(error)) }
+            Log.writes.error("A read after a save failed: \(error.reason.rawValue, privacy: .public)")
+            throw Stop(.outcomeUnknown)
         }
     }
 
-    private func currentView() throws(Stop) -> WriteView {
-        WriteView(try read { () throws(Unavailable) in try store.library() })
+    private func live(_ id: String, saved: Bool = false) throws(Stop) -> LibraryReminder? {
+        guard case .live(let reminder) = try read(saved: saved, { () throws(Unavailable) in try store.reminder(id) })
+        else { return nil }
+        return reminder
     }
 
-    private func listJSON(_ id: String) throws(Stop) -> JSONValue {
-        guard let list = try currentView().list(id) else { return .null }
+    private func list(_ id: String, saved: Bool = false) throws(Stop) -> LibraryList? {
+        try read(saved: saved) { () throws(Unavailable) in try store.list(id) }
+    }
+
+    private func listJSON(_ id: String, saved: Bool) throws(Stop) -> JSONValue {
+        guard let list = try list(id, saved: saved) else { return .null }
         return JSONValue(encoding: list)
     }
 
@@ -695,21 +752,25 @@ struct WriteEngine: Sendable {
 
     // MARK: Answers
 
-    private static func inProcessRefusal(_ refusal: WriterRefusal) -> Refusal? {
-        switch refusal {
-        case .shared: .sharedList
-        case .listNotFound: .listNotFound
-        case .nestedSubtask: .nestedSubtask
-        case .parentNotFound: .parentNotFound
-        case .parentInAnotherList: .parentInAnotherList
-        case .sectionAmbiguous: .sectionAmbiguous
-        case .repeatingNeedsOccurrence: .repeatingNeedsOccurrence
-        case .notRepeatingOccurrence: .notRepeatingOccurrence
-        case .listNotEmpty: .listNotEmpty
-        case .accountNotFound: .accountNotFound
-        case .invalidDate: .invalidDate
-        case .notFound, .listChanged, .sharingUnknown, .unsupported, .failed, .exception, .journal: nil
+    // The answer to a refusal one of the writers made about this reminder or list, in the process; `nil` for a
+    // save that failed, which may be the method that is broken.
+    private func refusal(_ error: WriterRefusal, reminder: String?) -> WriteAnswer? {
+        switch error {
+        case .unsupported, .failed, .exception, .journal: nil
+        default: answer(for: error, reminder: reminder)
         }
+    }
+
+    private static func parts(_ parts: [WritePart], refusedBy error: WriterRefusal, _ answer: WriteAnswer)
+        -> [NotApplied]
+    {
+        let body = answer.body.object
+        let code = body?["code"]?.string ?? body?["reason"]?.string ?? body?["error"]?.string ?? "refused"
+        let message =
+            error == .listChanged
+            ? "The reminder moved to another list in Reminders while the bridge was changing it."
+            : body?["message"]?.string ?? ""
+        return parts.map { NotApplied(part: $0, code: code, message: message) }
     }
 
     private static func describe(_ refusal: WriterRefusal) -> String {
@@ -724,11 +785,11 @@ struct WriteEngine: Sendable {
         case .notFound:
             return .notFound(Self.noSuchReminder)
         case .listChanged:
-            let view = try? currentView()
-            let current = reminder.flatMap { view?.reminder($0) }
+            var current: LibraryReminder?
+            if let reminder, case .live(let found)? = try? store.reminder(reminder) { current = found }
             return .conflict(
                 "The reminder moved to another list in Reminders after it was last read. Nothing was written.",
-                reminder: current, list: current.flatMap { view?.list($0.list) })
+                reminder: current, list: current.flatMap { try? store.list($0.list) })
         case .listNotFound:
             return .refused(.listNotFound, "Reminders has no such list.")
         case .shared:
@@ -741,6 +802,8 @@ struct WriteEngine: Sendable {
             return .refused(.notRepeatingOccurrence, Self.notRepeatingOccurrence)
         case .nestedSubtask:
             return .refused(.nestedSubtask, Self.nestedSubtask)
+        case .sectionOnSubtask:
+            return .refused(.sectionOnSubtask, Self.sectionOnSubtask)
         case .parentNotFound:
             return .refused(.parentNotFound, Self.parentNotFound)
         case .parentInAnotherList:
@@ -786,6 +849,8 @@ struct WriteEngine: Sendable {
         "More than one section of the list is named \"\(name)\". Rename one in Reminders."
     }
 
+    static let limitUnreadable =
+        "The bridge can't read the owner's write limit (limits.json), so it refuses every write."
     private static let noSuchReminder = "Reminders has no such reminder. It may have been deleted."
     private static let noSuchList = "Reminders has no such list. It may have been deleted."
     private static let parentNotFound = "Reminders has no reminder with the identifier the parent names."

@@ -115,7 +115,7 @@ import Testing
     }
 
     @Test func listWritesCheckTheListItself() {
-        let family = door.reminders.list(Fake.family)!
+        let family = door.reminders.storedList(Fake.family)!
         #expect(
             door.send(.renameList(Fake.family), ["request": "x", "etag": .string(family.etag), "name": "New"]).code
                 == "shared_list")
@@ -141,6 +141,7 @@ import Testing
         #expect(door.engine.outsideLimit.value == 2)
         door.limit.fails.withLock { $0 = true }
         #expect(create(["list": .string(Fake.home)], request: "c-3").reason == "write_failed")
+        #expect(door.door().capabilities().off["write"]?.contains("limits.json") == true)
     }
 
     // MARK: Conflicts and deletes
@@ -151,7 +152,7 @@ import Testing
             .changeReminder(reminder.id), ["request": "r-1", "etag": "stale", "set": ["title": "Changed"]])
         #expect(answer.status == 409)
         #expect(answer.reminder?["etag"]?.string == reminder.etag)
-        #expect(answer.body.object?["list"]?.object?["etag"]?.string == door.reminders.list(Fake.errands)?.etag)
+        #expect(answer.body.object?["list"]?.object?["etag"]?.string == door.reminders.storedList(Fake.errands)?.etag)
         #expect(door.reminders.reminder(reminder.id)?.title == "Collect the parcel")
     }
 
@@ -192,13 +193,31 @@ import Testing
         #expect(change(reminder, ["title": "Changed"]).status == 404)
     }
 
-    @Test func aFieldStillHoldingItsOldValueIsNotApplied() {
+    @Test func aFieldThatDoesNotShowAfterItsSaveReturnedMayStillBeApplied() {
         let reminder = door.reminders.add(Fake.reminder())
         door.reminders.with { $0.dropped = [.title] }
         let answer = change(reminder, ["title": "Changed", "priority": 1])
         #expect(answer.status == 200)
-        #expect(answer.notApplied == ["title:not_changed"])
+        #expect(answer.notApplied == ["title:outcome_unknown"])
         #expect(answer.reminder?["priority"] == .integer(1))
+    }
+
+    @Test func aPartWhoseSaveReturnedAnErrorIsNotChanged() {
+        let reminder = door.reminders.add(Fake.reminder())
+        door.reminders.with { $0.richRefusal = .failed("remindd 4097") }
+        let answer = change(reminder, ["title": "Changed", "flagged": true])
+        #expect(answer.status == 200)
+        #expect(answer.notApplied == ["flagged:not_changed"])
+    }
+
+    @Test func aReadThatFailsAfterTheSaveIsAnUnknownOutcome() {
+        let reminder = door.reminders.add(Fake.reminder())
+        door.reminders.with {
+            $0.afterSave = { state, _ in state.unavailable = Unavailable(.storeBusy, message: "Busy.") }
+        }
+        #expect(change(reminder, ["title": "Changed"], extra: ["tags": ["add": ["errand"]]]).status == 504)
+        door.reminders.with { $0.unavailable = nil }
+        #expect(create(["list": .string(Fake.errands), "flagged": true]).status == 504)
     }
 
     @Test func anyOtherValueIsAppliedAndAnsweredAsStored() {
@@ -267,7 +286,8 @@ import Testing
             })
         door.reminders.with { $0.dropped = [.occurrence] }
         #expect(
-            change(reminder, extra: ["occurrence": JSONValue(encoding: due)]).notApplied == ["occurrence:not_changed"])
+            change(reminder, extra: ["occurrence": JSONValue(encoding: due)]).notApplied
+                == ["occurrence:outcome_unknown"])
     }
 
     @Test func aURLHeldInAnAttachmentIsReadAndNotWritten() {
@@ -291,7 +311,7 @@ import Testing
         let reminder = door.reminders.add(Fake.reminder())
         door.reminders.with { $0.dropped = [.flagged] }
         let answer = change(reminder, ["flagged": true])
-        #expect(answer.notApplied == ["flagged:not_changed"])
+        #expect(answer.notApplied == ["flagged:outcome_unknown"])
         #expect(door.reminders.log.filter { $0.hasPrefix("rich change") }.count == 2)
         #expect(door.gate.offMessage(.flag) != nil)
         #expect(door.gate.offMessage(.tags) == nil)
@@ -311,7 +331,7 @@ import Testing
             $0.dropped = [.tags]
             $0.othersChanged = others
         }
-        #expect(change(reminder, extra: ["tags": ["add": ["errand"]]]).notApplied == ["tags:not_changed"])
+        #expect(change(reminder, extra: ["tags": ["add": ["errand"]]]).notApplied == ["tags:outcome_unknown"])
         #expect(door.gate.offMessage(.tags) == nil)
     }
 
@@ -415,7 +435,32 @@ import Testing
 
     @Test func aDroppedBasicFieldOnACreateIsReported() {
         door.reminders.with { $0.dropped = [.notes] }
-        #expect(create(["list": .string(Fake.errands), "notes": "Lost"]).notApplied == ["notes:not_changed"])
+        #expect(create(["list": .string(Fake.errands), "notes": "Lost"]).notApplied == ["notes:outcome_unknown"])
+    }
+
+    @Test func aNewReminderWhoseIdentifierChangesOnSaveIsFoundAgainAndNeverMadeTwice() {
+        let saved = UUID().uuidString
+        door.reminders.with { $0.savedIdentifiers = [saved] }
+        let first = create(["list": .string(Fake.errands)])
+        #expect(first.status == 504)
+        #expect(first.body.object?["id"]?.string == saved)
+        let again = create(["list": .string(Fake.errands)])
+        #expect(again.body.object?["made"] == "already")
+        #expect(again.body.object?["id"]?.string == saved)
+        #expect(door.reminders.with { $0.reminders.count } == 1)
+    }
+
+    @Test func aNewListWhoseIdentifierChangesOnSaveIsFoundAgainAndNeverMadeTwice() {
+        door.limit.allowed.withLock { $0 = [Fake.errands] }
+        let saved = UUID().uuidString
+        door.reminders.with { $0.savedIdentifiers = [saved] }
+        let first = door.send(.createList, ["request": "l-1", "name": "Groceries"])
+        #expect(first.status == 504)
+        #expect(first.body.object?["id"]?.string == saved)
+        #expect(door.limit.allowed.withLock { $0?.contains(saved) } == true)
+        let again = door.send(.createList, ["request": "l-1", "name": "Groceries"])
+        #expect(again.body.object?["made"] == "already")
+        #expect(door.reminders.with { $0.lists.count } == 4)
     }
 
     // MARK: Subtasks and sections
@@ -454,7 +499,7 @@ import Testing
     @Test func aNewSectionKeepsTheOrderOfTheOthers() {
         let reminder = door.reminders.add(Fake.reminder())
         let answer = change(reminder, ["section": "Someday"])
-        let names = door.reminders.list(Fake.errands)?.sections.map(\.name)
+        let names = door.reminders.storedList(Fake.errands)?.sections.map(\.name)
         #expect(names == ["This week", "Later", "Someday"])
         #expect(answer.body.object?["list"]?.object?["sections"]?.array?.count == 3)
         #expect(change(door.reminders.reminder(reminder.id)!, ["section": nil]).reminder?["section"] == .null)
@@ -482,17 +527,53 @@ import Testing
                 == 404)
     }
 
-    @Test func aRestoreThatNeverShowsTurnsRestoreOff() {
+    @Test func aRestoreThatSavedAndNeverShowsIsAnUnknownOutcomeAndTurnsRestoreOff() {
         let id = UUID().uuidString
         door.reminders.with {
             $0.deletedReminders[id] = .some(nil)
             $0.droppedRichSaves = 2
         }
         let answer = door.send(.restoreReminder(id), ["request": "x", "list": .string(Fake.errands)])
-        #expect(answer.reason == "write_failed")
+        #expect(answer.status == 504)
         #expect(door.gate.offMessage(.restore) != nil)
         #expect(
             door.send(.restoreReminder(id), ["request": "x", "list": .string(Fake.errands)]).code == "capability_off")
+    }
+
+    @Test func aRestoreWhoseSavesReturnedAnErrorWroteNothing() {
+        let id = UUID().uuidString
+        door.reminders.with {
+            $0.deletedReminders[id] = .some(nil)
+            $0.richRefusal = .failed("remindd 4097")
+        }
+        let answer = door.send(.restoreReminder(id), ["request": "x", "list": .string(Fake.errands)])
+        #expect(answer.reason == "write_failed")
+    }
+
+    // MARK: ReminderKit's own refusals
+
+    @Test func reminderKitsOwnRefusalsAreAnsweredAndNeverTurnAnActionOff() {
+        let reminder = door.reminders.add(Fake.reminder())
+        door.reminders.with { $0.richRefusal = .listChanged }
+        #expect(change(reminder, ["flagged": true]).status == 409)
+        door.reminders.with { $0.richRefusal = .notFound }
+        #expect(change(reminder, ["flagged": true]).status == 404)
+        door.reminders.with { $0.richRefusal = .sharingUnknown }
+        let unknown = change(reminder, ["flagged": true])
+        #expect(unknown.status == 503)
+        #expect(unknown.reason == "sharing_unknown")
+        #expect(door.reminders.log.filter { $0.hasPrefix("rich change") }.count == 3)
+        #expect(door.gate.offMessage(.flag) == nil)
+    }
+
+    @Test func aReminderKitRefusalAfterTheBasicSaveIsReportedForItsParts() {
+        let reminder = door.reminders.add(Fake.reminder())
+        door.reminders.with { $0.richRefusal = .listChanged }
+        let answer = change(reminder, ["title": "Changed", "flagged": true])
+        #expect(answer.status == 200)
+        #expect(answer.notApplied == ["flagged:conflict"])
+        #expect(answer.reminder?["title"]?.string == "Changed")
+        #expect(door.gate.offMessage(.flag) == nil)
     }
 
     // MARK: Lists
@@ -504,12 +585,17 @@ import Testing
         #expect(made.body.object?["made"] == "new")
         #expect(door.limit.allowed.withLock { $0?.contains(id) } == true)
         #expect(door.send(.createList, ["request": "l-1", "name": "Groceries"]).body.object?["made"] == "already")
-        let list = try #require(door.reminders.list(id))
+        let list = try #require(door.reminders.storedList(id))
         #expect(door.send(.renameList(id), ["request": "x", "etag": "stale", "name": "Food"]).status == 409)
         let renamed = door.send(.renameList(id), ["request": "x", "etag": .string(list.etag), "name": "Food"])
         #expect(renamed.body.object?["list"]?.object?["name"]?.string == "Food")
+        door.reminders.with { $0.dropsRenames = true }
+        let food = door.reminders.storedList(id)!
+        #expect(
+            door.send(.renameList(id), ["request": "x", "etag": .string(food.etag), "name": "Meals"]).status == 504)
+        door.reminders.with { $0.dropsRenames = false }
         door.reminders.add(Fake.reminder(list: id) { $0.completed = true })
-        let current = try #require(door.reminders.list(id))
+        let current = try #require(door.reminders.storedList(id))
         #expect(door.send(.deleteList(id), ["request": "x", "etag": .string(current.etag)]).code == "list_not_empty")
         door.reminders.with { state in state.reminders = state.reminders.filter { $0.value.list != id } }
         #expect(door.send(.deleteList(id), ["request": "x", "etag": .string(current.etag)]).body == ["deleted": true])

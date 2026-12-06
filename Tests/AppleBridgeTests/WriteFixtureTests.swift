@@ -95,6 +95,18 @@ import Testing
             }
             return (.createReminder, "/v1/reminders/reminders", createBody)
         },
+        Case(
+            name: "create-reminder-identifier-changed",
+            about:
+                "A create whose reminder holds another identifier after its save than the one recorded before it. "
+                + "The answer names the identifier Reminders holds, and the same request finds it."
+        ) { door in
+            door.reminders.with {
+                $0.nextIdentifiers = [made]
+                $0.savedIdentifiers = [child]
+            }
+            return (.createReminder, "/v1/reminders/reminders", createBody)
+        },
         Case(name: "create-reminder-default-list", about: "A create that names no list goes to the default list.") {
             door in
             door.reminders.with { $0.nextIdentifiers = [made] }
@@ -176,14 +188,30 @@ import Testing
             return change(parcel(door), ["set": ["title": "Collect the parcel today"]])
         },
         Case(
-            name: "change-reminder-part-not-applied",
-            about: "A change whose tags didn't show in the read-back, saved twice. The other parts were applied."
+            name: "change-reminder-part-not-shown",
+            about:
+                "A change whose tags were saved twice and didn't show in the read-back. They may still be applied. "
+                + "The other parts were applied."
         ) { door in
             door.reminders.with {
                 $0.dropped = [.tags]
                 $0.othersChanged = true
             }
             return change(parcel(door), ["set": ["priority": 1], "tags": ["add": ["errand"]]])
+        },
+        Case(
+            name: "change-reminder-part-not-saved",
+            about: "A change whose save through ReminderKit returned an error, so its tags weren't written."
+        ) { door in
+            door.reminders.with { $0.richRefusal = .failed("ReminderKit -3002") }
+            return change(parcel(door), ["set": ["priority": 1], "tags": ["add": ["errand"]]])
+        },
+        Case(
+            name: "change-reminder-moved-during-write",
+            about: "A change to a reminder moved to another list in Reminders between the database read and the save."
+        ) { door in
+            door.reminders.with { $0.richRefusal = .listChanged }
+            return change(parcel(door), ["tags": ["add": ["errand"]]])
         },
         Case(
             name: "change-reminder-capability-off",
@@ -271,6 +299,19 @@ import Testing
                 ["request": "restore-1", "list": .string(Fake.errands)]
             )
         },
+        Case(name: "restore-reminder-not-shown", about: "A restore that saved twice and didn't show in the read-back.")
+        {
+            door in
+            door.reminders.with {
+                $0.deletedReminders[parcel] = .some(nil)
+                $0.droppedRichSaves = 2
+                $0.othersChanged = true
+            }
+            return (
+                .restoreReminder(parcel), "/v1/reminders/reminders/\(parcel)/restore",
+                ["request": "restore-1", "list": .string(Fake.errands)]
+            )
+        },
         Case(name: "restore-reminder-already", about: "A restore of a reminder that isn't deleted. Nothing is written.")
         {
             door in
@@ -287,7 +328,14 @@ import Testing
         Case(name: "rename-list", about: "A list's new name.") { door in
             (
                 .renameList(Fake.home), "/v1/reminders/lists/\(Fake.home)/change",
-                ["request": "list-2", "etag": .string(door.reminders.list(Fake.home)!.etag), "name": "House"]
+                ["request": "list-2", "etag": .string(door.reminders.storedList(Fake.home)!.etag), "name": "House"]
+            )
+        },
+        Case(name: "rename-list-not-shown", about: "A rename that saved and didn't show in the read-back.") { door in
+            door.reminders.with { $0.dropsRenames = true }
+            return (
+                .renameList(Fake.home), "/v1/reminders/lists/\(Fake.home)/change",
+                ["request": "list-2", "etag": .string(door.reminders.storedList(Fake.home)!.etag), "name": "House"]
             )
         },
         Case(name: "rename-list-conflict", about: "A rename whose etag isn't the current one.") { _ in
@@ -299,14 +347,14 @@ import Testing
         Case(name: "delete-list", about: "A delete of a list that holds no reminder.") { door in
             (
                 .deleteList(Fake.home), "/v1/reminders/lists/\(Fake.home)/delete",
-                ["request": "list-3", "etag": .string(door.reminders.list(Fake.home)!.etag)]
+                ["request": "list-3", "etag": .string(door.reminders.storedList(Fake.home)!.etag)]
             )
         },
         Case(name: "delete-list-not-empty", about: "A delete of a list that still holds a reminder.") { door in
             _ = parcel(door)
             return (
                 .deleteList(Fake.errands), "/v1/reminders/lists/\(Fake.errands)/delete",
-                ["request": "list-3", "etag": .string(door.reminders.list(Fake.errands)!.etag)]
+                ["request": "list-3", "etag": .string(door.reminders.storedList(Fake.errands)!.etag)]
             )
         },
     ]

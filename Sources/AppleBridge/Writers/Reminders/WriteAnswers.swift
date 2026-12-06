@@ -74,7 +74,14 @@ struct NotApplied: Sendable, Equatable {
     static func notChanged(_ part: WritePart) -> NotApplied {
         NotApplied(
             part: part, code: "not_changed",
-            message: "Reminders didn't keep the change to the \(part.noun). Nothing else in the change was lost.")
+            message: "Reminders refused to save the change to the \(part.noun). Nothing else in the change was lost.")
+    }
+
+    static func outcomeUnknown(_ part: WritePart) -> NotApplied {
+        NotApplied(
+            part: part, code: "outcome_unknown",
+            message: "Reminders saved the change to the \(part.noun) and didn't show it in time. It may still be "
+                + "applied. Read the reminder again before sending it again.")
     }
 
     static let urlInAttachment = NotApplied(
@@ -123,14 +130,21 @@ struct WriteAnswer: Sendable, Equatable {
             ]))
     }
 
-    static let outcomeUnknown = WriteAnswer(
-        status: 504,
-        body: .object([
-            "error": "outcome_unknown",
-            "message": .string(
-                "The write didn't finish in time. It may still be applied. Read the reminders again before sending "
-                    + "it again."),
-        ]))
+    static let outcomeUnknown = WriteAnswer(status: 504, body: .object(outcomeUnknownBody))
+
+    // After a create's save: `id` is the identifier Reminders holds for the new reminder or list.
+    static func outcomeUnknown(id: String) -> WriteAnswer {
+        var body = outcomeUnknownBody
+        body["id"] = .string(id)
+        return WriteAnswer(status: 504, body: .object(body))
+    }
+
+    private static let outcomeUnknownBody: [String: JSONValue] = [
+        "error": "outcome_unknown",
+        "message": .string(
+            "The bridge can't tell whether the write was applied: it didn't finish in time, or Reminders didn't show "
+                + "it after the save. Read the reminders again before sending it again."),
+    ]
 }
 
 extension JSONValue: ExpressibleByStringLiteral, ExpressibleByBooleanLiteral, ExpressibleByIntegerLiteral,

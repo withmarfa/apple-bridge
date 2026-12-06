@@ -16,14 +16,17 @@ public struct SelfTestReport: Sendable, Codable, Equatable {
     public let finishedAt: Date
 }
 
-// Runs every write through the door in two lists the test makes, named `listName`, and deletes them after. Its
-// own write limit holds only those lists, so no write of the test can reach any other list.
+// Runs every write through the door's checks in two lists the test makes, named `listName`, and deletes them
+// after. Its own write limit holds only those lists, so no write of the test can reach any other list. Its own gate
+// runs every action the probe passes, whatever the bridge's gate says, and turns nothing off; an action whose
+// checks all pass is turned on again in the bridge's gate.
 struct SelfTest {
     static let listName = "Apple Bridge self-test"
     static let farFuture = "2036"
 
     let engine: WriteEngine
     let gate: WriteGate
+    private let ownGate: SelfTestGate
     private var checks: [SelfTestReport.Check] = []
     private var failedActions: Set<PrivateAction> = []
     private var testedActions: Set<PrivateAction> = []
@@ -31,8 +34,9 @@ struct SelfTest {
 
     init(door: WriteDoor) {
         let base = door.engine
+        ownGate = SelfTestGate(door.gate)
         engine = WriteEngine(
-            store: base.store, basic: base.basic, rich: base.rich, gate: base.gate, limit: OwnListsLimit(),
+            store: base.store, basic: base.basic, rich: base.rich, gate: ownGate, limit: OwnListsLimit(),
             journal: MemoryJournal(), messages: base.messages, access: base.access, settle: base.settle)
         gate = door.gate
     }
@@ -42,7 +46,8 @@ struct SelfTest {
         defer { Log.writes.info("Self-test finished") }
         runSteps()
         cleanUp()
-        let passedActions = testedActions.subtracting(failedActions)
+        let failed = failedActions.union(ownGate.failedActions)
+        let passedActions = testedActions.subtracting(failed).filter { gate.probeMessage($0) == nil }
         gate.turnOn(passedActions)
         return SelfTestReport(
             request: request, passed: checks.allSatisfy(\.passed), checks: checks,
@@ -66,6 +71,7 @@ struct SelfTest {
         fields.list = first
         let created = perform(
             .createReminder(request: "selftest-create", fields: fields, tags: ["selftest", "bridge"]))
+        mark(created, carrying: [.tags, .flag, .sections])
         guard let main = reminder(in: created) else {
             record("Create a reminder with every field", false, describe(created))
             return
@@ -95,11 +101,15 @@ struct SelfTest {
         var current = main
         if let changed = changeReminder(current, change, add: ["Extra"], remove: ["bridge"]) {
             current = changed
+            let floatingDue = ReminderDate(date: "\(Self.farFuture)-03-15", time: "10:45", timeZone: nil)
             record(
                 "Change the basic fields",
-                changed.title == change.title && changed.priority == 5
-                    && changed.due == ReminderDate(date: "\(Self.farFuture)-03-15", time: "10:45", timeZone: nil),
-                "")
+                changed.title == change.title && changed.priority == 5 && changed.due == floatingDue, "")
+            record(
+                "The alert moves to a floating due time as a dated alert",
+                changed.alarms.contains { $0.type == .date && $0.date == floatingDue }
+                    && !changed.alarms.contains { $0.type == .interval && $0.interval == 0 },
+                "\(changed.alarms.count) alarms")
             check(.tags, "Add and remove a tag", changed.tags == ["Extra", "selftest"], "\(changed.tags.count) tags")
             check(.flag, "Clear the flag", !changed.flagged, "")
             check(.sections, "Move to another new section", sectionName(changed) == "Self-test two", "")
@@ -120,6 +130,7 @@ struct SelfTest {
             record(
                 "All-day due date",
                 dated.due == ReminderDate(date: "\(Self.farFuture)-04-01", time: nil, timeZone: nil), "")
+            record("An all-day due date has no alert", dated.alarms.isEmpty, "\(dated.alarms.count) alarms")
         }
         var clear = ReminderFields()
         clear.due = .clear
@@ -135,6 +146,8 @@ struct SelfTest {
         otherFields.section = .set("Self-test three")
         otherFields.list = first
         let other = perform(.createReminder(request: "selftest-second", fields: otherFields, tags: []))
+        mark(other, carrying: [.sections])
+        alertGoesWithItsDueDate(in: first)
         if let sibling = reminder(in: other), let list = currentList(first) {
             record(
                 "Alert at a floating due time", sibling.alarms.contains { $0.type == .date && $0.date == floating }, "")
@@ -148,6 +161,28 @@ struct SelfTest {
         }
     }
 
+    private mutating func alertGoesWithItsDueDate(in list: String) {
+        var fields = ReminderFields()
+        fields.title = "Self-test alert"
+        fields.due = .set(ReminderDate(date: "\(Self.farFuture)-06-03", time: "18:20", timeZone: "America/New_York"))
+        fields.list = list
+        let made = perform(.createReminder(request: "selftest-alert", fields: fields, tags: []))
+        guard let alerted = reminder(in: made) else {
+            record("Create a reminder due at a time in a zone", false, describe(made))
+            return
+        }
+        record(
+            "Create a reminder due at a time in a zone, with its alert",
+            alerted.alarms.contains { $0.type == .interval && $0.interval == 0 }, "\(alerted.alarms.count) alarms")
+        var clear = ReminderFields()
+        clear.due = .clear
+        if let cleared = changeReminder(alerted, clear) {
+            record(
+                "Its alert goes when the due date is cleared", cleared.due == nil && cleared.alarms.isEmpty,
+                "\(cleared.alarms.count) alarms")
+        }
+    }
+
     private mutating func subtasks(parent: LibraryReminder, sibling: LibraryReminder, first: String) {
         guard lists.count == 2 else { return }
         let otherList = lists[1]
@@ -156,6 +191,7 @@ struct SelfTest {
         childFields.parent = .set(parent.id)
         childFields.list = first
         let made = perform(.createReminder(request: "selftest-child", fields: childFields, tags: []))
+        mark(made, carrying: [.subtasks])
         guard var child = reminder(in: made) else {
             check(.subtasks, "Create a subtask", false, describe(made))
             return
@@ -178,6 +214,22 @@ struct SelfTest {
         if let moved = changeReminder(child, under) {
             child = moved
             check(.subtasks, "Make a reminder a subtask", moved.parent == parent.id, "")
+        }
+        var outIntoSection = ReminderFields()
+        outIntoSection.parent = .clear
+        outIntoSection.section = .set("Self-test one")
+        if let moved = changeReminder(child, outIntoSection) {
+            child = moved
+            check(
+                .subtasks, "Take a subtask out of its parent and into a section in one change", moved.parent == nil,
+                "")
+            check(.sections, "The subtask taken out is in the section", sectionName(moved) == "Self-test one", "")
+            var noSection = ReminderFields()
+            noSection.section = .clear
+            if let plain = changeReminder(child, noSection), let back = changeReminder(plain, under) {
+                child = back
+                check(.subtasks, "Make it a subtask again", back.parent == parent.id, "")
+            }
         }
 
         var away = ReminderFields()
@@ -271,16 +323,16 @@ struct SelfTest {
     private mutating func cleanUp() {
         var left: [String] = []
         for list in lists {
-            guard let view = try? WriteView(engine.store.library()) else {
+            guard let ids = try? engine.store.reminders(inList: list) else {
                 left.append(list)
                 continue
             }
-            let members = view.library.reminders.filter { $0.list == list }
+            let members = ids.compactMap(currentReminder)
             for member in members where member.parent == nil {
                 _ = perform(
                     .deleteReminder(
                         request: "selftest-cleanup-\(member.id)", id: member.id, etag: member.etag,
-                        subtasks: Set(view.subtasks(of: member.id))))
+                        subtasks: Set((try? engine.store.subtasks(of: member.id)) ?? [])))
             }
             for member in members where member.parent != nil {
                 if let live = currentReminder(member.id) {
@@ -320,11 +372,30 @@ struct SelfTest {
             .changeReminder(
                 request: "selftest-\(UUID().uuidString)", id: reminder.id, etag: reminder.etag, fields: fields,
                 addTags: add, removeTags: remove, occurrence: nil))
+        var carried: Set<PrivateAction> = add.isEmpty && remove.isEmpty ? [] : [.tags]
+        if fields.flagged != nil { carried.insert(.flag) }
+        if !fields.parent.isKeep { carried.insert(.subtasks) }
+        if !fields.section.isKeep { carried.insert(.sections) }
+        mark(answer, carrying: carried)
         guard answer.status == 200, notApplied(answer).isEmpty, let changed = self.reminder(in: answer) else {
             record("A change", false, describe(answer))
             return nil
         }
         return changed
+    }
+
+    // A write meant to succeed: one that failed as a whole fails every action it carried, and each part it didn't
+    // apply fails its own.
+    private mutating func mark(_ answer: WriteAnswer, carrying actions: Set<PrivateAction>) {
+        guard answer.status == 200 else {
+            failedActions.formUnion(actions)
+            return
+        }
+        for part in notApplied(answer) {
+            if let action = part.object?["part"]?.string.flatMap(WritePart.init(rawValue:))?.action {
+                failedActions.insert(action)
+            }
+        }
     }
 
     private func reminder(in answer: WriteAnswer) -> LibraryReminder? {
@@ -335,11 +406,12 @@ struct SelfTest {
     }
 
     private func currentReminder(_ id: String) -> LibraryReminder? {
-        (try? engine.store.library())?.reminders.first { $0.id == id }
+        guard case .live(let reminder)? = try? engine.store.reminder(id) else { return nil }
+        return reminder
     }
 
     private func currentList(_ id: String) -> LibraryList? {
-        (try? engine.store.library())?.lists.first { $0.list.id == id }
+        (try? engine.store.list(id)) ?? nil
     }
 
     private func lookup(_ id: String) -> String {

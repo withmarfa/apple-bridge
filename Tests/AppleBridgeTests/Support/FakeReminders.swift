@@ -119,6 +119,8 @@ final class FakeReminders: Sendable {
         var dropsDeletes = false
         var dropsRenames = false
         var nextIdentifiers: [String] = []
+        // The identifiers new reminders and lists take when they are saved, in place of the one fixed before.
+        var savedIdentifiers: [String] = []
         var missing: [PrivateAction: [String]] = [:]
         // Runs once a save has touched a reminder, as another writer would.
         var afterSave: (@Sendable (inout State, String) -> Void)?
@@ -178,7 +180,7 @@ final class FakeReminders: Sendable {
         state.withLock { $0.reminders[id] }
     }
 
-    func list(_ id: String) -> LibraryList? {
+    func storedList(_ id: String) -> LibraryList? {
         state.withLock { $0.lists[id] }
     }
 
@@ -213,12 +215,26 @@ extension FakeReminders: RemindersWriteStore {
         return try result.get()
     }
 
-    func library() throws(Unavailable) -> RemindersLibrary {
-        try reading("library") { state in
-            RemindersLibrary(
-                accounts: state.accounts, lists: state.lists.values.sorted { $0.list.id < $1.list.id },
-                reminders: state.reminders.values.sorted { $0.id < $1.id }, stores: [])
+    func list(_ id: String) throws(Unavailable) -> LibraryList? {
+        try reading("list") { $0.lists[id] }
+    }
+
+    func subtasks(of id: String) throws(Unavailable) -> [String] {
+        try reading("subtasks") { state in state.reminders.values.filter { $0.parent == id }.map(\.id).sorted() }
+    }
+
+    func reminders(inList id: String) throws(Unavailable) -> [String] {
+        try reading("reminders of the list") { state in
+            state.reminders.values.filter { $0.list == id }.map(\.id).sorted()
         }
+    }
+
+    func reminderCount(inList id: String) throws(Unavailable) -> Int {
+        try reading("count") { state in state.reminders.values.count { $0.list == id } }
+    }
+
+    func accountIsActive(_ id: String) throws(Unavailable) -> Bool {
+        try reading("accounts") { state in state.accounts.contains { $0.id == id && $0.active } }
     }
 
     func reminder(_ id: String) throws(Unavailable) -> ReminderLookup {
@@ -292,11 +308,12 @@ extension FakeReminders: BasicWriting {
                 throw .journal(String(describing: error))
             }
             state.beforeSave?(&state)
-            var draft = ReminderDraft(id: id, list: list, title: "")
+            let saved = state.savedIdentifiers.isEmpty ? id : state.savedIdentifiers.removeFirst()
+            var draft = ReminderDraft(id: saved, list: list, title: "")
             try Self.apply(fields, to: &draft, dropping: state.dropped)
-            state.reminders[id] = draft.build()
-            state.afterSave?(&state, id)
-            return id
+            state.reminders[saved] = draft.build()
+            state.afterSave?(&state, saved)
+            return saved
         }
     }
 
@@ -341,8 +358,9 @@ extension FakeReminders: BasicWriting {
                 throw .journal(String(describing: error))
             }
             state.beforeSave?(&state)
-            state.lists[id] = FakeReminders.list(id, name)
-            return id
+            let saved = state.savedIdentifiers.isEmpty ? id : state.savedIdentifiers.removeFirst()
+            state.lists[saved] = FakeReminders.list(saved, name)
+            return saved
         }
     }
 
