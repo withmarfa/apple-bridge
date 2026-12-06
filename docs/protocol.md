@@ -18,7 +18,7 @@ This page is the reference for the HTTP protocol the Apple bridge serves to Marf
 | Nonces kept | 10,000 at a time for each plugin, for verified requests whose timestamps are inside the window. A plugin that fills its own limit is refused without affecting another plugin. |
 | Request deadline | 10 seconds for a request to arrive in full, and 10 seconds of idle time between requests on one connection. The bridge closes the connection after either one. |
 | Connections | 32 open at a time. Further connections wait until one closes. |
-| Library page | 4 MiB of reminders, and at least one reminder. The accounts and lists come on top of that in every page. |
+| Library page | 4 MiB of reminders, or one reminder that is larger than that. The accounts and lists come on top of that in every page. |
 | Library snapshot | One for each plugin, kept for 120 seconds after the bridge read it. |
 
 ## Checks before routing
@@ -363,7 +363,7 @@ Two stores can't be read at one instant. After it has read them all, the bridge 
 
 **The library is never shorter than the store.** A reminder the bridge can't decode makes the whole answer `503 unavailable` with the reason `store_shape`, and so does a list's record of its sections that the bridge can't decode. Only the parts in [Parts the bridge can't decode](#parts-the-bridge-cant-decode) are served as unreadable instead.
 
-The bridge names the columns it reads from each store's own copy of its data model, checks them against the store's tables and rows, and answers `store_shape` when they disagree. So a store of an older or a newer macOS is either read correctly or refused, never misread.
+The bridge names the columns it reads from each store's own copy of its data model, checks them against the store's tables and rows, and answers `store_shape` when they disagree. So when an older or a newer macOS names or places these columns differently, the bridge finds them or refuses the store; it doesn't read one entity's column as another's.
 
 ### What isn't served
 
@@ -385,7 +385,7 @@ GET /v1/reminders/library?page=<next>
 - Every page of one snapshot holds the same `accounts`, `lists`, `defaultList`, `timeZone` and `revision`, and its own slice of `reminders`. Together the pages hold every reminder once.
 - The bridge keeps one snapshot for each plugin, for 120 seconds after it read it. A new request with no `page` replaces it.
 - A `page` value that doesn't name a page of the snapshot the bridge holds for the plugin gets a signed `409 snapshot_expired`. The client starts again with no `page`.
-- A page holds at most 4 MiB of reminders, and at least one reminder, so an answer stays well under 16 MiB.
+- A page holds at most 4 MiB of reminders. A reminder larger than that gets a page of its own. An empty library is one page with no reminders.
 
 ### Library list fields
 

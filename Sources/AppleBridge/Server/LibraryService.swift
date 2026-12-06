@@ -40,7 +40,6 @@ final class LibraryService: Sendable {
         self.limits = limits
     }
 
-    // Reads the library, keeps it as `plugin`'s one snapshot and answers its first page.
     func firstPage(for plugin: BridgePlugin) throws(Unavailable) -> Data {
         let library = try reader.library()
         let zone = timeZone()

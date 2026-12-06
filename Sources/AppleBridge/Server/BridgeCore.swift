@@ -162,7 +162,6 @@ final class BridgeCore: Sendable {
         }
     }
 
-    // The value of `name` in the target's query, when it holds one.
     private static func query(_ name: String, in target: String) -> String? {
         guard let start = target.firstIndex(of: "?") else { return nil }
         for item in target[target.index(after: start)...].split(separator: "&") {
