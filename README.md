@@ -101,8 +101,9 @@ ln -s "/Applications/Apple Bridge WithMarfa (Dev).app/Contents/Helpers/apple-bri
 
    Shortcuts finds no note while Notes is closed, so while `apple-notes` is approved the bridge checks once a minute that Notes is running, and opens it in the background if it isn't.
 
-Reminders access and control of Notes are the only permissions the bridge asks for, and it asks only from these menu items and from `apple-bridge test notes`.
 1. To start the bridge when you log in, turn on **Open at Login** in its menu.
+
+Reminders access and control of Notes are the only permissions the bridge asks for, and it asks only from these menu items and from `apple-bridge test notes`.
 
 ## Approve a plugin
 
