@@ -628,6 +628,8 @@ struct NotesWriteEngine: Sendable {
         }
         // Every folder Shortcuts may match by name. A write never targets a note in Recently Deleted.
         var named: [NotesScan.FolderRow] { scan.allFolders.filter { $0.live && !$0.recentlyDeleted } }
+        // Every note Shortcuts' Find Notes may match, served or not.
+        var findable: [NotesScan.Note] { scan.notes + scan.deleted + scan.unserved }
         func recentlyDeleted(of account: String?) -> NotesScan.FolderRow? {
             scan.allFolders.first { $0.live && $0.recentlyDeleted && $0.folder.account == account }
         }
@@ -750,16 +752,17 @@ struct NotesWriteEngine: Sendable {
     // finds exactly one.
     static func titleIsUnique(_ title: String, folderName: String, in state: State, except id: String?) -> Bool {
         let folders = Set(
-            state.named.filter { fold($0.folder.name) == fold(folderName) }.map(\.folder.id))
-        return !(state.scan.notes + state.scan.deleted).contains {
+            state.scan.allFolders.filter { !$0.recentlyDeleted && fold($0.folder.name) == fold(folderName) }
+                .map(\.folder.id))
+        return !state.findable.contains {
             $0.id != id && folders.contains($0.folder) && fold($0.title) == fold(title)
         }
     }
 
-    // Every note, live or deleted, whose title holds `title`, as Find Notes in the shortcut may match it.
+    // Every note whose title holds `title`, as Find Notes in the shortcut may match it.
     static func candidates(for title: String, in state: State) -> Int {
         let key = fold(title)
-        return (state.scan.notes + state.scan.deleted).count { fold($0.title).contains(key) }
+        return state.findable.count { fold($0.title).contains(key) }
     }
 
     static func titleProblem(_ title: String, format: NotesTextFormat) -> String? {

@@ -35,10 +35,11 @@ struct NotesScan {
     let attachments: [Attachment]
     let revision: String
     var mark: NotesStoreMark?
-    // For writes: every folder row, served or not, the notes in Recently Deleted and each account's row key. None
-    // is in `revision`.
+    // For writes: every folder row, served or not, the notes in Recently Deleted, the notes in folders neither
+    // served nor in Recently Deleted, and each account's row key. None is in `revision`.
     var allFolders: [FolderRow] = []
     var deleted: [Note] = []
+    var unserved: [Note] = []
     var accountKeys: [String: Int64] = [:]
 
     // Bumped when a change to the bridge changes what it serves for an unchanged store.
@@ -67,17 +68,16 @@ struct NotesScan {
 
         var notes: [Note] = []
         var deleted: [Note] = []
+        var unserved: [Note] = []
         var served: [[String]] = []
         for row in noteRows {
             guard let folder = folders.byKey[row.folderKey] else { continue }
             guard folder.served else {
-                if folder.trashed {
-                    deleted.append(
-                        Note(
-                            key: row.key, id: row.id, account: folder.folder.account, folder: folder.folder.id,
-                            title: row.title, created: row.created, modified: row.modified, pinned: row.pinned,
-                            locked: row.locked, shared: folder.folder.shared || row.shared, etag: ""))
-                }
+                let note = Note(
+                    key: row.key, id: row.id, account: folder.folder.account, folder: folder.folder.id,
+                    title: row.title, created: row.created, modified: row.modified, pinned: row.pinned,
+                    locked: row.locked, shared: folder.folder.shared || row.shared, etag: "")
+                if folder.trashed { deleted.append(note) } else { unserved.append(note) }
                 continue
             }
             let rowFingerprint = row.fingerprint + [folder.folder.id, folder.folder.shared || row.shared ? "s" : "p"]
@@ -106,6 +106,7 @@ struct NotesScan {
         return NotesScan(
             accounts: accounts.rows.map(\.account), folders: folders.rows.filter(\.served).map(\.folder),
             notes: notes, attachments: attachments, revision: revision, allFolders: folders.rows, deleted: deleted,
+            unserved: unserved,
             accountKeys: Dictionary(accounts.keys.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first }))
     }
 

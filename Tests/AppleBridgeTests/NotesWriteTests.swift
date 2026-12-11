@@ -374,6 +374,34 @@ import Testing
         #expect(fake.shortcutRuns.isEmpty)
     }
 
+    // Shortcuts' Find Notes sees notes in folders the library doesn't serve.
+    @Test func aChangeIsRefusedWhenANoteInAnUnservedFolderOfTheSameNameHasTheTitle() async throws {
+        for (index, marking) in ["ZNEEDSINITIALFETCHFROMCLOUD", "ZMARKEDFORDELETION"].enumerated() {
+            let id = "NOTE-\(index)"
+            let title = "Plan \(index)"
+            try fake.note(id, title: title, in: workKey)
+            let twin = try fake.folder("FOLDER-TWIN-\(index)", name: "work")
+            try fake.note("NOTE-TWIN-\(index)", title: title.uppercased(), in: twin)
+            try fixture.execute("UPDATE ZICCLOUDSYNCINGOBJECT SET \(marking) = 1 WHERE Z_PK = \(twin)")
+            let answer = await perform(
+                .append(request: "r\(index)", id: id, etag: try await current(id).etag, text: "One.", format: .text))
+
+            #expect(code(answer) == "title_not_unique", "\(marking)")
+        }
+        #expect(fake.shortcutRuns.isEmpty)
+    }
+
+    @Test func aCreateIsRefusedWhenAFolderOfThatNameMarkedForDeletionHoldsTheTitle() async throws {
+        let twin = try fake.folder("FOLDER-TWIN", name: "work")
+        try fake.note("NOTE-TWIN", title: "Plan", in: twin)
+        try fixture.execute("UPDATE ZICCLOUDSYNCINGOBJECT SET ZMARKEDFORDELETION = 1 WHERE Z_PK = \(twin)")
+        let answer = await perform(
+            .create(request: "r1", folder: Self.work, title: "Plan", text: "", format: .text))
+
+        #expect(code(answer) == "title_not_unique")
+        #expect(fake.shortcutRuns.isEmpty)
+    }
+
     @Test func aNoteWithTheSameTitleMadeDuringTheChecksStopsTheWrite() async throws {
         try fake.note("NOTE-1", title: "Plan", in: workKey)
         let etag = try await current("NOTE-1").etag
@@ -407,6 +435,22 @@ import Testing
                 request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag, text: "One.", format: .text))
 
         #expect(answer.status == 422)
+        #expect(code(answer) == "title_too_common")
+        #expect(fake.shortcutRuns.isEmpty)
+    }
+
+    @Test func notesInAnUnservedFolderCountTowardsTheBound() async throws {
+        try fake.note("NOTE-1", title: "Plan", in: workKey)
+        let unserved = try fake.folder("FOLDER-FETCHING", name: "Fetching")
+        try fixture.execute(
+            "UPDATE ZICCLOUDSYNCINGOBJECT SET ZNEEDSINITIALFETCHFROMCLOUD = 1 WHERE Z_PK = \(unserved)")
+        for index in 0..<50 {
+            try fake.note("NOTE-PLAN-\(index)", title: "Old plan \(index)", in: unserved)
+        }
+        let answer = await perform(
+            .append(
+                request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag, text: "One.", format: .text))
+
         #expect(code(answer) == "title_too_common")
         #expect(fake.shortcutRuns.isEmpty)
     }
