@@ -22,7 +22,7 @@ This page is the reference for the HTTP protocol the Apple bridge serves to Marf
 | Library snapshot | One for each plugin, kept for 120 seconds after the bridge read it. |
 | File range | 8 MiB of a Notes attachment's file in one answer. |
 | Write deadline | 10 seconds for a write to finish, from the moment the bridge has verified the request. A write that isn't finished by then gets `504 outcome_unknown`. |
-| Create wait | 10 minutes after a create's save returned. A create sent again inside that time, whose reminder or list doesn't show yet, gets `504 outcome_unknown` and makes nothing. See [Create a reminder](#create-a-reminder). |
+| Create wait | 10 minutes after a create's save returned. A create sent again inside that time, whose reminder, list or note doesn't show yet, gets `504 outcome_unknown` and makes nothing. See [Create a reminder](#create-a-reminder) and [Create a note](#create-a-note). |
 
 ## Checks before routing
 
@@ -61,8 +61,17 @@ Some requests are refused by the HTTP parser itself before these checks run, suc
 | `POST /v1/reminders/lists` | Yes | `apple-reminders` | [Create a list](#create-a-list) |
 | `POST /v1/reminders/lists/<id>/change` | Yes | `apple-reminders` | [Rename a list](#rename-a-list) |
 | `POST /v1/reminders/lists/<id>/delete` | Yes | `apple-reminders` | [Delete a list](#delete-a-list) |
+| `POST /v1/notes/notes` | Yes | `apple-notes` | [Create a note](#create-a-note) |
+| `POST /v1/notes/notes/<id>/append` | Yes | `apple-notes` | [Add text to a note](#add-text-to-a-note) |
+| `POST /v1/notes/notes/<id>/prepend` | Yes | `apple-notes` | [Add text to a note](#add-text-to-a-note) |
+| `POST /v1/notes/notes/<id>/checklist` | Yes | `apple-notes` | [Add a checklist item](#add-a-checklist-item) |
+| `POST /v1/notes/notes/<id>/pin` | Yes | `apple-notes` | [Pin a note](#pin-a-note) |
+| `POST /v1/notes/notes/<id>/tags` | Yes | `apple-notes` | [Tag a note](#tag-a-note) |
+| `POST /v1/notes/notes/<id>/move` | Yes | `apple-notes` | [Move a note](#move-a-note) |
+| `POST /v1/notes/notes/<id>/delete` | Yes | `apple-notes` | [Delete a note](#delete-a-note) |
+| `POST /v1/notes/notes/<id>/restore` | Yes | `apple-notes` | [Restore a note](#restore-a-note) |
 
-The bridge matches a route on the path before any `?`, and then on the method: `/v1/reminders/lists` reads with `GET` and writes with `POST`. The signature covers the whole request target, query included. An `<id>` in a Reminders path is an uppercase UUID, as the bridge serves it; any other spelling matches no route. An `<id>` in a Notes file path is described in [Notes files](#notes-files).
+The bridge matches a route on the path before any `?`, and then on the method: `/v1/reminders/lists` reads with `GET` and writes with `POST`. The signature covers the whole request target, query included. An `<id>` in a Reminders path is an uppercase UUID, as the bridge serves it; any other spelling matches no route. An `<id>` in a Notes file path is described in [Notes files](#notes-files), and one in a Notes write path in [Notes writes](#notes-writes).
 
 Each plugin may reach one app only:
 
@@ -164,16 +173,16 @@ An error answer has this body:
 | 401 | `replay` | Yes | The timestamp is outside the window, or the nonce was used before. |
 | 403 | `forbidden_origin` | No | The request has an `Origin` header, or its `Host` header is wrong. |
 | 403 | `wrong_app` | Yes | The route belongs to an app the plugin may not reach. |
-| 404 | `not_found` | Yes | The bridge has no such route, a write names a reminder or a list that Reminders doesn't hold, or a file request names an attachment the library doesn't list. |
+| 404 | `not_found` | Yes | The bridge has no such route, a write names a reminder or a list that Reminders doesn't hold, a write other than a restore names a note that Notes doesn't hold outside Recently Deleted, or a file request names an attachment the library doesn't list. |
 | 405 | `method_not_allowed` | Yes, except on `/v1/hello` | The route takes another method. |
-| 409 | `conflict` | Yes | A write carried an `etag` that isn't the current one. See [Conflict](#conflict). |
+| 409 | `conflict` | Yes | A write carried an `etag` that isn't the current one. See [Conflict](#conflict) and [Notes conflict](#notes-conflict). |
 | 409 | `snapshot_expired` | Yes | A page of the library was asked from a read the bridge no longer holds. See [Pages](#pages). |
 | 413 | `too_large` | No | The request body is over 64 KiB. |
 | 422 | `invalid_request` | Yes | A file request has no usable `offset` and `length`, or an `offset` past the end of the file. See [Notes files](#notes-files). |
-| 422 | `refused` | Yes | The bridge won't make this write. See [Refusals](#refusals). |
+| 422 | `refused` | Yes | The bridge won't make this write. See [Refusals](#refusals) and [Notes refusals](#notes-refusals). |
 | 429 | `rate_limited` | Yes | The plugin's nonce cache is full. Try again once its older requests leave the window. |
 | 503 | `unavailable` | Yes | The bridge can't read the app now, or can't write to it. See [Unavailable](#unavailable). |
-| 504 | `outcome_unknown` | Yes | The bridge can't tell whether a write was applied: it didn't finish inside the write deadline, or it saved and the database didn't show it. See [Outcome unknown](#outcome-unknown). |
+| 504 | `outcome_unknown` | Yes | The bridge can't tell whether a write was applied: it didn't finish inside the write deadline, or it saved and the database didn't show it. See [Outcome unknown](#outcome-unknown) and [Notes outcome unknown](#notes-outcome-unknown). |
 
 ### Unavailable
 
@@ -190,11 +199,14 @@ A `503` answer says why the bridge can't read the app or write to it, so a clien
 | `store_shape` | `false` | A database has a shape this bridge doesn't know, such as after a macOS update, or the bridge can't list the stores folder for a reason other than permission. The message names the macOS version and build. |
 | `store_busy` | `true` | A database stayed locked for 2 seconds, a store file vanished while the bridge was reading, as when macOS replaces its stores, or the databases kept changing while the bridge read the library. For Notes, the database's state kept changing while the bridge read the library, or the bridge is still computing the SHA-256 of attachment files (see [Notes attachment fields](#notes-attachment-fields)). The same request may succeed soon. |
 | `no_account` | `false` | The app has no account on this Mac. |
-| `not_supported` | `false` | This version of the bridge can't read the app. |
+| `not_supported` | `false` | This version of the bridge can't read the app, or a bridge run without Notes writes turned on got a Notes write. |
 | `reminders_access` | `false` | A write only. The bridge doesn't have full access to Reminders, which every write needs. Reads carry on without it. The owner allows it in Privacy & Security, or with **Request Reminders Access** in the bridge's menu. |
 | `sharing_unknown` | `false` | A write only. The bridge can't check, inside its own process, whether a list the write touches is shared, so it writes nothing. |
-| `write_failed` | `true` | A write only. Every save of the write returned an error, or the bridge couldn't read or keep its own records of writes before it saved. The message says which. Nothing was written. A write whose save returned is never `write_failed`: if the bridge can't show its result, the answer is [`504 outcome_unknown`](#outcome-unknown). |
+| `write_failed` | `true` | A write only. Every save of the write returned an error, or the bridge couldn't read or keep its own records of writes before it saved. The message says which. For Notes, macOS didn't start the shortcut, or Notes couldn't find the note or a folder a script names. Nothing was written. A write whose save returned is never `write_failed`: if the bridge can't show its result, the answer is [`504 outcome_unknown`](#outcome-unknown). |
 | `write_busy` | `true` | A write only. Another write held the bridge for the whole write deadline, so this one never started. Nothing was written. |
+| `shortcut_missing` | `false` | A Notes write only. Shortcuts doesn't hold the shortcut "Apple Bridge Notes 1". The owner adds it with **Add Notes Shortcut** in the bridge's menu. Nothing was written. |
+| `notes_starting` | `true` | A Notes write only. Notes wasn't running, so the bridge opened it in the background. Nothing was written. |
+| `notes_automation` | `false` | A move, a delete or a restore only. The bridge may not control Notes with Apple events. The owner allows it with **Allow Control of Notes** in the bridge's menu, or turns on Notes under the bridge in Privacy & Security > Automation. Nothing was written. |
 
 `message` names the program that holds the permissions, such as "Apple Bridge WithMarfa (Dev)". A client shows it to the owner as it is.
 
@@ -224,9 +236,10 @@ Any program can answer this route, so a client uses it only to tell whether some
   "capabilities": {"flag": false, "restore": false, "sections": false, "subtasks": false, "tags": false, "write": false},
   "capabilityMessages": {"flag": "…", "restore": "…", "sections": "…", "subtasks": "…", "tags": "…", "write": "…"},
   "message": "…",
-  "permissions": {"fullDiskAccess": "denied", "reminders": "notDetermined"},
+  "permissions": {"automation": null, "fullDiskAccess": "denied", "reminders": "notDetermined"},
   "reason": "full_disk_access",
-  "writeLimit": {"lists": null, "readable": true, "refused": 0}
+  "shortcut": null,
+  "writeLimit": {"folders": null, "lists": null, "readable": true, "refused": 0}
 }
 ```
 
@@ -238,9 +251,11 @@ Any program can answer this route, so a client uses it only to tell whether some
 | `message` | string or null | The unavailable message, or `null` when `available` is `true`. |
 | `permissions.fullDiskAccess` | string | `granted`, `denied`, or `unknown` when the app's data folder is missing. `denied` whenever `reason` is `full_disk_access`, including when the folder lists but a database in it can't be read. For Voice Memos, always `unknown` in this version. |
 | `permissions.reminders` | string or null | The bridge's access to Reminders through EventKit: `fullAccess`, `writeOnly`, `denied`, `restricted` or `notDetermined`. `null` for other apps. The bridge never asks for access when it answers. |
-| `capabilities` | object | Features that can turn off on their own, each `true` while it works. For Reminders, the six in [Capabilities](#capabilities). Empty for other apps. |
+| `permissions.automation` | string or null | For Notes, whether the bridge may control Notes with Apple events: `granted`, `denied`, `notDetermined`, or `unknown` while Notes isn't running. `null` for other apps, and when the bridge doesn't write to Notes. The bridge never asks when it answers. |
+| `capabilities` | object | Features that can turn off on their own, each `true` while it works. For Reminders, the six in [Capabilities](#capabilities). For Notes, the two in [Notes capabilities](#notes-capabilities). Empty for other apps, and for Notes when the bridge doesn't write to it. |
 | `capabilityMessages` | object | For each capability that is `false`, a sentence for the owner that says why and what turns it on again. Empty when every capability is `true`. |
-| `writeLimit` | object or null | For Reminders, the owner's [write limit](#the-owners-write-limit): `lists` holds the `id` of each list the plugin may write, sorted, or `null` when no limit is set or it can't be read; `readable` is `false` when the bridge can't read the limit file, and then it refuses every write; and `refused` counts the writes refused as `outside_limit` since the bridge started. `null` for other apps. |
+| `writeLimit` | object or null | For Reminders, the owner's [write limit](#the-owners-write-limit): `lists` holds the `id` of each list the plugin may write, sorted, or `null` when no limit is set or it can't be read; `readable` is `false` when the bridge can't read the limit file, and then it refuses every write; and `refused` counts the writes refused as `outside_limit` since the bridge started. For Notes, the same, with `folders` in place of `lists` (see [The owner's Notes write limit](#the-owners-notes-write-limit)). The field the app doesn't use is `null`. `null` for Voice Memos, and for Notes when the bridge doesn't write to it. |
+| `shortcut` | object or null | For Notes, the shortcut the bridge writes through: `name`, `installed`, whether Shortcuts holds a shortcut of that name, and `hasRun`, whether a write through it has shown in Notes. `null` for other apps, and when the bridge doesn't write to Notes. |
 
 ## Reminders lists
 
@@ -1143,7 +1158,7 @@ The bridge reads the database in one read transaction, and decodes the notes' te
 
 ### Notes `etag`
 
-A note's `etag` is a hash of the note's row, its folder, whether it is shared, the rows of its attachments, tables and inline tags and links, the length of its text, and which attachments its text names that have no settled file on this Mac. It changes when any of them does, and it doesn't change otherwise: a file replaced in place changes the attachment's `size` and `sha256` and the `revision`, and not the note's `etag`. A client compares it and sends it back; it never computes one. The bridge keeps each note it has decoded against its `etag`, and decodes a note again only when its `etag` is new.
+A note's `etag` is a hash of the note's row, its folder, whether it is shared, the rows of its attachments, tables and inline tags and links, the length of its text, and which attachments its text names that have no settled file on this Mac. It changes when any of them does, and it doesn't change otherwise: a file replaced in place changes the attachment's `size` and `sha256` and the `revision`, and not the note's `etag`. A client compares it and sends it back; it never computes one. A write may also accept the `etag` it last answered for a note; see [What every Notes write has in common](#what-every-notes-write-has-in-common). The bridge keeps each note it has decoded against its `etag`, and decodes a note again only when its `etag` is new.
 
 ## Notes revision
 
@@ -1167,6 +1182,205 @@ The bridge reads it without decoding any note and without waiting on a hash, so 
 - Without both numbers, with one that isn't a whole number, or with a `length` out of range, the answer is a signed `422` with the error code `invalid_request`. An `offset` past the end of the file is the same answer.
 - An `<id>` the library doesn't list, such as one of a locked note, a note in Recently Deleted, a row the note's text doesn't name, or a file that is missing, is `404 not_found`. When the note's text is unreadable, every row of the note is listed. The bridge reads the rows again only after the database or its write-ahead log has changed, not for each range. A file that resolves outside Notes' folder through a link is `404 not_found`.
 - `<id>` is from 1 to 64 letters, digits and hyphens. Any other spelling matches no route.
+
+## Notes writes
+
+The nine write routes change Notes. Each takes `POST` with a JSON object as its body, and answers `200` with JSON, or one of the errors in [Notes write errors](#notes-write-errors). The bridge writes to Notes only through Notes' own writers, never to its database:
+
+- **Through the shortcut.** A create, an append, a prepend, a checklist item, a pin and a tag run the shortcut "Apple Bridge Notes 1" in Shortcuts. It holds only the actions that Notes and Shortcuts offer to any shortcut. It finds the note by its title and its folder's name, and changes it only when exactly one note has that title in a folder with that name.
+- **Through AppleScript.** A move, a delete and a restore send Apple events to Notes. The script finds the note by its Core Data identifier, and checks its title, its folder, and that it is neither locked nor shared before it changes anything. The bridge never sets a note's text or name through AppleScript.
+
+A `note` in an answer is a note exactly as `GET /v1/notes/library` serves it, with its `etag`. A Notes `<id>` in a path is a note's `id` as the library serves it: 1 to 64 letters, digits and hyphens. Any other spelling matches no route.
+
+### What every Notes write has in common
+
+- **`request`**, **one write at a time**, **the read-back** and **a body the route can't read** are as for [Reminders writes](#what-every-write-has-in-common). Reminders and Notes writes share one queue.
+- **`etag`** is the `etag` of the note as the caller last read it. Every route except a create and a restore takes it. If it isn't the current one, the bridge writes nothing and answers [`409 conflict`](#notes-conflict). Notes sometimes saves a note again a few seconds after a write, with nothing the library serves changed except `etag` and `modified`. So the bridge also accepts the `etag` it last answered for a note, while the note is the same as it answered it apart from those two fields.
+- **Shared and locked notes are never written,** and nor is a shared folder.
+- **A note in Recently Deleted is changed only by a restore.** Any other write to it is `404 not_found`.
+- **Titles and folder names are compared** without regard to case, diacritics or width, as Shortcuts compares them.
+- **The title is unique.** The bridge writes to a note through the shortcut only when no other note, live or deleted, in a folder with the same name has the same title. Otherwise: `422` with the code `title_not_unique`. Folders in Recently Deleted don't count.
+- **A new note waits.** Shortcuts doesn't find a note for about a second after Notes first saves it (macOS 27.0.1). A write through the shortcut to a note made less than 2 seconds ago waits until the note is 2 seconds old.
+- **Notes must be open.** Shortcuts finds no note while Notes is closed (macOS 27.0.1). If Notes isn't running, the bridge opens it in the background and answers `503 unavailable` with the reason `notes_starting`, and writes nothing. While `apple-notes` is approved, the bridge also checks once a minute that Notes is running, and opens it in the background if it isn't.
+- **The read-back waits about 6 seconds** for the change to show in the database. If it doesn't show, the answer is [`504 outcome_unknown`](#notes-outcome-unknown). The bridge never tries a write again on its own.
+
+### The order of the Notes checks
+
+The first check that fails decides the answer, and the bridge writes nothing.
+
+1. **The note.** For every route except a create and a restore, it exists outside Recently Deleted, isn't shared or locked, its folder is inside the owner's [write limit](#the-owners-notes-write-limit), and the `etag` is current. Otherwise: `404 not_found`, `422 shared_note`, `422 locked_note`, `422 outside_limit` or `409 conflict`.
+1. **The folder.** A folder that a create, a move or a restore names is one the library serves, outside Recently Deleted, isn't shared, and is inside the write limit. A move or a restore keeps the note in its account. Otherwise: `422` with the code `folder_not_found`, `shared_folder`, `outside_limit` or `other_account`.
+1. **The request.** The values are ones Notes can hold. See [Notes refusals](#notes-refusals).
+1. **The way in.** For a write through the shortcut, Shortcuts holds the shortcut and Notes is running. For a write through AppleScript, Notes is running and the bridge may control it. Otherwise: `503 unavailable` with the reason `shortcut_missing`, `notes_starting` or `notes_automation`.
+1. **The write.** The bridge runs the shortcut or the script once.
+1. **The read-back.** The bridge reads the note from the database, and answers from what it reads.
+
+### Create a note
+
+`POST /v1/notes/notes`
+
+```json
+{"request": "…", "folder": "6A2C…", "title": "…", "text": "…", "format": "markdown"}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `request` | string | Required. |
+| `folder` | string | Required. The `id` of the folder to make the note in. |
+| `title` | string | Required. 1 to 200 characters on one line, with no space at either end. With `format` `markdown`, it can't hold a backslash, a backquote, a vertical bar, or any of `*`, `_`, `[`, `]`, `<`, `>`, `#`, `~` and `&`. |
+| `text` | string | The note's text after the title. Absent: none. At most 16 KiB of UTF-8, with no NUL and no U+FFFC. |
+| `format` | string | Required. `markdown`: Notes renders `text` as Markdown, and the title is a heading. `text`: plain text. |
+
+The answer:
+
+```json
+{"id": "…", "made": "new", "note": {}}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The note's `id`. |
+| `made` | string | `new`: this request made the note. `already`: an earlier try with the same `request` made it, and the bridge made nothing now. `deleted`: an earlier try made it and it is now in Recently Deleted; then `note` is `null`. |
+| `note` | object or null | The note as the database holds it. |
+
+Shortcuts' Create Note action matches a folder by a part of its name. So the bridge refuses a create, with the code `folder_name_not_unique`, when another folder's name holds the folder's name. A create sent again with the same `request` whose first try ran the shortcut less than 10 minutes ago, and whose note doesn't show yet, gets [`504 outcome_unknown`](#notes-outcome-unknown) and makes nothing.
+
+### Add text to a note
+
+`POST /v1/notes/notes/<id>/append` adds text at the end of the note. `POST /v1/notes/notes/<id>/prepend` adds it straight after the title.
+
+```json
+{"request": "…", "etag": "…", "text": "…", "format": "text"}
+```
+
+`text` is required, holds at least one character that isn't white space, and follows the limits of a create. `format` is required, as for a create. Appended Markdown starts on a new line. The answer:
+
+```json
+{"changed": true, "note": {}}
+```
+
+Notes renders Markdown its own way, so the read-back checks that the request's words show, in order, where the text was added, and that the rest of the note is as it was. A note whose text the bridge can't read is `422` with the code `unreadable_note`.
+
+### Add a checklist item
+
+`POST /v1/notes/notes/<id>/checklist`
+
+```json
+{"request": "…", "etag": "…", "item": "…"}
+```
+
+`item` is 1 to 1,000 characters on one line, with no space at either end. Notes adds it as an unchecked item. The answer is as for adding text.
+
+### Pin a note
+
+`POST /v1/notes/notes/<id>/pin`
+
+```json
+{"request": "…", "etag": "…", "pinned": true}
+```
+
+The answer is as for adding text. A note that is already as asked answers `"changed": false`, and the bridge writes nothing.
+
+### Tag a note
+
+`POST /v1/notes/notes/<id>/tags`
+
+```json
+{"request": "…", "etag": "…", "add": "…"}
+```
+
+The body holds one tag, in `add` or in `remove`, never both. A tag is 1 to 64 letters, digits, hyphens and underscores, with at least one letter, without the `#`. The answer is as for pinning: a note that already holds the tag, or doesn't hold the tag to remove, answers `"changed": false`. The bridge removes a tag only from a line that holds nothing else; otherwise it answers `422` with the code `tag_not_alone`.
+
+### Move a note
+
+`POST /v1/notes/notes/<id>/move`
+
+```json
+{"request": "…", "etag": "…", "folder": "6A2C…"}
+```
+
+`folder` is the `id` of a folder in the note's own account, because Notes copies a note that moves to another account. The answer is as for adding text, with `"changed": false` when the note is already in the folder.
+
+### Delete a note
+
+`POST /v1/notes/notes/<id>/delete`
+
+```json
+{"request": "…", "etag": "…"}
+```
+
+The note moves to its account's Recently Deleted folder, where Notes keeps it until Notes removes it. The answer is `{"deleted": true}`, and a note that is already in Recently Deleted answers the same.
+
+### Restore a note
+
+`POST /v1/notes/notes/<id>/restore`
+
+```json
+{"request": "…", "folder": "6A2C…"}
+```
+
+`folder` is the `id` of the folder to restore the note into, in its own account. The answer:
+
+```json
+{"note": {}, "restored": "now"}
+```
+
+`restored` is `now`, or `already` when the note wasn't deleted, and then the bridge wrote nothing and the note may be in another folder. A note Notes no longer holds is `404 not_found`.
+
+### Notes capabilities
+
+`/v1/status` reports two capabilities for Notes:
+
+| Capability | What needs it | It is `false` when |
+| --- | --- | --- |
+| `write` | A create, and every change through the shortcut. | Shortcuts doesn't hold the shortcut, the bridge can't ask Shortcuts for its shortcuts, or the bridge can't read the owner's write limit. |
+| `move` | A move, a delete and a restore. | The bridge may not control Notes, or it can't read the owner's write limit. |
+
+A write checks these conditions itself when it runs, so a capability is a report, not a switch.
+
+### The Notes self-test
+
+`apple-bridge test notes` asks the running bridge to test every Notes write on this Mac. The bridge opens Notes in the background if it isn't running, and asks macOS for permission to control Notes, which shows a prompt the first time. It makes two folders of its own, whose names start with "Apple Bridge self-test", in the iCloud account, or in the first active account when there is none. It runs each write on notes it makes in them, through the same checks a plugin's write passes, reads each back, and deletes its notes and folders after. Its own write limit holds only those two folders, so none of its writes can reach another folder. The deleted notes stay in Recently Deleted until Notes removes them.
+
+### The owner's Notes write limit
+
+The owner can limit the folders `apple-notes` may write, with `apple-bridge limit apple-notes --folders <id>…`, and lift the limit with `--clear`. While a limit is set, a write to a note in a folder outside it, or a create, a move or a restore into a folder outside it, is `422` with the code `outside_limit`. With no limit, the plugin may write every folder that isn't shared. A limit file the bridge can't read refuses every write, as for Reminders.
+
+### Notes write errors
+
+#### Notes conflict
+
+```json
+{"error": "conflict", "message": "<a sentence for the owner>", "note": {}}
+```
+
+`note` is the note as the database holds it now, with its current `etag`, or `null` when it is no longer live. The bridge wrote nothing. A script also answers `409 conflict` when the note's title or folder changed between the bridge's check and the script's own.
+
+#### Notes refusals
+
+The body is as for [Reminders refusals](#refusals). The bridge wrote nothing.
+
+| `code` | Meaning |
+| --- | --- |
+| `invalid_request` | The body isn't one this route can read. |
+| `shared_note`, `shared_folder` | The note, or a folder the write touches, is shared. |
+| `locked_note` | The note is locked. |
+| `unreadable_note` | The bridge can't read the note's text, so it can't check the change. |
+| `outside_limit` | A folder the write touches is outside the owner's write limit. |
+| `folder_not_found` | The folder isn't one the library serves outside Recently Deleted, or Notes has no Recently Deleted folder for the note's account. |
+| `folder_name_not_unique` | See [Create a note](#create-a-note). |
+| `other_account` | The folder is in another account than the note. |
+| `title_not_unique` | Another note in a folder with the same name has the same title. |
+| `invalid_title`, `invalid_text`, `invalid_item`, `invalid_tag` | A value Notes can't hold, as each route says. |
+| `tag_not_alone` | See [Tag a note](#tag-a-note). |
+
+#### Notes outcome unknown
+
+```json
+{"error": "outcome_unknown", "message": "<a sentence for the owner>"}
+```
+
+The bridge can't tell whether the write was applied: it didn't finish inside the write deadline, its result didn't show in the database within the bridge's wait, the database can't be read after the write, or a first try with the same `request` is still running. A create sent again whose note the bridge knows but can't find yet also has `id`. A script that fails in any way other than its own refusals, or macOS's refusal of the Apple event, is read back like one that finished. The write may still be applied: a client reads the library before it decides, and sends a create again only with the same `request`.
 
 ## Test vector
 
