@@ -107,6 +107,9 @@ struct NotesWriteEngine: Sendable {
     static let createSlack: TimeInterval = 30
     // Shortcuts' Find Notes missed a note 2.2 seconds after Notes first saved it (macOS 27.0.1).
     static let shortcutFindsNewNotes: TimeInterval = 5
+    // Shortcuts' Find Notes found nothing for its first searches after Notes opened: 11 seconds after, in one run
+    // (macOS 27.0.1).
+    static let shortcutFindsNotesAfterLaunch: TimeInterval = 30
 
     // How long a write waits for its change to show in the database, counting the reads themselves.
     struct ReadBack: Sendable {
@@ -598,6 +601,13 @@ struct NotesWriteEngine: Sendable {
             throw Stop(.unavailable(messages.shortcutMissing(NotesShortcut.name)))
         }
         try notesRunning()
+        guard notesWarmUp() == 0 else { throw Stop(.unavailable(messages.notesWarmingUp())) }
+    }
+
+    // The seconds left until Shortcuts' Find Notes can be trusted, counted from when Notes started.
+    func notesWarmUp() -> TimeInterval {
+        guard let started = system.notesStartedAt() else { return 0 }
+        return max(0, Self.shortcutFindsNotesAfterLaunch - now().timeIntervalSince(started))
     }
 
     private func automationReady() throws(Stop) {

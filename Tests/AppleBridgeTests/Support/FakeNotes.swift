@@ -29,6 +29,8 @@ final class FakeNotes: @unchecked Sendable {
 
     var installed: Set<String>? = [NotesShortcut.name]
     var running = true
+    // When the running Notes started; `nil` is a Notes whose start time the bridge can't tell.
+    var startedAt: Date?
     var automation: NotesAutomation = .granted
     var shortcutStart: ShortcutStart = .started
     // Shortcuts runs but changes nothing, as when Find Notes misses the note.
@@ -60,6 +62,7 @@ final class FakeNotes: @unchecked Sendable {
                 return locked { installed }
             },
             notesIsRunning: { [self] in locked { running } },
+            notesStartedAt: { [self] in locked { running ? startedAt : nil } },
             launchNotes: { [self] in locked { launches += 1 } },
             automation: { [self] _ in locked { automation } })
     }

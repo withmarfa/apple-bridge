@@ -344,6 +344,65 @@ import Testing
         #expect(fake.shortcutRuns.isEmpty)
     }
 
+    @Test func aShortcutWriteWhileNotesIsStillStartingIsRefusedBeforeAnythingRuns() async throws {
+        try fake.note("NOTE-1", title: "Plan", in: workKey)
+        let etag = try await current("NOTE-1").etag
+        fake.startedAt = Self.now.addingTimeInterval(-10)
+        let commands: [NotesWriteCommand] = [
+            .create(request: "r0", folder: Self.work, title: "New", text: "", format: .text),
+            .append(request: "r1", id: "NOTE-1", etag: etag, text: "One.", format: .text),
+            .prepend(request: "r2", id: "NOTE-1", etag: etag, text: "One.", format: .text),
+            .addChecklistItem(request: "r3", id: "NOTE-1", etag: etag, item: "One"),
+            .pin(request: "r4", id: "NOTE-1", etag: etag, pinned: true),
+            .tag(request: "r5", id: "NOTE-1", etag: etag, name: "one", adds: true),
+        ]
+        for command in commands {
+            let answer = await perform(command)
+
+            #expect(answer.status == 503)
+            #expect(code(answer) == "notes_starting")
+            #expect(answer.body.object?["retry"] == .bool(true))
+        }
+        #expect(fake.shortcutRuns.isEmpty)
+        #expect(fake.pauses.isEmpty)
+        #expect(fake.launches == 0)
+    }
+
+    @Test func aShortcutWriteRunsOnceNotesHasBeenRunningThirtySeconds() async throws {
+        try fake.note("NOTE-1", title: "Plan", in: workKey)
+        let etag = try await current("NOTE-1").etag
+        fake.startedAt = Self.now.addingTimeInterval(-29.5)
+        let early = await perform(.append(request: "r1", id: "NOTE-1", etag: etag, text: "One.", format: .text))
+        fake.startedAt = Self.now.addingTimeInterval(-30)
+        let late = await perform(.append(request: "r1", id: "NOTE-1", etag: etag, text: "One.", format: .text))
+
+        #expect(code(early) == "notes_starting")
+        #expect(late.status == 200)
+        #expect(fake.shortcutRuns.count == 1)
+    }
+
+    @Test func aMoveRunsWhileNotesIsStillStarting() async throws {
+        try fake.note("NOTE-1", title: "Plan", in: workKey)
+        fake.startedAt = Self.now.addingTimeInterval(-1)
+        let answer = await perform(
+            .move(
+                request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag, folder: Self.other))
+
+        #expect(answer.status == 200)
+        #expect(fake.scripts.count == 1)
+    }
+
+    @Test func theStartOfNotesIsTheLatestOfItsLaunchDateAndTheBridgesOwnLaunch() {
+        let early = Date(timeIntervalSinceReferenceDate: 100)
+        let late = Date(timeIntervalSinceReferenceDate: 200)
+
+        #expect(SystemNotes.latest(early, late) == late)
+        #expect(SystemNotes.latest(late, early) == late)
+        #expect(SystemNotes.latest(nil, early) == early)
+        #expect(SystemNotes.latest(early, nil) == early)
+        #expect(SystemNotes.latest(nil, nil) == nil)
+    }
+
     @Test func aNewNotesSettlingDoesNotStopAMoveOrADelete() async throws {
         try fake.note(
             "NOTE-1", title: "Plan", in: workKey, created: Self.now.timeIntervalSinceReferenceDate - 0.5)
@@ -932,6 +991,21 @@ import Testing
         let library = try await fixture.reader().settledLibrary()
         #expect(!library.folders.contains { $0.name.hasPrefix(NotesSelfTest.folderPrefix) })
         #expect(!library.notes.contains { $0.title.hasPrefix("Self-test") })
+    }
+
+    @Test func theSelfTestWaitsUntilNotesHasRunThirtySecondsBeforeItsShortcutSteps() async {
+        fake.startedAt = Self.now.addingTimeInterval(-5)
+        _ = await selfTest()
+
+        #expect(fake.pauses.first == NotesWriteEngine.shortcutFindsNotesAfterLaunch - 5)
+        #expect(fake.shortcutRuns.first?["op"] == "create-markdown")
+    }
+
+    @Test func theSelfTestDoesNotWaitWhenNotesHasRunLongEnough() async {
+        fake.startedAt = Self.now.addingTimeInterval(-60)
+        _ = await selfTest()
+
+        #expect(fake.pauses.first == NotesWriteEngine.shortcutFindsNewNotes)
     }
 
     @Test func theSelfTestStopsBeforeWritingWithoutTheShortcut() async {

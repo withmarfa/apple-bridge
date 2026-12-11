@@ -43,9 +43,9 @@ struct NotesSelfTest {
             let started = wait(for: Self.notesStart) { system.notesIsRunning() }
             record("Open Notes in the background", started, "")
             guard started else { return false }
-            // Notes answers Shortcuts only once it has loaded its accounts.
-            Thread.sleep(forTimeInterval: 3)
         }
+        let warmUp = engine.notesWarmUp()
+        if warmUp > 0 { engine.pause(warmUp) }
         let installed = system.installedShortcuts()
         guard installed?.contains(NotesShortcut.name) == true else {
             record(

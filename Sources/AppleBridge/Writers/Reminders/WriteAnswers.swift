@@ -245,6 +245,13 @@ extension AvailabilityMessages {
                 + "in a moment.")
     }
 
+    func notesWarmingUp() -> Unavailable {
+        Unavailable(
+            .notesStarting,
+            message: "Notes opened less than 30 seconds ago, and Shortcuts may not find notes yet. Nothing was "
+                + "written. Try again in a moment.")
+    }
+
     func noteSettling() -> Unavailable {
         Unavailable(
             .noteSettling,

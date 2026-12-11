@@ -35,6 +35,8 @@ public struct NotesWriting: Sendable {
     var runScript: @Sendable (_ source: String, _ arguments: [String], _ timeout: Duration) -> ScriptOutcome
     var installedShortcuts: @Sendable () -> Set<String>?
     var notesIsRunning: @Sendable () -> Bool
+    // When the running Notes started, or `nil` when it isn't running or the time isn't known.
+    var notesStartedAt: @Sendable () -> Date?
     var launchNotes: @Sendable () -> Void
     var automation: @Sendable (_ ask: Bool) -> NotesAutomation
 
@@ -42,7 +44,8 @@ public struct NotesWriting: Sendable {
     public static let system = NotesWriting(
         runShortcut: SystemNotes.runShortcut, runScript: SystemNotes.runScript,
         installedShortcuts: SystemNotes.installedShortcuts, notesIsRunning: SystemNotes.notesIsRunning,
-        launchNotes: SystemNotes.launchNotes, automation: SystemNotes.automation)
+        notesStartedAt: SystemNotes.notesStartedAt, launchNotes: SystemNotes.launchNotes,
+        automation: SystemNotes.automation)
 
     /// Whether Shortcuts holds the bridge's shortcut, or `nil` when Shortcuts doesn't answer.
     public func shortcutInstalled() -> Bool? {
@@ -91,7 +94,20 @@ enum SystemNotes {
         !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty
     }
 
+    private static let launchedByBridge = Mutex<Date?>(nil)
+
+    static func notesStartedAt() -> Date? {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+        guard !running.isEmpty else { return nil }
+        return latest(running.compactMap(\.launchDate).max(), launchedByBridge.withLock { $0 })
+    }
+
+    static func latest(_ launchDate: Date?, _ launchedByBridge: Date?) -> Date? {
+        [launchDate, launchedByBridge].compactMap(\.self).max()
+    }
+
     static func launchNotes() {
+        launchedByBridge.withLock { $0 = Date() }
         _ = run("/usr/bin/open", ["-g", "-j", "-b", bundleIdentifier], input: nil, timeout: .seconds(10))
     }
 
