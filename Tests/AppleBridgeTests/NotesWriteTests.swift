@@ -718,6 +718,14 @@ import Testing
         ).write(to: shortcut)
 
         #expect(NotesShortcut.actionsNotOffered(inShortcutAt: shortcut, toolKit: toolKit) == [])
+
+        try FileManager.default.removeItem(at: toolKit.appending(path: "Tools-prod.v1-A.sqlite"))
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date.distantPast],
+            ofItemAtPath: toolKit.appending(path: "Tools-prod.v9-B.sqlite").path)
+        try database("Tools-prod.v2-C.sqlite", flags: 7)
+
+        #expect(NotesShortcut.actionsNotOffered(inShortcutAt: shortcut, toolKit: toolKit) == [])
     }
 
     // MARK: Read-back

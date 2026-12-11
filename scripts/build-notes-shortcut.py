@@ -190,7 +190,7 @@ def not_offered(workflow):
     """The actions Shortcuts on this Mac doesn't offer to a shortcut, read from its list of actions."""
     toolkit = Path.home() / 'Library/Shortcuts/ToolKit'
     active = toolkit / 'Tools-active'
-    found = [active.resolve()] if active.is_symlink() else sorted(
+    found = [active.resolve()] if active.is_symlink() and active.resolve().exists() else sorted(
         toolkit.glob('Tools-*.sqlite'), key=lambda path: path.stat().st_mtime)
     if not found:
         sys.exit('build-notes-shortcut: Shortcuts\' list of actions is missing; open Shortcuts once and try again.')

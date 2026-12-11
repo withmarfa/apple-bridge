@@ -81,7 +81,9 @@ public enum NotesShortcut {
     private static func toolDatabase(in folder: URL) -> String? {
         let manager = FileManager.default
         let active = folder.appending(path: "Tools-active", directoryHint: .notDirectory)
-        if (try? manager.destinationOfSymbolicLink(atPath: active.path)) != nil {
+        if (try? manager.destinationOfSymbolicLink(atPath: active.path)) != nil,
+            manager.fileExists(atPath: active.path)
+        {
             return active.resolvingSymlinksInPath().path
         }
         let databases =
