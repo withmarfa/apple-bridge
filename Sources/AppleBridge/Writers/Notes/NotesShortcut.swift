@@ -60,12 +60,9 @@ public enum NotesShortcut {
     static let controlFlow: Set<String> = ["is.workflow.actions.conditional", "is.workflow.actions.repeat.each"]
 
     private static func toolVisibility(_ identifiers: Set<String>, in folder: URL) -> [String: Int64]? {
-        guard
-            let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path),
-            let name = names.filter({ $0.hasPrefix("Tools-") && $0.hasSuffix(".sqlite") }).sorted().last
+        guard let path = toolDatabase(in: folder),
+            let database = try? ReadOnlyDatabase(path: path, busyTimeout: .seconds(2))
         else { return nil }
-        let path = folder.appending(path: name, directoryHint: .notDirectory).path
-        guard let database = try? ReadOnlyDatabase(path: path, busyTimeout: .seconds(2)) else { return nil }
         var found: [String: Int64] = [:]
         do {
             try database.read { database in
@@ -78,5 +75,22 @@ public enum NotesShortcut {
             return nil
         }
         return found
+    }
+
+    // Shortcuts links `Tools-active` to the database it reads (macOS 27.0.1).
+    private static func toolDatabase(in folder: URL) -> String? {
+        let manager = FileManager.default
+        let active = folder.appending(path: "Tools-active", directoryHint: .notDirectory)
+        if (try? manager.destinationOfSymbolicLink(atPath: active.path)) != nil {
+            return active.resolvingSymlinksInPath().path
+        }
+        let databases =
+            (try? manager.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: [.contentModificationDateKey]))?
+            .filter { $0.lastPathComponent.hasPrefix("Tools-") && $0.pathExtension == "sqlite" }
+        let modified = { (url: URL) in
+            (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        }
+        return databases?.max { modified($0) < modified($1) }?.path
     }
 }

@@ -11,7 +11,6 @@ create acts only when exactly one note has the name `title` in a folder named `f
 A changed shortcut gets a new name (NotesShortcut.name), so a bridge never runs a shortcut it wasn't built for.
 """
 import argparse
-import glob
 import plistlib
 import sqlite3
 import subprocess
@@ -189,7 +188,10 @@ def encoded():
 
 def not_offered(workflow):
     """The actions Shortcuts on this Mac doesn't offer to a shortcut, read from its list of actions."""
-    found = sorted(glob.glob(str(Path.home() / 'Library/Shortcuts/ToolKit/Tools-*.sqlite')))
+    toolkit = Path.home() / 'Library/Shortcuts/ToolKit'
+    active = toolkit / 'Tools-active'
+    found = [active.resolve()] if active.is_symlink() else sorted(
+        toolkit.glob('Tools-*.sqlite'), key=lambda path: path.stat().st_mtime)
     if not found:
         sys.exit('build-notes-shortcut: Shortcuts\' list of actions is missing; open Shortcuts once and try again.')
     database = sqlite3.connect(f'file:{found[-1]}?mode=ro', uri=True)
