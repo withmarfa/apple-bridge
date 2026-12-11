@@ -35,7 +35,7 @@ import Testing
         return NotesWriteEngine(
             reader: reader ?? fixture.reader(), system: fake.writing, limit: limit, journal: journal,
             record: MemoryShortcutRecord(), readBack: .init(limit: .milliseconds(500), interval: .zero),
-            now: { Self.now },
+            now: { fake.now },
             pause: pause ?? { fake.pause($0) })
     }
 
@@ -289,15 +289,47 @@ import Testing
         #expect(fake.shortcutRuns.count == 1)
     }
 
-    @Test func aWriteToANoteNotesJustMadeWaitsUntilShortcutsCanFindIt() async throws {
+    @Test func aShortcutWriteToANoteNotesJustMadeIsRefusedBeforeAnythingRuns() async throws {
         try fake.note(
-            "NOTE-1", title: "Plan", in: workKey, created: Self.now.timeIntervalSinceReferenceDate - 0.5)
+            "NOTE-1", title: "Plan", in: workKey, created: Self.now.timeIntervalSinceReferenceDate - 4.5)
+        let etag = try await current("NOTE-1").etag
+        let commands: [NotesWriteCommand] = [
+            .append(request: "r1", id: "NOTE-1", etag: etag, text: "One.", format: .text),
+            .prepend(request: "r2", id: "NOTE-1", etag: etag, text: "One.", format: .text),
+            .addChecklistItem(request: "r3", id: "NOTE-1", etag: etag, item: "One"),
+            .pin(request: "r4", id: "NOTE-1", etag: etag, pinned: true),
+            .tag(request: "r5", id: "NOTE-1", etag: etag, name: "one", adds: true),
+        ]
+        for command in commands {
+            let answer = await perform(command)
+
+            #expect(answer.status == 503)
+            #expect(code(answer) == "note_settling")
+            #expect(answer.body.object?["retry"] == .bool(true))
+        }
+        #expect(fake.shortcutRuns.isEmpty)
+        #expect(fake.pauses.isEmpty)
+        #expect(fake.launches == 0)
+    }
+
+    @Test func aShortcutWriteToANoteFiveSecondsOldRuns() async throws {
+        try fake.note(
+            "NOTE-1", title: "Plan", in: workKey, created: Self.now.timeIntervalSinceReferenceDate - 5)
         let answer = await perform(
             .append(
                 request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag, text: "One.", format: .text))
 
         #expect(answer.status == 200)
-        #expect(fake.pauses == [1.5])
+        #expect(fake.pauses.isEmpty)
+    }
+
+    @Test func aNewNotesSettlingDoesNotStopAMoveOrADelete() async throws {
+        try fake.note(
+            "NOTE-1", title: "Plan", in: workKey, created: Self.now.timeIntervalSinceReferenceDate - 0.5)
+        let answer = await perform(
+            .move(request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag, folder: Self.other))
+
+        #expect(answer.status == 200)
     }
 
     @Test func aWriteToAnOlderNoteDoesNotWait() async throws {
@@ -823,6 +855,7 @@ import Testing
         #expect(made.allSatisfy { $0.hasPrefix(NotesSelfTest.folderPrefix) })
         #expect(!fake.shortcutRuns.contains { $0["folder"] == "Work" || $0["folder"] == "Other" })
         #expect(report.checks.first { $0.name == "Delete the test's notes and folders" }?.passed == true)
+        #expect(fake.pauses.contains(NotesWriteEngine.shortcutFindsNewNotes))
         let library = try await fixture.reader().settledLibrary()
         #expect(!library.folders.contains { $0.name.hasPrefix(NotesSelfTest.folderPrefix) })
         #expect(!library.notes.contains { $0.title.hasPrefix("Self-test") })

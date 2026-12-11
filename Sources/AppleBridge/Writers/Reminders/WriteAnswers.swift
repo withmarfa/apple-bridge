@@ -245,6 +245,13 @@ extension AvailabilityMessages {
                 + "in a moment.")
     }
 
+    func noteSettling() -> Unavailable {
+        Unavailable(
+            .noteSettling,
+            message: "Notes made this note a moment ago, and Shortcuts can't find a note that new yet. Nothing was "
+                + "written. Try again in a few seconds.")
+    }
+
     func notesAutomation(_ state: NotesAutomation) -> Unavailable {
         let how =
             state == .denied

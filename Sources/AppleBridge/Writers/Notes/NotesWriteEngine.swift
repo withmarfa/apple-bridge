@@ -105,8 +105,8 @@ struct NotesWriteEngine: Sendable {
     // A note Notes made for a create whose first try's answer was lost: made at most this long before that try's
     // shortcut started.
     static let createSlack: TimeInterval = 30
-    // Shortcuts' Find Notes misses a note for about a second after Notes first saves it (macOS 27.0.1).
-    static let shortcutFindsNewNotes: TimeInterval = 2
+    // Shortcuts' Find Notes missed a note 2.2 seconds after Notes first saved it (macOS 27.0.1).
+    static let shortcutFindsNewNotes: TimeInterval = 5
 
     // How long a write waits for its change to show in the database, counting the reads themselves.
     struct ReadBack: Sendable {
@@ -347,12 +347,11 @@ struct NotesWriteEngine: Sendable {
         tag: String = "", until shown: (NotesServedNote) -> Bool
     ) throws(Stop) -> NotesServedNote {
         let (checked, _) = try shortcutTarget(id, etag: etag, in: state)
-        try shortcutReady()
-        if let created = checked.created {
-            let age = now().timeIntervalSinceReferenceDate - created
-            if age < Self.shortcutFindsNewNotes { pause(Self.shortcutFindsNewNotes - max(age, 0)) }
+        if let created = checked.created, now().timeIntervalSinceReferenceDate - created < Self.shortcutFindsNewNotes {
+            throw Stop(.unavailable(messages.noteSettling()))
         }
-        // Asking Shortcuts and the wait take time, so the checks run again on the state the shortcut meets.
+        try shortcutReady()
+        // Asking Shortcuts takes time, so the checks run again on the state the shortcut meets.
         let (note, folder) = try shortcutTarget(id, etag: etag, in: try current())
         try runShortcut(NotesShortcut.input(operation, title: note.title, folder: folder, text: text, tag: tag))
         let after = try settled { () throws(Stop) -> NotesServedNote? in

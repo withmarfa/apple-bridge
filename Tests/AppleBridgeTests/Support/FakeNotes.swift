@@ -44,6 +44,7 @@ final class FakeNotes: @unchecked Sendable {
     private(set) var shortcutRuns: [[String: String]] = []
     private(set) var scripts: [(source: String, arguments: [String])] = []
     private(set) var pauses: [TimeInterval] = []
+    private var clock = Date(timeIntervalSinceReferenceDate: 800_000_000)
     private(set) var launches = 0
 
     init(fixture: NotesFixture) {
@@ -63,8 +64,15 @@ final class FakeNotes: @unchecked Sendable {
             automation: { [self] _ in locked { automation } })
     }
 
+    // The time the engine sees: it moves only when the engine pauses.
+    var now: Date { locked { clock } }
+
     func pause(_ seconds: TimeInterval) {
-        locked { if seconds > 0 { pauses.append(seconds) } }
+        locked {
+            guard seconds > 0 else { return }
+            pauses.append(seconds)
+            clock.addTimeInterval(seconds)
+        }
     }
 
     @discardableResult

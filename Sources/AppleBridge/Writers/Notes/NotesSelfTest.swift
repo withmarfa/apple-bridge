@@ -122,6 +122,7 @@ struct NotesSelfTest {
             "The same create again makes nothing",
             again.body.object?["made"]?.string == "already" && self.note(in: again)?.id == note.id, describe(again))
         let staleEtag = note.etag
+        waitUntilShortcutFinds(note.id)
 
         let textTitle = "Self-test text \(mark)"
         let plain = engine.perform(
@@ -264,6 +265,13 @@ struct NotesSelfTest {
     }
 
     // MARK: Helpers
+
+    // Shortcuts can't find a note Notes made a moment ago, and the engine refuses a shortcut write to one.
+    private func waitUntilShortcutFinds(_ id: String) {
+        guard let created = engine.snapshot()?.live(id)?.created else { return }
+        let wait = NotesWriteEngine.shortcutFindsNewNotes - (engine.now().timeIntervalSinceReferenceDate - created)
+        if wait > 0 { engine.pause(wait) }
+    }
 
     private func wait(for limit: Duration, until done: () -> Bool) -> Bool {
         let end = ContinuousClock.now + limit

@@ -16,6 +16,7 @@ public struct Unavailable: Error, Sendable, Equatable {
         case shortcutMissing = "shortcut_missing"
         case notesStarting = "notes_starting"
         case notesAutomation = "notes_automation"
+        case noteSettling = "note_settling"
     }
 
     public let reason: Reason
@@ -24,7 +25,7 @@ public struct Unavailable: Error, Sendable, Equatable {
     /// Whether the same request may succeed soon with nothing changed.
     public var retry: Bool {
         switch reason {
-        case .storeBusy, .writeFailed, .writeBusy, .notesStarting: true
+        case .storeBusy, .writeFailed, .writeBusy, .notesStarting, .noteSettling: true
         default: false
         }
     }
