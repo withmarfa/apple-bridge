@@ -1,13 +1,14 @@
 import Foundation
 import Synchronization
 
-// Runs every write of every app one at a time, each against the write deadline.
+// Runs the writes given to it one at a time, each against the write deadline.
 final class WriteQueue: Sendable {
     let deadline: Duration
-    private let queue = DispatchQueue(label: "so.marfa.apple-bridge.writes", qos: .userInitiated)
+    private let queue: DispatchQueue
     private let inFlight = Mutex<Set<String>>([])
 
-    init(deadline: Duration = BridgeProtocol.writeDeadline) {
+    init(label: String = "so.marfa.apple-bridge.writes", deadline: Duration = BridgeProtocol.writeDeadline) {
+        queue = DispatchQueue(label: label, qos: .userInitiated)
         self.deadline = deadline
     }
 

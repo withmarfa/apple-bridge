@@ -71,7 +71,6 @@ public final class BridgeServer: Sendable {
             store: reader, basic: EventKitWriter(), rich: rich, gate: gate,
             limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleReminders),
             journal: WriteJournal(home: configuration.home), messages: messages)
-        let queue = WriteQueue()
         let notesWrites = configuration.notesWriting.map { system in
             NotesWriteDoor(
                 engine: NotesWriteEngine(
@@ -79,11 +78,12 @@ public final class BridgeServer: Sendable {
                     limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleNotes),
                     journal: WriteJournal(home: configuration.home),
                     record: NotesShortcutFile(home: configuration.home)),
-                queue: queue)
+                queue: WriteQueue(label: "so.marfa.apple-bridge.notes-writes"))
         }
         self.core = BridgeCore(
             approvals: Approvals(home: configuration.home), reminders: reader, notes: notes,
-            messages: messages, writes: WriteDoor(engine: engine, gate: gate, queue: queue), notesWrites: notesWrites)
+            messages: messages, writes: WriteDoor(engine: engine, gate: gate, queue: WriteQueue()),
+            notesWrites: notesWrites)
     }
 
     public var state: State { stateBox.withLock { $0 } }
