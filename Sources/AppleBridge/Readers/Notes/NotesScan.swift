@@ -177,31 +177,47 @@ struct NotesScan {
                 type: trash ? 1 : type, listed: listed, shared: (row[9].integer ?? 0) != 0)
         }
         let limit = raw.count + 1
-        var folders = Folders(rows: [], byKey: [:])
-        for key in raw.keys.sorted() {
-            guard let row = raw[key] else { continue }
+        // Whether a folder is in Recently Deleted, found by walking up its parents. A loop of parents is a
+        // shape no real store has, and the folders in it are shared.
+        var trashed: [Int64: Bool] = [:]
+        var looped: Set<Int64> = []
+        for (key, row) in raw {
             var trash = false
-            var shared = false
             var ancestor: Raw? = row
             var depth = 0
             while let current = ancestor {
                 trash = trash || current.type == 1
-                shared = shared || current.shared
                 depth += 1
-                // A loop of parents is a shape no real store has; the folders in it count as shared.
                 if depth > limit {
-                    shared = true
+                    looped.insert(key)
                     break
                 }
                 ancestor = current.parent.flatMap { raw[$0] }
             }
-            let parentID = row.parent.flatMap { raw[$0]?.id }
+            trashed[key] = trash
+        }
+        let served = Set(raw.keys.filter { raw[$0]?.listed == true && trashed[$0] == false })
+
+        var folders = Folders(rows: [], byKey: [:])
+        for key in raw.keys.sorted() {
+            guard let row = raw[key] else { continue }
+            // A folder is shared when it or any folder above it is, or when a folder above it is one the
+            // bridge doesn't read or doesn't serve, since nothing then shows that it isn't shared.
+            var shared = looped.contains(key)
+            var ancestor: Raw? = row
+            var depth = 0
+            while let current = ancestor, depth <= limit {
+                shared = shared || current.shared
+                if let parent = current.parent, !served.contains(parent) { shared = true }
+                depth += 1
+                ancestor = current.parent.flatMap { raw[$0] }
+            }
+            let parentID = row.parent.flatMap { served.contains($0) ? raw[$0]?.id : nil }
             let folder = Folder(
                 key: key, id: row.id, name: row.name ?? "Notes", account: row.owner.flatMap { accounts[$0] },
                 parent: parentID, shared: shared)
-            let served = row.listed && !trash
             let value = FolderRow(
-                folder: folder, served: served,
+                folder: folder, served: served.contains(key),
                 fingerprint: [
                     row.id, folder.name, folder.account ?? "-", parentID ?? "-", "\(shared)",
                 ])

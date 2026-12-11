@@ -166,7 +166,7 @@ final class BridgeCore: Sendable {
             case .notesAccounts:
                 return caller.sign(200, Answer.encode(NotesAccounts(accounts: try await notes.accounts())))
             case .notesRevision:
-                return caller.sign(200, Answer.encode(LibraryRevision(revision: try await notes.revision())))
+                return caller.sign(200, Answer.encode(LibraryRevision(revision: try await notesLibrary.revision())))
             case .notesLibrary:
                 guard let token = Self.query("page", in: target) else {
                     return caller.sign(200, try await notesLibrary.firstPage(for: caller.plugin))
@@ -253,7 +253,7 @@ final class BridgeCore: Sendable {
         case .notes:
             let failure: Unavailable?
             do throws(Unavailable) {
-                _ = try await notes.revision()
+                _ = try await notesLibrary.revision()
                 failure = nil
             } catch {
                 failure = error

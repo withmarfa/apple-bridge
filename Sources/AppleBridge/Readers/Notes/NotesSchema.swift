@@ -54,9 +54,9 @@ struct NotesSchema {
     }
 
     // A table that can hold a sign of sharing, such as the participants of a note or an invitation to a folder.
-    static let sharingTablePattern = ["PARTICIPANT", "INVITATION", "SHARE"]
+    static let sharingTablePattern = ["PARTICIPANT", "INVITATION", "SHAR"]
     // A column of the objects table that can hold one.
-    static let sharingColumnPattern = ["SHARE", "INVITATION", "PARTICIPANT", "ZONEOWNER", "COLLABOR"]
+    static let sharingColumnPattern = ["SHAR", "INVITATION", "PARTICIPANT", "ZONEOWNER", "COLLABOR"]
     static let sharingReferences = ["ZNOTE", "ZFOLDER", "ZROOTOBJECT"]
 
     var sharingColumns: [String] {
@@ -72,7 +72,7 @@ struct NotesSchema {
     // SQL that is true for a row of the objects table, as `alias`, that carries any sign of sharing.
     // A column counts when it holds a non-zero number or a non-empty text or blob, and a table counts
     // when it has a row that names the object. Failing closed, a table with rows and no way to tell
-    // whom they name is a shape the bridge does not know.
+    // whom they name, or a row that names no one, is a shape the bridge does not know.
     func sharing(_ alias: String, database: ReadOnlyDatabase) throws -> String {
         var terms: [String] = []
         for name in sharingColumns where name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) {
@@ -90,6 +90,10 @@ struct NotesSchema {
                 if count > 0 { throw Violation(detail: "rows of \(table) that name no object") }
                 continue
             }
+            let unnamed = references.map { "\"\($0)\" IS NULL" }.joined(separator: " AND ")
+            let orphans =
+                try database.rows("SELECT count(*) FROM \"\(table)\" WHERE \(unnamed)").first?.first?.integer ?? 0
+            if orphans > 0 { throw Violation(detail: "rows of \(table) that name no object") }
             for reference in references {
                 terms.append("EXISTS (SELECT 1 FROM \"\(table)\" s WHERE s.\"\(reference)\" = \(alias).Z_PK)")
             }

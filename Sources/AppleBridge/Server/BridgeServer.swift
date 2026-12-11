@@ -83,6 +83,7 @@ public final class BridgeServer: Sendable {
     /// Serves until the task is cancelled.
     public func run() async throws {
         let core = self.core
+        core.notesLibrary.warm()
         let expectedHost: @Sendable () -> String? = { [self] in
             guard case .running(let port) = state else { return nil }
             return "127.0.0.1:\(port)"

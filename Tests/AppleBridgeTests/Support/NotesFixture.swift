@@ -210,13 +210,15 @@ final class NotesFixture: @unchecked Sendable {
                 .integer(attachment), .integer(numbers.attachment), .text(id), .text(type), .integer(media),
                 .integer(note),
             ])
-        if write {
-            let file = root.appending(path: "Accounts/\(Self.account)/Media/MEDIA-\(id)/\(generation)/\(name)")
-            try FileManager.default.createDirectory(
-                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try contents.write(to: file)
-        }
+        if write { try writeMedia(id: id, name: name, generation: generation, contents: contents) }
         return attachment
+    }
+
+    // The file of a media row, at the path Notes gives it.
+    func writeMedia(id: String, name: String = "photo.jpg", generation: String = "GEN-1", contents: Data) throws {
+        let file = root.appending(path: "Accounts/\(Self.account)/Media/MEDIA-\(id)/\(generation)/\(name)")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try contents.write(to: file)
     }
 
     // A drawing: no media row, and a fallback image of its own.
@@ -294,6 +296,20 @@ final class NotesFixture: @unchecked Sendable {
 
     func reader(busyTimeout: Duration = .milliseconds(200)) -> NotesReader {
         NotesReader(folder: root, messages: AvailabilityMessages(programName: "Test Bridge"), busyTimeout: busyTimeout)
+    }
+}
+
+extension NotesReader {
+    // The library once the files' hashes, which the bridge computes in the background, are ready.
+    func settledLibrary() async throws -> NotesLibrary {
+        for _ in 0..<200 {
+            do {
+                return try await library()
+            } catch let error as Unavailable where error.reason == .storeBusy {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        return try await library()
     }
 }
 

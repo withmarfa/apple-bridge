@@ -57,8 +57,13 @@ private struct NotesPage: Decodable {
         return answer
     }
 
+    // A read of the library answers `store_busy` while the bridge hashes the files in the background.
     private func page(_ target: String, _ core: BridgeCore) async throws -> NotesPage {
-        let answer = await get(target, core)
+        var answer = await get(target, core)
+        for _ in 0..<200 where answer.status == 503 && error(answer)?.reason == "store_busy" {
+            try await Task.sleep(for: .milliseconds(25))
+            answer = await get(target, core)
+        }
         try #require(answer.status == 200, "\(String(decoding: answer.body, as: UTF8.self))")
         return try JSONDecoder().decode(NotesPage.self, from: answer.body)
     }
@@ -79,9 +84,12 @@ private struct NotesPage: Decodable {
     // MARK: Routes
 
     @Test func theLibraryIsServedInTheProtocolsShape() async throws {
-        let key = try fixture.note(id: "NOTE-1", title: "One", runs: [Run("One\n", style: 0), Run("Body")])
+        let key = try fixture.note(
+            id: "NOTE-1", title: "One",
+            runs: [Run("One\n", style: 0), Run("Body"), .attachment("IMG-1", "public.jpeg")])
         try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
         let core = try core()
+        _ = try await page("/v1/notes/library", core)
 
         let answer = await get("/v1/notes/library", core)
 
@@ -186,13 +194,58 @@ private struct NotesPage: Decodable {
         #expect(status.permissions.fullDiskAccess == .denied)
     }
 
+    // MARK: Busy and warming
+
+    @Test func aLibraryWhoseFilesAreStillBeingHashedIsAnAnswerOf503StoreBusyWithRetry() async throws {
+        let key = try fixture.note(
+            id: "NOTE-1", title: "One", runs: [Run("One\n", style: 0), .attachment("IMG-1", "public.jpeg")])
+        try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
+        let release = DispatchSemaphore(value: 0)
+        var reader = fixture.reader()
+        reader.willHash = { release.wait() }
+        let core = try core(notes: reader)
+
+        let busy = await get("/v1/notes/library", core)
+
+        #expect(busy.status == 503)
+        #expect(error(busy)?.reason == "store_busy")
+        #expect(String(decoding: busy.body, as: UTF8.self).contains(#""retry":true"#))
+
+        release.signal()
+        #expect(try await page("/v1/notes/library", core).attachments.map(\.id) == ["IMG-1"])
+    }
+
+    @Test func aRevisionThatMovedStartsHashingTheFilesInTheBackground() async throws {
+        let key = try fixture.note(
+            id: "NOTE-1", title: "One", runs: [Run("One\n", style: 0), .attachment("IMG-1", "public.jpeg")])
+        try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
+        let count = Mutex(0)
+        var reader = fixture.reader()
+        reader.willHash = { count.withLock { $0 += 1 } }
+        let core = try core(notes: reader)
+
+        #expect(await get("/v1/notes/revision", core).status == 200)
+        for _ in 0..<200 where count.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(count.withLock { $0 } == 1)
+
+        let second = try fixture.note(
+            id: "NOTE-2", title: "Two", runs: [Run("Two\n", style: 0), .attachment("IMG-2", "public.jpeg")])
+        try fixture.media(id: "IMG-2", in: second, contents: Self.photo + Data([1]))
+        #expect(await get("/v1/notes/revision", core).status == 200)
+        for _ in 0..<200 where count.withLock({ $0 }) < 2 { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(count.withLock { $0 } == 2)
+    }
+
     // MARK: Paging
 
     @Test func aLibraryLargerThanOnePageIsServedInPagesOfOneSnapshot() async throws {
         for index in 0..<6 {
             let key = try fixture.note(
                 id: String(format: "NOTE-%02d", index), title: "Note \(index)",
-                runs: [Run("Note \(index)\n", style: 0), Run("Body of note \(index)")])
+                runs: [
+                    Run("Note \(index)\n", style: 0), Run("Body of note \(index)"),
+                    .attachment("IMG-\(index)", "public.jpeg"),
+                ])
             if index % 2 == 0 { try fixture.media(id: "IMG-\(index)", in: key, contents: Self.photo) }
         }
         var limits = LibraryService.Limits()
@@ -330,7 +383,8 @@ private struct NotesPage: Decodable {
     }
 
     @Test func aRangeOfAFileLargerThanOneRangeCanBeReadInPartsAndHashesToTheListedHash() async throws {
-        let key = try fixture.note(id: "NOTE-1", title: "One", runs: [Run("One")])
+        let key = try fixture.note(
+            id: "NOTE-1", title: "One", runs: [Run("One\n", style: 0), .attachment("BIG-1", "public.jpeg")])
         let big = Data((0..<(NotesFiles.maximumRange + 1234)).map { UInt8($0 % 251) })
         try fixture.media(id: "BIG-1", in: key, contents: big)
         let core = try core()

@@ -163,8 +163,8 @@ final class BridgeModel {
 
     nonisolated private static func describe(_ reader: NotesReader) async -> String {
         do {
-            let library = try await reader.library()
-            return "\(library.notes.count) notes in \(library.folders.count) folders"
+            _ = try await reader.revision()
+            return "Notes can be read"
         } catch {
             return error.message
         }

@@ -7,6 +7,8 @@ struct NotesRendered: Sendable, Equatable {
     let body: String
     let tags: [String]
     let links: [String]
+    // The identifiers of the attachments the text holds, in the order it holds them, each once.
+    let attachments: [String]
 
     // The Markdown of every paragraph after the first, which is the title, unless the first holds an
     // attachment: then the title is not its text and the paragraph stays in the body.
@@ -20,11 +22,20 @@ struct NotesRendered: Sendable, Equatable {
         found.collect(content, depth: 0)
         tags = found.tags
         links = found.links
+        attachments = found.attachments
+    }
+
+    // The rows that `rendered` names in the order it names them, or every row when the text is unreadable.
+    static func listed(_ rows: [String], in rendered: NotesRendered?) -> [String] {
+        guard let rendered else { return rows }
+        let held = Dictionary(rows.map { ($0.uppercased(), $0) }, uniquingKeysWith: { first, _ in first })
+        return rendered.attachments.compactMap { held[$0] }
     }
 
     private struct Found {
         var tags: [String] = []
         var links: [String] = []
+        var attachments: [String] = []
         private var tagKeys: Set<String> = []
 
         mutating func collect(_ content: TopoText.Note.Content, depth: Int) {
@@ -32,6 +43,10 @@ struct NotesRendered: Sendable, Equatable {
                 for run in paragraph.runs {
                     if let target = run.linkedNoteID?.description { addLink(target) }
                     guard let attachment = run.attachment else { continue }
+                    if !attachment.kind.isInline {
+                        let id = attachment.id.description.uppercased()
+                        if !attachments.contains(id) { attachments.append(id) }
+                    }
                     switch attachment.kind {
                     case .hashtag:
                         if let tag = attachment.displayText.flatMap(TopoText.Note.Tag.init) { add(tag.name) }

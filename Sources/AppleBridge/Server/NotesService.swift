@@ -13,6 +13,7 @@ final class NotesService: Sendable {
     let now: @Sendable () -> Date
     let limits: LibraryService.Limits
     private let snapshots = Mutex<[BridgePlugin: Snapshot]>([:])
+    private let seen = Mutex<String?>(nil)
 
     init(
         reader: NotesReader, now: @escaping @Sendable () -> Date, limits: LibraryService.Limits = .init()
@@ -20,6 +21,21 @@ final class NotesService: Sendable {
         self.reader = reader
         self.now = now
         self.limits = limits
+    }
+
+    // The reader's revision. When it differs from the last one answered, the reader starts decoding and hashing.
+    func revision() async throws(Unavailable) -> String {
+        let revision = try await reader.revision()
+        let moved = seen.withLock { seen in
+            defer { seen = revision }
+            return seen != revision
+        }
+        if moved { warm() }
+        return revision
+    }
+
+    func warm() {
+        reader.warm()
     }
 
     func firstPage(for plugin: BridgePlugin) async throws(Unavailable) -> Data {

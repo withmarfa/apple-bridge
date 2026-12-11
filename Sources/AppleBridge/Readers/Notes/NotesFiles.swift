@@ -18,16 +18,6 @@ enum NotesFiles {
         UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
     }
 
-    // The length and SHA-256 of the file, or `nil` when it can't be read whole or changed while it was read.
-    static func describe(_ url: URL, cache: NotesFileHashes) -> Description? {
-        guard let before = Identity(url) else { return nil }
-        if let known = cache.value(for: before) { return known }
-        guard let hash = hash(url), let after = Identity(url), after == before else { return nil }
-        let description = Description(size: before.size, sha256: hash)
-        cache.store(description, for: before)
-        return description
-    }
-
     enum Range: Sendable, Equatable {
         case missing
         case beyondEnd
@@ -56,7 +46,7 @@ enum NotesFiles {
         return .bytes(data.prefix(done))
     }
 
-    private static func hash(_ url: URL) -> String? {
+    fileprivate static func hash(_ url: URL) -> String? {
         let descriptor = open(url.path, O_RDONLY)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
@@ -89,22 +79,83 @@ enum NotesFiles {
     }
 }
 
+// The SHA-256 of each attachment file, computed one file at a time in the background so that no read of the
+// library waits on a large file.
 final class NotesFileHashes: Sendable {
-    private let known = Mutex<[String: (NotesFiles.Identity, NotesFiles.Description)]>([:])
-
-    func value(for identity: NotesFiles.Identity) -> NotesFiles.Description? {
-        known.withLock { known in
-            guard let entry = known[identity.path], entry.0 == identity else { return nil }
-            return entry.1
-        }
+    enum Outcome: Sendable, Equatable {
+        case ready(NotesFiles.Description)
+        case pending
+        case absent
+        case failed
     }
 
-    func store(_ description: NotesFiles.Description, for identity: NotesFiles.Identity) {
-        known.withLock { $0[identity.path] = (identity, description) }
+    private enum Known {
+        case hashed(NotesFiles.Description)
+        case failed
+    }
+
+    private struct State {
+        var known: [String: (identity: NotesFiles.Identity, result: Known)] = [:]
+        var pending: Set<NotesFiles.Identity> = []
+    }
+
+    private let state = Mutex(State())
+    private let queue = DispatchQueue(label: "so.marfa.apple-bridge.notes-hashes", qos: .utility)
+
+    func outcome(for url: URL, willHash: @escaping @Sendable () -> Void) -> Outcome {
+        guard let identity = NotesFiles.Identity(url) else { return .absent }
+        let (outcome, start) = state.withLock { state -> (Outcome, Bool) in
+            if let known = state.known[identity.path], known.identity == identity {
+                switch known.result {
+                case .hashed(let description): return (.ready(description), false)
+                case .failed: return (.failed, false)
+                }
+            }
+            return (.pending, state.pending.insert(identity).inserted)
+        }
+        if start {
+            queue.async { [self] in
+                willHash()
+                let hash = NotesFiles.hash(url)
+                let after = NotesFiles.Identity(url)
+                state.withLock { state in
+                    state.pending.remove(identity)
+                    guard after == identity else { return }
+                    state.known[identity.path] = (
+                        identity,
+                        hash.map { .hashed(NotesFiles.Description(size: identity.size, sha256: $0)) } ?? .failed
+                    )
+                }
+            }
+        }
+        return outcome
     }
 
     // Forgets the files that no read named, so the cache holds only what the library still has.
     func keep(_ paths: Set<String>) {
-        known.withLock { known in known = known.filter { paths.contains($0.key) } }
+        state.withLock { state in state.known = state.known.filter { paths.contains($0.key) } }
     }
+}
+
+struct NotesStoreMark: Equatable, Sendable {
+    private struct File: Equatable, Sendable {
+        let size: Int64
+        let modified: Int64
+        let inode: UInt64
+    }
+
+    private let files: [File?]
+
+    init(folder: URL, database: String) {
+        files = [database, database + "-wal"].map { name in
+            var info = stat()
+            guard stat(folder.appending(path: name, directoryHint: .notDirectory).path, &info) == 0 else { return nil }
+            return File(
+                size: Int64(info.st_size),
+                modified: Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec),
+                inode: UInt64(info.st_ino))
+        }
+    }
+
+    var isReadable: Bool { files[0] != nil }
 }

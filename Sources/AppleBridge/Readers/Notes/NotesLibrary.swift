@@ -42,9 +42,9 @@ public struct NotesFolder: Sendable, Equatable, Codable {
     public let name: String
     /// The ``NotesAccount/id`` of the folder's account, or `nil` when its account row is gone.
     public let account: String?
-    /// The `id` of the folder that holds this one.
+    /// The `id` of the folder that holds this one, or `nil` at the top and when the bridge doesn't serve the parent.
     public let parent: String?
-    /// Whether the folder or any folder above it carries a sign of sharing.
+    /// Whether the folder or any folder above it carries a sign of sharing or is one the bridge can't read or serve.
     public let shared: Bool
 
     public init(id: String, name: String, account: String?, parent: String?, shared: Bool) {
@@ -69,7 +69,7 @@ public struct NotesFolder: Sendable, Equatable, Codable {
 public enum NotesUnreadable: String, Sendable, Codable, Comparable {
     /// The note's text is missing from this Mac or in a form the bridge can't decode.
     case body
-    /// An attachment of the note that holds a file has no file on this Mac, or its file changed while it was read.
+    /// An attachment the note's text names that holds a file has no file on this Mac, or its file can't be read whole.
     case attachments
 
     public static func < (left: Self, right: Self) -> Bool { left.rawValue < right.rawValue }
@@ -98,7 +98,7 @@ public struct NotesNote: Sendable, Equatable, Codable {
     /// The identifiers of the notes this note links to, in the order the links first appear, each once.
     public let links: [String]
     public let unreadable: [NotesUnreadable]
-    /// A hash of the note's row and its attachment rows, which changes when any of them does.
+    /// A hash of the note's row, its attachment rows and the attachments with no file on this Mac, which changes when any of them does.
     public let etag: String
 
     public init(
@@ -180,7 +180,7 @@ public struct NotesLibrary: Sendable, Equatable {
     public let accounts: [NotesAccount]
     public let folders: [NotesFolder]
     public let notes: [NotesNote]
-    /// The files of the notes, in the order of the notes.
+    /// The files of the notes, in the order of the notes and, within a note, of its text.
     public let attachments: [NotesAttachment]
     /// Equal to what ``NotesReader/revision()`` answers for the same state of the store.
     public let revision: String
