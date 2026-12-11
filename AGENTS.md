@@ -15,7 +15,7 @@ The design reference is `docs/protocol.md`.
 - Logs never hold an item's content or a key.
 - Marfa sends nothing about itself until its owner sets where: no vendor token, name or dependency in this repository's shipped code, and nothing sent by default. The rule is in withmarfa/marfa's `AGENTS.md`; `scripts/check-vendor.sh`, run by `ci.yml`'s `Lint workflows` on every change, enforces it here. It fails on the vendor's name or project key in a path or file outside Markdown and agent files, which also finds an SDK in `Package.swift` or `Package.resolved`, and on an entry of `scripts/vendor-allowlist.txt` (exact paths, each with its reason) that no longer exists.
 - `scripts/lint.sh` is the format lint. Run it before a push. `ci.yml`'s `Lint Swift` runs `scripts/lint.sh --portable` on Linux, in the Swift release's container, so a format mistake fails a pull request in seconds without a Mac, and `Build + test` does not start until it passes. `--portable` leaves out `BeginDocumentationCommentWithOneLineSummary`, which splits a comment into sentences differently on Linux; `Build + test` runs every rule.
-- `ci.yml`'s `Lint workflows` runs actionlint on every workflow and shellcheck on `scripts/` for every pull request and push, whatever it changes, with the tests of the scripts.
+- `ci.yml`'s `Lint workflows` runs actionlint on every workflow and shellcheck on `scripts/` for every pull request and push, whatever it changes, with the tests of the scripts. It also fails when `App/Shortcuts/` holds an unsigned Notes shortcut other than the one `scripts/build-notes-shortcut.py` builds; run the script on a Mac after changing it, and commit both files it writes.
 
 ## CI and merging
 

@@ -23,6 +23,19 @@ enum Refusal: String, Sendable, Equatable {
     case capabilityOff = "capability_off"
     case repeatingNeedsOccurrence = "repeating_needs_occurrence"
     case notRepeatingOccurrence = "not_repeating_occurrence"
+    case sharedNote = "shared_note"
+    case sharedFolder = "shared_folder"
+    case lockedNote = "locked_note"
+    case unreadableNote = "unreadable_note"
+    case titleNotUnique = "title_not_unique"
+    case titleTooCommon = "title_too_common"
+    case folderNotFound = "folder_not_found"
+    case folderNameNotUnique = "folder_name_not_unique"
+    case otherAccount = "other_account"
+    case invalidTitle = "invalid_title"
+    case invalidText = "invalid_text"
+    case invalidItem = "invalid_item"
+    case tagNotAlone = "tag_not_alone"
 }
 
 enum WritePart: String, Sendable, Equatable, CaseIterable {
@@ -121,6 +134,14 @@ struct WriteAnswer: Sendable, Equatable {
             ]))
     }
 
+    static func conflict(_ message: String, note: NotesNote?) -> WriteAnswer {
+        WriteAnswer(
+            status: 409,
+            body: .object([
+                "error": "conflict", "message": .string(message), "note": note.map { JSONValue(encoding: $0) } ?? .null,
+            ]))
+    }
+
     static func unavailable(_ unavailable: Unavailable) -> WriteAnswer {
         WriteAnswer(
             status: 503,
@@ -138,6 +159,22 @@ struct WriteAnswer: Sendable, Equatable {
         body["id"] = .string(id)
         return WriteAnswer(status: 504, body: .object(body))
     }
+
+    static let notesOutcomeUnknown = WriteAnswer(status: 504, body: .object(notesOutcomeUnknownBody))
+
+    // After a create: `id` is the identifier of the note the bridge found, when it found one.
+    static func notesOutcomeUnknown(id: String) -> WriteAnswer {
+        var body = notesOutcomeUnknownBody
+        body["id"] = .string(id)
+        return WriteAnswer(status: 504, body: .object(body))
+    }
+
+    private static let notesOutcomeUnknownBody: [String: JSONValue] = [
+        "error": "outcome_unknown",
+        "message": .string(
+            "The bridge can't tell whether the write was applied: it didn't finish in time, or Notes didn't show it "
+                + "in time. Read the notes again before sending it again."),
+    ]
 
     private static let outcomeUnknownBody: [String: JSONValue] = [
         "error": "outcome_unknown",
@@ -192,6 +229,45 @@ extension AvailabilityMessages {
 
     func writeFailed(_ detail: String) -> Unavailable {
         Unavailable(.writeFailed, message: "\(detail) Nothing was written.")
+    }
+
+    func shortcutMissing(_ name: String) -> Unavailable {
+        Unavailable(
+            .shortcutMissing,
+            message: "The bridge writes to Notes through the shortcut \"\(name)\", which Shortcuts doesn't have. "
+                + "Add it with Add Notes Shortcut in the bridge's menu. Nothing was written.")
+    }
+
+    func notesStarting() -> Unavailable {
+        Unavailable(
+            .notesStarting,
+            message: "Notes wasn't open, so the bridge opened it in the background. Nothing was written. Try again "
+                + "in a moment.")
+    }
+
+    func notesWarmingUp() -> Unavailable {
+        Unavailable(
+            .notesStarting,
+            message: "Notes opened less than 30 seconds ago, and Shortcuts may not find notes yet. Nothing was "
+                + "written. Try again in a moment.")
+    }
+
+    func noteSettling() -> Unavailable {
+        Unavailable(
+            .noteSettling,
+            message: "Notes made this note a moment ago, and Shortcuts can't find a note that new yet. Nothing was "
+                + "written. Try again in a few seconds.")
+    }
+
+    func notesAutomation(_ state: NotesAutomation) -> Unavailable {
+        let how =
+            state == .denied
+            ? "Turn on Notes under \(programName) in System Settings > Privacy & Security > Automation."
+            : "Allow it with Allow Control of Notes in the bridge's menu."
+        return Unavailable(
+            .notesAutomation,
+            message: "The bridge needs permission to control Notes to move, delete or restore a note. \(how) "
+                + "Nothing was written.")
     }
 
     func writeBusy() -> Unavailable {

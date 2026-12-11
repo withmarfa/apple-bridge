@@ -1,7 +1,8 @@
 import Foundation
 import Synchronization
 
-/// What `apple-bridge test reminders` reports: every write the bridge makes, run in lists of its own.
+/// What `apple-bridge test reminders` or `apple-bridge test notes` reports: every write the bridge makes to the
+/// app, run in lists or folders of its own.
 public struct SelfTestReport: Sendable, Codable, Equatable {
     public struct Check: Sendable, Codable, Equatable {
         public let name: String
@@ -484,12 +485,12 @@ final class MemoryJournal: CreateJournal {
 
 /// The request a running bridge watches for in its folder, and the report it leaves there.
 public enum SelfTestFiles {
-    /// Leaves a request for the running bridge and answers its identifier.
-    public static func ask(home: BridgeHome) throws -> String {
+    /// Leaves a request for the running bridge to test its writes to `app`, and answers its identifier.
+    public static func ask(home: BridgeHome, app: BridgedApp) throws -> String {
         let request = UUID().uuidString
         try home.withLock {
             try home.writeAtomically(
-                JSONEncoder().encode(Request(request: request)), to: home.selfTestRequestFile)
+                JSONEncoder().encode(Request(request: request, app: app)), to: home.selfTestRequestFile)
         }
         return request
     }
@@ -506,10 +507,10 @@ public enum SelfTestFiles {
     }
 
     // Takes the waiting request, if there is one, so it runs once.
-    static func take(home: BridgeHome) -> String? {
+    static func take(home: BridgeHome) -> (request: String, app: BridgedApp)? {
         guard let data = try? readPrivateFile(home.selfTestRequestFile) else { return nil }
         unlink(home.selfTestRequestFile.path)
-        return (try? JSONDecoder().decode(Request.self, from: data))?.request
+        return (try? JSONDecoder().decode(Request.self, from: data)).map { ($0.request, $0.app) }
     }
 
     static func write(_ report: SelfTestReport, home: BridgeHome) throws {
@@ -521,5 +522,6 @@ public enum SelfTestFiles {
 
     private struct Request: Codable {
         let request: String
+        let app: BridgedApp
     }
 }

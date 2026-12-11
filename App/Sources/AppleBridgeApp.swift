@@ -48,6 +48,25 @@ struct BridgeMenu: View {
         }
 
         Divider()
+        Section("Notes Writing") {
+            Text("Shortcut: \(bridge.shortcutDescription)")
+            if bridge.shortcutInstalled != true {
+                Button("Add Notes Shortcut…") { bridge.addNotesShortcut() }
+            }
+            if let problem = bridge.shortcutProblem {
+                Text(problem)
+            }
+            switch bridge.notesControl {
+            case .granted:
+                Text("Control of Notes: \(bridge.notesControlDescription)")
+            case .denied:
+                Button("Control of Notes: \(bridge.notesControlDescription)") { bridge.openPrivacyPane(.automation) }
+            case .notDetermined, .unknown:
+                Button("Allow Control of Notes…") { bridge.allowControlOfNotes() }
+            }
+        }
+
+        Divider()
         Section("Approved Plugins") {
             if bridge.approvedPlugins.isEmpty {
                 Text("None")

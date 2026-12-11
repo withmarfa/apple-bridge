@@ -35,6 +35,12 @@ struct NotesScan {
     let attachments: [Attachment]
     let revision: String
     var mark: NotesStoreMark?
+    // For writes: every folder row, served or not, the notes in Recently Deleted, the notes in folders neither
+    // served nor in Recently Deleted, and each account's row key. None is in `revision`.
+    var allFolders: [FolderRow] = []
+    var deleted: [Note] = []
+    var unserved: [Note] = []
+    var accountKeys: [String: Int64] = [:]
 
     // Bumped when a change to the bridge changes what it serves for an unchanged store.
     static let format = 1
@@ -61,9 +67,19 @@ struct NotesScan {
         for row in inlineRows { inlineByNote[row.note, default: []].append(row.fingerprint) }
 
         var notes: [Note] = []
+        var deleted: [Note] = []
+        var unserved: [Note] = []
         var served: [[String]] = []
         for row in noteRows {
-            guard let folder = folders.byKey[row.folderKey], folder.served else { continue }
+            guard let folder = folders.byKey[row.folderKey] else { continue }
+            guard folder.served else {
+                let note = Note(
+                    key: row.key, id: row.id, account: folder.folder.account, folder: folder.folder.id,
+                    title: row.title, created: row.created, modified: row.modified, pinned: row.pinned,
+                    locked: row.locked, shared: folder.folder.shared || row.shared, etag: "")
+                if folder.trashed { deleted.append(note) } else { unserved.append(note) }
+                continue
+            }
             let rowFingerprint = row.fingerprint + [folder.folder.id, folder.folder.shared || row.shared ? "s" : "p"]
             let etag = Canonical.hash([
                 "attachments": attachmentsByNote[row.key] ?? [], "inline": inlineByNote[row.key] ?? [],
@@ -89,7 +105,9 @@ struct NotesScan {
         ])
         return NotesScan(
             accounts: accounts.rows.map(\.account), folders: folders.rows.filter(\.served).map(\.folder),
-            notes: notes, attachments: attachments, revision: revision)
+            notes: notes, attachments: attachments, revision: revision, allFolders: folders.rows, deleted: deleted,
+            unserved: unserved,
+            accountKeys: Dictionary(accounts.keys.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first }))
     }
 
     struct NoAccount: Error {}
@@ -134,6 +152,14 @@ struct NotesScan {
         let folder: Folder
         let served: Bool
         let fingerprint: [String]
+        // The name as stored, which Recently Deleted doesn't have.
+        var storedName: String?
+        // In Recently Deleted, or Recently Deleted itself.
+        var trashed = false
+        var recentlyDeleted = false
+        var smart = false
+        // Not a tombstone of a deleted folder.
+        var live = true
     }
 
     struct Folders {
@@ -161,6 +187,8 @@ struct NotesScan {
             let owner: Int64?
             let type: Int64
             let listed: Bool
+            let smart: Bool
+            let live: Bool
             let shared: Bool
         }
         var raw: [Int64: Raw] = [:]
@@ -171,7 +199,8 @@ struct NotesScan {
             let listed = row[6].integer == 1 && (row[7].integer ?? 0) == 0 && (row[8].integer ?? 0) == 0
             raw[key] = Raw(
                 key: key, id: id, name: row[2].text, parent: row[3].integer, owner: row[4].integer,
-                type: trash ? 1 : type, listed: listed, shared: (row[9].integer ?? 0) != 0)
+                type: trash ? 1 : type, listed: listed, smart: (row[7].integer ?? 0) != 0, live: row[6].integer == 1,
+                shared: (row[9].integer ?? 0) != 0)
         }
         let limit = raw.count + 1
         var trashed: [Int64: Bool] = [:]
@@ -215,7 +244,9 @@ struct NotesScan {
                 folder: folder, served: served.contains(key),
                 fingerprint: [
                     row.id, folder.name, folder.account ?? "-", parentID ?? "-", "\(shared)",
-                ])
+                ], storedName: row.name, trashed: trashed[key] == true, recentlyDeleted: row.type == 1,
+                smart: row.smart,
+                live: row.live)
             folders.rows.append(value)
             folders.byKey[key] = value
         }

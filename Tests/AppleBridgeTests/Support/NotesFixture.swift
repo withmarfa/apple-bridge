@@ -181,6 +181,16 @@ final class NotesFixture: @unchecked Sendable {
         if let runs { try body(of: note, noteData(runs)) }
     }
 
+    func metadata(store: String) throws {
+        try execute("CREATE TABLE Z_METADATA (Z_VERSION INTEGER PRIMARY KEY, Z_UUID VARCHAR(255), Z_PLIST BLOB)")
+        try row("INSERT INTO Z_METADATA VALUES (1, ?, NULL)", [.text(store)])
+    }
+
+    func pin(_ note: Int64, _ pinned: Bool) throws {
+        try row(
+            "UPDATE ZICCLOUDSYNCINGOBJECT SET ZISPINNED = ? WHERE Z_PK = ?", [.integer(pinned ? 1 : 0), .integer(note)])
+    }
+
     func move(_ note: Int64, to folder: Int64) throws {
         try row("UPDATE ZICCLOUDSYNCINGOBJECT SET ZFOLDER = ? WHERE Z_PK = ?", [.integer(folder), .integer(note)])
     }

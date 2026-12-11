@@ -6,7 +6,7 @@ Marfa's connectors run in a sandbox that can't read Apple's databases or ask for
 
 This repository holds:
 
-- `AppleBridge`, a Swift library with the server, the request signing, the approvals, the permission checks, the readers and the Reminders writer.
+- `AppleBridge`, a Swift library with the server, the request signing, the approvals, the permission checks, the readers and the writers for Reminders and Notes.
 - `AppleBridgeObjC`, a small Objective-C library that holds every call to Apple's private ReminderKit framework and catches the exceptions it can raise.
 - `apple-bridge`, a command-line tool that approves and revokes plugins, limits what a plugin may write, tests the writer and reports the bridge's status.
 - A development menu bar app in `App/`, which runs the server.
@@ -18,7 +18,7 @@ The wire protocol is in [docs/protocol.md](docs/protocol.md).
 The bridge is in early development and targets macOS 27 only.
 
 - Reminders: the bridge reads the whole library: accounts, lists with their sections, and every reminder with its fields. It writes reminders and lists: the basic fields through EventKit, and tags, the flag, subtasks, sections and restoring a deleted reminder through ReminderKit. It never writes to a shared list.
-- Notes: the bridge reads the whole library: accounts, folders, and every note as its title and Markdown text, with its tags, links, share state and the files of its attachments. It doesn't write to Notes, and it doesn't read a locked note's text.
+- Notes: the bridge reads the whole library: accounts, folders, and every note as its title and Markdown text, with its tags, links, share state and the files of its attachments. It doesn't read a locked note's text. It writes notes through Notes' own writers: it creates notes, adds text, checklist items and tags, and pins them through a shortcut, and moves, deletes and restores them through AppleScript. It never writes to a shared or locked note.
 - Voice Memos: a plugin can be approved, and the bridge answers that it can't read the app yet.
 - The development app is built and signed locally. It isn't notarized or released as an app.
 - The Marfa plugins that use the bridge aren't released yet.
@@ -33,7 +33,7 @@ The bridge protects the owner's Apple data from other programs that can reach `1
 - **The key also sits on the Marfa server,** as a secret setting of the plugin, sealed by Marfa. Anyone who can read that secret can call the bridge as that plugin.
 - **The bridge doesn't protect against programs that run as the same macOS user** with access to its files. Such a program can read the keys in the bridge's folder, or read Apple's data the same way the bridge does.
 
-The bridge reads Apple's databases read only, and writes to Reminders only through Apple's own frameworks, never to a database. It logs no item's content and no key, and sends nothing anywhere.
+The bridge reads Apple's databases read only. It writes to Reminders only through Apple's own frameworks, and to Notes only through Notes' own Shortcuts actions and AppleScript, never to a database. It logs no item's content and no key, and sends nothing anywhere.
 
 ## Build the package
 
@@ -94,8 +94,16 @@ ln -s "/Applications/Apple Bridge WithMarfa (Dev).app/Contents/Helpers/apple-bri
 1. Open Apple Bridge WithMarfa (Dev). Its menu shows each permission, the port, the approved plugins and whether it can read Reminders' data.
 1. In the menu, choose **Full Disk Access** to open System Settings, and turn on Full Disk Access for Apple Bridge WithMarfa (Dev).
 1. Quit the bridge from its menu and open it again, so the permission takes effect.
-1. To let the bridge write to Reminders, choose **Request Reminders Access**. This is the only place the bridge asks for a permission. Reads need only Full Disk Access.
+1. To let the bridge write to Reminders, choose **Request Reminders Access**. Reads need only Full Disk Access.
+1. To let the bridge write to Notes:
+   1. Choose **Add Notes Shortcut**. Shortcuts opens the shortcut "Apple Bridge Notes 1"; add it. Creates and changes to a note's text, checklist items, tags and pins run through it.
+   1. Choose **Allow Control of Notes**, and allow it when macOS asks. Moves, deletes and restores need it.
+
+   Shortcuts finds no note while Notes is closed, so while `apple-notes` is approved the bridge checks once a minute that Notes is running, and opens it in the background if it isn't.
+
 1. To start the bridge when you log in, turn on **Open at Login** in its menu.
+
+Reminders access and control of Notes are the only permissions the bridge asks for, and it asks only from these menu items and from `apple-bridge test notes`.
 
 ## Approve a plugin
 
@@ -140,7 +148,11 @@ marfa plugins secret apple-reminders apple_bridge_key --clear
 | `apple-bridge limit apple-reminders --lists <id>...` | Lets the plugin write only these lists. A list the plugin creates joins them. |
 | `apple-bridge limit apple-reminders --clear` | Lets the plugin write every list that isn't shared. |
 | `apple-bridge limit apple-reminders` | Prints the lists the plugin may write. |
+| `apple-bridge limit apple-notes --folders <id>...` | Lets the plugin write only these folders. |
+| `apple-bridge limit apple-notes --clear` | Lets the plugin write every folder that isn't shared. |
+| `apple-bridge limit apple-notes` | Prints the folders the plugin may write. |
 | `apple-bridge test reminders` | Asks the running bridge to test every Reminders write in two lists of its own, named "Apple Bridge self-test", which it deletes after. Prints each check, and exits 1 if one fails. Their reminders stay in Recently Deleted until Reminders removes them. |
+| `apple-bridge test notes` | Asks the running bridge to test every Notes write in two folders of its own, whose names start with "Apple Bridge self-test", which it deletes after. Prints each check, and exits 1 if one fails. Their notes stay in Recently Deleted until Notes removes them. |
 | `apple-bridge serve` | Runs the server in the foreground, until you press Control-C. For development: it has the permissions of the program it runs in. |
 | `apple-bridge help` | Prints the usage. |
 
@@ -154,13 +166,26 @@ The bridge keeps its files in `~/Library/Application Support/WithMarfa/Apple Bri
 | --- | --- |
 | `plugins.json` | Each approved plugin, its key and when it was approved. Mode 0600. |
 | `bridge.json` | The port. Mode 0600. |
-| `limits.json` | The lists each plugin may write, when the owner set a limit. Mode 0600. |
+| `limits.json` | The lists or folders each plugin may write, when the owner set a limit. Mode 0600. |
 | `journal.json` | The identifier given to each of the newest 1,000 creates, by the caller's request identifier, and when its save returned, so a create sent again isn't made twice. No title or other content. Mode 0600. |
-| `selftest-request.json`, `selftest-report.json` | A self-test asked for by `apple-bridge test reminders`, and its report. Mode 0600. |
+| `notes-shortcut.json` | The name of each Notes shortcut a write has shown through. Mode 0600. |
+| `selftest-request.json`, `selftest-report.json` | A self-test asked for by `apple-bridge test reminders` or `apple-bridge test notes`, and its report. Mode 0600. |
 
 The tool and the bridge write these files atomically. They refuse to overwrite `plugins.json`, `bridge.json`, `limits.json` or `journal.json` when they can't read it, so a hand-edited mistake is never lost, and a write that needs `limits.json` or `journal.json` is refused until it's fixed.
 
 To use another folder, such as for tests, set `APPLE_BRIDGE_HOME` to its path.
+
+## Change the Notes shortcut
+
+The shortcut is built from Shortcuts' own actions by `scripts/build-notes-shortcut.py`, which writes two files to `App/Shortcuts/`: the unsigned shortcut, and a copy signed with `shortcuts sign --mode anyone`, which the app offers in **Add Notes Shortcut**. Change the shortcut only in the script, and give a changed shortcut a new name in both the script and `NotesShortcut.name`, so a bridge never runs a shortcut it wasn't built for. Then, on a Mac:
+
+```sh
+python3 scripts/build-notes-shortcut.py
+```
+
+The script refuses an action that Shortcuts doesn't offer to every shortcut. Commit both files. CI runs `python3 scripts/build-notes-shortcut.py --check`, which fails when the unsigned file isn't what the script builds.
+
+The signed copy's certificate expires on January 4, 2028. Run the script again to sign a new copy before then.
 
 ## Check the reader against your own Reminders
 

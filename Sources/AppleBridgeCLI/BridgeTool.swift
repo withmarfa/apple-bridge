@@ -17,12 +17,15 @@ struct BridgeTool: Sendable {
           plugins            List the plugins the bridge knows and which are approved.
           status             Show the bridge's folder, port, approvals and what a running bridge reports.
           port [<number>]    Show the port, or set it (1024 to 65535).
-          limit <plugin> --lists <id>...
+          limit apple-reminders --lists <id>...
                              Let the plugin write only these lists.
+          limit apple-notes --folders <id>...
+                             Let the plugin write only these folders.
           limit <plugin> --clear
-                             Let the plugin write every list that isn't shared.
+                             Let the plugin write every list or folder that isn't shared.
           limit <plugin>     Show the plugin's write limit.
           test reminders     Run the running bridge's self-test of every Reminders write.
+          test notes         Run the running bridge's self-test of every Notes write.
           serve              Run the bridge in this terminal until it is stopped.
 
         Plugins: \(BridgePlugin.allCases.map(\.rawValue).joined(separator: ", "))
@@ -51,7 +54,8 @@ struct BridgeTool: Sendable {
         case ("port", 1): return setPort(operands[0])
         case ("serve", 0): return await serve()
         case ("limit", 1...): return limit(operands)
-        case ("test", 1) where operands[0] == "reminders": return await selfTest()
+        case ("test", 1) where operands[0] == "reminders": return await selfTest(.reminders)
+        case ("test", 1) where operands[0] == "notes": return await selfTest(.notes)
         case ("help", 0), ("--help", 0), ("-h", 0):
             output(Self.usage)
             return .success
@@ -204,15 +208,19 @@ struct BridgeTool: Sendable {
         if let message = status.message { line += ". \(message)" }
         line += "\n  Full Disk Access: \(status.permissions.fullDiskAccess.rawValue)"
         if let reminders = status.permissions.reminders { line += "; Reminders access: \(reminders.rawValue)" }
+        if let automation = status.permissions.automation { line += "; control of Notes: \(automation.rawValue)" }
+        if let shortcut = status.shortcut {
+            line += "\n  Shortcut \"\(shortcut.name)\": \(shortcut.installed ? "added" : "not added")"
+            if shortcut.installed { line += shortcut.hasRun ? ", has run" : ", hasn't run yet" }
+        }
         for name in status.capabilities.keys.sorted() {
             let message = status.capabilityMessages[name].map { ". \($0)" } ?? ""
             line += "\n  Writes \(name): \(status.capabilities[name] == true ? "on" : "off")\(message)"
         }
         if let limit = status.writeLimit {
-            let lists =
-                limit.readable
-                ? limit.lists.map { "\($0.count) lists" } ?? "none" : "can't be read, so every write is refused"
-            line += "\n  Write limit: \(lists), \(limit.refused) refused"
+            let held = limit.folders.map { "\($0.count) folders" } ?? limit.lists.map { "\($0.count) lists" } ?? "none"
+            let shown = limit.readable ? held : "can't be read, so every write is refused"
+            line += "\n  Write limit: \(shown), \(limit.refused) refused"
         }
         if !status.available { healthy = false }
         return line
@@ -220,8 +228,12 @@ struct BridgeTool: Sendable {
 
     private func limit(_ operands: [String]) -> Exit {
         guard let plugin = plugin(named: operands[0]) else { return .usage }
-        guard plugin == .appleReminders else {
-            errors("apple-bridge: only apple-reminders writes, so only it takes a write limit.\n")
+        let (option, noun, form): (String, String, String)
+        switch plugin.app {
+        case .reminders: (option, noun, form) = ("--lists", "lists", "an uppercase UUID")
+        case .notes: (option, noun, form) = ("--folders", "folders", "an identifier")
+        case .voiceMemos:
+            errors("apple-bridge: only apple-reminders and apple-notes write, so only they take a write limit.\n")
             return .usage
         }
         let limits = WriteLimits(home: home)
@@ -229,23 +241,23 @@ struct BridgeTool: Sendable {
         do {
             switch options.first {
             case nil:
-                if let lists = try limits.lists(for: plugin) {
-                    output(lists.sorted().joined(separator: "\n") + (lists.isEmpty ? "" : "\n"))
-                    errors("\(plugin.rawValue) may write \(lists.count) lists.\n")
+                if let held = try limits.lists(for: plugin) {
+                    output(held.sorted().joined(separator: "\n") + (held.isEmpty ? "" : "\n"))
+                    errors("\(plugin.rawValue) may write \(held.count) \(noun).\n")
                 } else {
-                    errors("\(plugin.rawValue) may write every list that isn't shared.\n")
+                    errors("\(plugin.rawValue) may write every one of its \(noun) that isn't shared.\n")
                 }
             case "--clear" where options.count == 1:
                 try limits.set(nil, for: plugin)
-                errors("\(plugin.rawValue) may now write every list that isn't shared.\n")
-            case "--lists" where options.count > 1:
-                let lists = Array(options.dropFirst())
-                guard lists.allSatisfy(WriteLimits.isListIdentifier) else {
-                    errors("apple-bridge: each list is an uppercase UUID, as the bridge serves it.\n")
+                errors("\(plugin.rawValue) may now write every one of its \(noun) that isn't shared.\n")
+            case option where options.count > 1:
+                let held = Array(options.dropFirst())
+                guard held.allSatisfy({ WriteLimits.isIdentifier($0, for: plugin) }) else {
+                    errors("apple-bridge: each of the \(noun) is \(form), as the bridge serves it.\n")
                     return .usage
                 }
-                try limits.set(Set(lists), for: plugin)
-                errors("\(plugin.rawValue) may now write only these \(Set(lists).count) lists.\n")
+                try limits.set(Set(held), for: plugin)
+                errors("\(plugin.rawValue) may now write only these \(Set(held).count) \(noun).\n")
             default:
                 errors(Self.usage)
                 return .usage
@@ -257,18 +269,27 @@ struct BridgeTool: Sendable {
         }
     }
 
-    private func selfTest() async -> Exit {
+    private func selfTest(_ app: BridgedApp) async -> Exit {
         let request: String
         do {
-            request = try SelfTestFiles.ask(home: home)
+            request = try SelfTestFiles.ask(home: home, app: app)
         } catch {
             errors("apple-bridge: \(error)\n")
             return .failure
         }
-        errors(
-            "Asked the running bridge for its self-test. It makes two lists named \"Apple Bridge self-test\" "
-                + "and deletes them after.\n")
-        let deadline = Date().addingTimeInterval(180)
+        let minutes = app == .notes ? 5 : 3
+        switch app {
+        case .notes:
+            errors(
+                "Asked the running bridge for its self-test of Notes. It makes two folders whose names start with "
+                    + "\"Apple Bridge self-test\", writes only to notes it makes there, and deletes them after. Notes "
+                    + "keeps the deleted notes in Recently Deleted.\n")
+        default:
+            errors(
+                "Asked the running bridge for its self-test. It makes two lists named \"Apple Bridge self-test\" "
+                    + "and deletes them after.\n")
+        }
+        let deadline = Date().addingTimeInterval(TimeInterval(minutes * 60))
         while Date() < deadline {
             if let report = SelfTestFiles.report(home: home, request: request) {
                 for check in report.checks {
@@ -285,7 +306,7 @@ struct BridgeTool: Sendable {
             }
             try? await Task.sleep(for: .milliseconds(500))
         }
-        errors("apple-bridge: the bridge didn't answer within 3 minutes. Check that it's running.\n")
+        errors("apple-bridge: the bridge didn't answer within \(minutes) minutes. Check that it's running.\n")
         return .failure
     }
 
@@ -299,7 +320,8 @@ struct BridgeTool: Sendable {
         }
         let errors = self.errors
         let server = BridgeServer(
-            configuration: BridgeConfiguration(home: home, port: port, programName: "the app that runs apple-bridge"),
+            configuration: BridgeConfiguration(
+                home: home, port: port, programName: "the app that runs apple-bridge", notesWriting: .system),
             onStateChange: { state in
                 switch state {
                 case .running(let port): errors("Serving on 127.0.0.1:\(port). Press Control-C to stop.\n")

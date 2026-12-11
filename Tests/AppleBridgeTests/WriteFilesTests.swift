@@ -132,16 +132,40 @@ import Testing
 
     @Test func theLimitCommandRefusesWhatItCannotUse() async throws {
         #expect(await run("limit", "apple-reminders", "--lists", "not-a-list").0 == .usage)
-        #expect(await run("limit", "apple-notes", "--clear").0 == .usage)
+        #expect(await run("limit", "apple-voice-memos", "--clear").0 == .usage)
+        #expect(await run("limit", "apple-notes", "--lists", Self.first).0 == .usage)
+        #expect(await run("limit", "apple-notes", "--folders", "Trash/Folder").0 == .usage)
+        #expect(await run("limit", "apple-reminders", "--folders", Self.first).0 == .usage)
         #expect(await run("limit", "apple-reminders", "--lists").0 == .usage)
         #expect(await run("limit", "apple-reminders", "--clear", Self.first).0 == .usage)
         #expect(try WriteLimits(home: home).lists(for: .appleReminders) == nil)
+        #expect(try WriteLimits(home: home).lists(for: .appleNotes) == nil)
+    }
+
+    @Test func theLimitCommandTakesNotesFolders() async throws {
+        #expect(await run("limit", "apple-notes", "--folders", "DefaultFolder-CloudKit", Self.first).0 == .success)
+        #expect(try WriteLimits(home: home).lists(for: .appleNotes) == ["DefaultFolder-CloudKit", Self.first])
+        #expect(try WriteLimits(home: home).lists(for: .appleReminders) == nil)
+        #expect(await run("limit", "apple-notes", "--clear").0 == .success)
+        #expect(try WriteLimits(home: home).lists(for: .appleNotes) == nil)
+    }
+
+    @Test func aNotesLimitFileHoldsNotesFolderIdentifiers() throws {
+        try home.prepare()
+        try home.writeAtomically(
+            Data(#"{"limits":{"apple-notes":["DefaultFolder-CloudKit"]}}"#.utf8), to: home.limitsFile)
+        #expect(try WriteLimits(home: home).lists(for: .appleNotes) == ["DefaultFolder-CloudKit"])
+        try home.writeAtomically(
+            Data(#"{"limits":{"apple-reminders":["DefaultFolder-CloudKit"]}}"#.utf8), to: home.limitsFile)
+        #expect(throws: (any Error).self) { try WriteLimits(home: home).lists(for: .appleReminders) }
     }
 
     @Test func theSelfTestRequestIsTakenOnceAndItsReportFound() throws {
-        let request = try SelfTestFiles.ask(home: home)
+        let request = try SelfTestFiles.ask(home: home, app: .notes)
         #expect(mode(home.selfTestRequestFile) == 0o600)
-        #expect(SelfTestFiles.take(home: home) == request)
+        let taken = SelfTestFiles.take(home: home)
+        #expect(taken?.request == request)
+        #expect(taken?.app == .notes)
         #expect(SelfTestFiles.take(home: home) == nil)
         let report = SelfTestReport(
             request: request, passed: true, checks: [.init(name: "Create a list", passed: true, detail: "")],

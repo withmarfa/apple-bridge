@@ -68,12 +68,13 @@ final class BridgeCore: Sendable {
     let library: LibraryService
     let notesLibrary: NotesService
     let writes: WriteDoor?
+    let notesWrites: NotesWriteDoor?
     let messages: AvailabilityMessages
     let now: @Sendable () -> Date
 
     init(
         approvals: Approvals, reminders: RemindersReader, notes: NotesReader, messages: AvailabilityMessages,
-        nonces: NonceCache = NonceCache(), writes: WriteDoor? = nil,
+        nonces: NonceCache = NonceCache(), writes: WriteDoor? = nil, notesWrites: NotesWriteDoor? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         defaultRemindersList: @escaping @Sendable () -> String? = Access.defaultRemindersList,
         timeZone: @escaping @Sendable () -> String = Access.timeZone,
@@ -84,6 +85,7 @@ final class BridgeCore: Sendable {
         self.reminders = reminders
         self.notes = notes
         self.writes = writes
+        self.notesWrites = notesWrites
         self.library = LibraryService(
             reader: reminders, defaultList: defaultRemindersList, timeZone: timeZone, now: now, limits: libraryLimits)
         self.notesLibrary = NotesService(reader: notes, now: now, limits: libraryLimits)
@@ -111,6 +113,9 @@ final class BridgeCore: Sendable {
         // `/v1/reminders/lists` is a read with GET and a write with POST.
         if let write = WriteRoute.matching(path: path), method == WriteRoute.method || Route.matching(path: path) == nil
         {
+            return await answer(write, method: method, body: body, caller: caller)
+        }
+        if let write = NotesWriteRoute.matching(path: path) {
             return await answer(write, method: method, body: body, caller: caller)
         }
         guard let route = Route.matching(path: path) else {
@@ -234,6 +239,26 @@ final class BridgeCore: Sendable {
         return caller.sign(answer.status, Answer.encode(answer.body))
     }
 
+    private func answer(_ route: NotesWriteRoute, method: String, body: Data, caller: Caller) async -> BridgeAnswer {
+        guard method == NotesWriteRoute.method else {
+            return caller.sign(
+                405,
+                Answer.errorBody(code: "method_not_allowed", message: "Use \(NotesWriteRoute.method) for this route."))
+        }
+        guard caller.plugin.app == .notes else {
+            Log.auth.notice("Refused \(caller.plugin.rawValue, privacy: .public) on another app's route")
+            return caller.sign(
+                403,
+                Answer.errorBody(
+                    code: "wrong_app", message: "This plugin may reach \(caller.plugin.app.displayName) only."))
+        }
+        guard let notesWrites else {
+            return caller.sign(503, Answer.unavailableBody(messages.notWriting(.notes)))
+        }
+        let answer = await notesWrites.answer(route, body: body)
+        return caller.sign(answer.status, Answer.encode(answer.body))
+    }
+
     func status(for app: BridgedApp) async -> AppStatus {
         switch app {
         case .reminders:
@@ -258,10 +283,23 @@ final class BridgeCore: Sendable {
                 failure = error
             }
             let folderAccess: FolderAccess = failure?.reason == .fullDiskAccess ? .denied : Access.folder(notes.folder)
+            guard let notesWrites else {
+                return AppStatus(
+                    app: app, available: failure == nil, reason: failure?.reason, message: failure?.message,
+                    permissions: .init(fullDiskAccess: folderAccess, reminders: nil), capabilities: .none,
+                    writeLimit: nil)
+            }
+            let system = notesWrites.engine.system
+            let (installed, automation) = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: (system.installedShortcuts(), system.automation(false)))
+                }
+            }
             return AppStatus(
                 app: app, available: failure == nil, reason: failure?.reason, message: failure?.message,
-                permissions: .init(fullDiskAccess: folderAccess, reminders: nil), capabilities: .none,
-                writeLimit: nil)
+                permissions: .init(fullDiskAccess: folderAccess, reminders: nil, automation: automation),
+                capabilities: notesWrites.capabilities(installed: installed, automation: automation),
+                writeLimit: notesWrites.writeLimit(), shortcut: notesWrites.shortcut(installed: installed))
         case .voiceMemos:
             let unavailable = messages.notSupported(app)
             return AppStatus(

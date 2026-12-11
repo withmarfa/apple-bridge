@@ -13,13 +13,22 @@ public struct Unavailable: Error, Sendable, Equatable {
         case sharingUnknown = "sharing_unknown"
         case writeFailed = "write_failed"
         case writeBusy = "write_busy"
+        case shortcutMissing = "shortcut_missing"
+        case notesStarting = "notes_starting"
+        case notesAutomation = "notes_automation"
+        case noteSettling = "note_settling"
     }
 
     public let reason: Reason
     public let message: String
 
     /// Whether the same request may succeed soon with nothing changed.
-    public var retry: Bool { reason == .storeBusy || reason == .writeFailed || reason == .writeBusy }
+    public var retry: Bool {
+        switch reason {
+        case .storeBusy, .writeFailed, .writeBusy, .notesStarting, .noteSettling: true
+        default: false
+        }
+    }
 
     public init(_ reason: Reason, message: String) {
         self.reason = reason
@@ -70,6 +79,10 @@ public struct AvailabilityMessages: Sendable {
 
     func notSupported(_ app: BridgedApp) -> Unavailable {
         Unavailable(.notSupported, message: "This version of the bridge can't read \(app.displayName) yet.")
+    }
+
+    func notWriting(_ app: BridgedApp) -> Unavailable {
+        Unavailable(.notSupported, message: "This bridge doesn't write to \(app.displayName).")
     }
 
     static let systemVersion: String = {

@@ -1,17 +1,18 @@
 import Foundation
-import Synchronization
 
 final class WriteDoor: Sendable {
     let engine: WriteEngine
     let gate: WriteGate
-    let deadline: Duration
-    private let queue = DispatchQueue(label: "so.marfa.apple-bridge.writes", qos: .userInitiated)
-    private let inFlight = Mutex<Set<String>>([])
+    let queue: WriteQueue
 
-    init(engine: WriteEngine, gate: WriteGate, deadline: Duration = BridgeProtocol.writeDeadline) {
+    init(engine: WriteEngine, gate: WriteGate, queue: WriteQueue) {
         self.engine = engine
         self.gate = gate
-        self.deadline = deadline
+        self.queue = queue
+    }
+
+    convenience init(engine: WriteEngine, gate: WriteGate, deadline: Duration = BridgeProtocol.writeDeadline) {
+        self.init(engine: engine, gate: gate, queue: WriteQueue(deadline: deadline))
     }
 
     func answer(_ route: WriteRoute, body: Data) async -> WriteAnswer {
@@ -21,18 +22,12 @@ final class WriteDoor: Sendable {
         } catch {
             return .refused(.invalidRequest, error.message)
         }
-        // A write whose first try is still waiting or running may yet be applied, so its retry can't be answered.
-        let key = "\(command.kind) \(command.request)"
-        guard inFlight.withLock({ $0.insert(key).inserted }) else { return .outcomeUnknown }
         let engine = self.engine
-        let outcome = await run {
-            engine.perform(command)
-        } finally: { [weak self] in
-            self?.inFlight.withLock { _ = $0.remove(key) }
-        }
-        switch outcome {
+        switch await queue.run(key: "reminders \(command.kind) \(command.request)", { engine.perform(command) }) {
         case .finished(let answer):
             return answer
+        case .inFlight:
+            return .outcomeUnknown
         case .neverStarted:
             Log.writes.notice("A \(command.kind, privacy: .public) never started before the deadline")
             return .unavailable(engine.messages.writeBusy())
@@ -87,65 +82,10 @@ final class WriteDoor: Sendable {
         }
     }
 
-    // Runs on the write queue, so no other write runs while the self-test does.
     func selfTest(request: String) async -> SelfTestReport {
-        await withCheckedContinuation { continuation in
-            queue.async {
-                var test = SelfTest(door: self)
-                continuation.resume(returning: test.run(request: request))
-            }
-        }
-    }
-
-    private enum Outcome<Value: Sendable>: Sendable {
-        case finished(Value)
-        case neverStarted
-        // The deadline passed while the write ran. It runs on, and may still be applied.
-        case unknown
-    }
-
-    private enum Phase {
-        case waiting
-        case running
-        case answered
-    }
-
-    private func run<Value: Sendable>(
-        _ work: @escaping @Sendable () -> Value, finally cleanUp: @escaping @Sendable () -> Void
-    ) async -> Outcome<Value> {
-        let phase = Mutex(Phase.waiting)
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Outcome<Value>, Never>) in
-            queue.async {
-                let starts = phase.withLock { phase -> Bool in
-                    guard phase == .waiting else { return false }
-                    phase = .running
-                    return true
-                }
-                guard starts else { return }
-                let value = work()
-                cleanUp()
-                let answers = phase.withLock { phase -> Bool in
-                    defer { phase = .answered }
-                    return phase == .running
-                }
-                if answers { continuation.resume(returning: .finished(value)) }
-            }
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + deadline / .seconds(1)) {
-                let expired = phase.withLock { phase -> Phase? in
-                    guard phase != .answered else { return nil }
-                    defer { phase = .answered }
-                    return phase
-                }
-                switch expired {
-                case .waiting?:
-                    cleanUp()
-                    continuation.resume(returning: .neverStarted)
-                case .running?:
-                    continuation.resume(returning: .unknown)
-                case .answered?, nil:
-                    break
-                }
-            }
+        await queue.exclusive {
+            var test = SelfTest(door: self)
+            return test.run(request: request)
         }
     }
 }

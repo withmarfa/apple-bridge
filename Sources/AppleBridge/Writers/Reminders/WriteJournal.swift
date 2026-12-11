@@ -3,6 +3,7 @@ import Foundation
 enum JournalKind: String, Sendable, Codable {
     case reminder
     case list
+    case note
 }
 
 struct JournalEntry: Sendable, Equatable {
