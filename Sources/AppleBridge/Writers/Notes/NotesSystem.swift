@@ -35,6 +35,23 @@ public struct NotesWriting: Sendable {
         runShortcut: SystemNotes.runShortcut, runScript: SystemNotes.runScript,
         installedShortcuts: SystemNotes.installedShortcuts, notesIsRunning: SystemNotes.notesIsRunning,
         launchNotes: SystemNotes.launchNotes, automation: SystemNotes.automation)
+
+    /// Whether Shortcuts holds the bridge's shortcut, or `nil` when Shortcuts doesn't answer.
+    public func shortcutInstalled() -> Bool? {
+        installedShortcuts().map { $0.contains(NotesShortcut.name) }
+    }
+
+    /// Whether the bridge may control Notes.
+    ///
+    /// With `ask`, macOS shows its prompt when it hasn't asked yet, and this waits for the answer. It opens Notes in
+    /// the background first, since macOS can't tell while Notes is closed.
+    public func control(ask: Bool) -> NotesAutomation {
+        if ask, !notesIsRunning() {
+            launchNotes()
+            for _ in 0..<40 where !notesIsRunning() { Thread.sleep(forTimeInterval: 0.25) }
+        }
+        return automation(ask)
+    }
 }
 
 enum SystemNotes {

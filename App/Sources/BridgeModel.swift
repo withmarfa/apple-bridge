@@ -10,6 +10,7 @@ final class BridgeModel {
     enum PrivacyPane: String {
         case fullDiskAccess = "Privacy_AllFiles"
         case reminders = "Privacy_Reminders"
+        case automation = "Privacy_Automation"
     }
 
     private(set) var serverState: BridgeServer.State = .starting
@@ -21,6 +22,9 @@ final class BridgeModel {
     private(set) var notesDescription = "Checking…"
     private(set) var approvedPlugins: [BridgePlugin] = []
     private(set) var opensAtLogin = false
+    private(set) var notesControl: NotesAutomation = .unknown
+    private(set) var shortcutInstalled: Bool?
+    private(set) var shortcutProblem: String?
 
     @ObservationIgnored private let home = BridgeHome.resolve()
     @ObservationIgnored private let programName =
@@ -29,6 +33,7 @@ final class BridgeModel {
         messages: AvailabilityMessages(programName: programName))
     @ObservationIgnored private var serverTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshes = 0
     @ObservationIgnored private let log = Logger(subsystem: "so.marfa.apple-bridge", category: "app")
 
     init() {
@@ -66,6 +71,23 @@ final class BridgeModel {
         case .granted: "On"
         case .denied: "Off"
         case .unknown: "Unknown"
+        }
+    }
+
+    var notesControlDescription: String {
+        switch notesControl {
+        case .granted: "On"
+        case .denied: "Off"
+        case .notDetermined: "Not Requested"
+        case .unknown: "Unknown"
+        }
+    }
+
+    var shortcutDescription: String {
+        switch shortcutInstalled {
+        case true?: "Added"
+        case false?: "Not Added"
+        case nil: "Unknown"
         }
     }
 
@@ -108,6 +130,30 @@ final class BridgeModel {
             refresh()
             checkStores()
         }
+    }
+
+    func allowControlOfNotes() {
+        Task {
+            notesControl = await Task.detached { NotesWriting.system.control(ask: true) }.value
+        }
+    }
+
+    // Shortcuts refuses a shortcut that holds an action it doesn't offer, so the bridge checks its unsigned copy
+    // first and opens the signed one, which Shortcuts offers to add.
+    func addNotesShortcut() {
+        guard let signed = Bundle.main.url(forResource: NotesShortcut.name, withExtension: "shortcut"),
+            let unsigned = Bundle.main.url(forResource: NotesShortcut.name + ".unsigned", withExtension: "shortcut")
+        else {
+            shortcutProblem = "The shortcut is missing from the app. Build the app again."
+            return
+        }
+        if let refused = NotesShortcut.actionsNotOffered(inShortcutAt: unsigned), !refused.isEmpty {
+            log.error("Shortcuts doesn't offer \(refused.joined(separator: ", "), privacy: .public)")
+            shortcutProblem = "Shortcuts on this Mac doesn't offer every action the shortcut uses. Update the bridge."
+            return
+        }
+        shortcutProblem = nil
+        NSWorkspace.shared.open(signed)
     }
 
     func openPrivacyPane(_ pane: PrivacyPane) {
@@ -159,6 +205,18 @@ final class BridgeModel {
         notesAccess = Access.folder(NotesReader.defaultFolder)
         approvedPlugins = ((try? Approvals(home: home).load()) ?? [:]).keys.sorted { $0.rawValue < $1.rawValue }
         opensAtLogin = SMAppService.mainApp.status == .enabled
+        let checksShortcut = refreshes % 6 == 0
+        refreshes += 1
+        Task {
+            let (control, installed) = await Task.detached {
+                (
+                    NotesWriting.system.control(ask: false),
+                    checksShortcut ? NotesWriting.system.shortcutInstalled() : nil
+                )
+            }.value
+            notesControl = control
+            if checksShortcut { shortcutInstalled = installed }
+        }
         if checkingStoresOnChange, previous != (fullDiskAccess, remindersAccess, notesAccess) { checkStores() }
     }
 

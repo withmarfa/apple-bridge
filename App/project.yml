@@ -20,6 +20,8 @@ targets:
     platform: macOS
     sources:
       - path: Sources
+      - path: Shortcuts
+        buildPhase: resources
     dependencies:
       - package: AppleBridge
         product: AppleBridge
@@ -41,6 +43,8 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         INFOPLIST_KEY_NSRemindersFullAccessUsageDescription: >-
           Apple Bridge reads your reminders for the Marfa plugins you approve.
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: >-
+          Apple Bridge moves, deletes, and restores notes for the Marfa plugins you approve.
   apple-bridge:
     type: tool
     platform: macOS
