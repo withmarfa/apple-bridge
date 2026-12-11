@@ -14,33 +14,33 @@ public struct NotesReader: Sendable {
     }
 
     static let databaseName = "NoteStore.sqlite"
-    // Notes a TopoText snapshot decodes before it closes, so none holds Notes' database open for long.
     static let batchSize = 25
     static let attempts = 3
+    static let fileBatchSize = 200
 
     public let folder: URL
     public let messages: AvailabilityMessages
     let busyTimeout: Duration
     let store: Store
     let renders = NotesRenderCache()
-    let hashes = NotesFileHashes()
+    let hashes: NotesFileHashes
     let state = NotesReaderState()
-    // Called with the identifier of each note TopoText decodes.
     var decoded: @Sendable (String) -> Void = { _ in }
-    // Called after a library read has read the store and before it checks that the store did not move.
     var afterRead: @Sendable () -> Void = {}
-    // Called before each file is hashed, on the hashing queue.
     var willHash: @Sendable () -> Void = {}
-    // Called each time the whole library's rows are read.
     var scanned: @Sendable () -> Void = {}
 
     public init(
         folder: URL = NotesReader.defaultFolder, messages: AvailabilityMessages, busyTimeout: Duration = .seconds(2)
     ) {
+        self.init(folder: folder, messages: messages, busyTimeout: busyTimeout, settle: .seconds(3))
+    }
+
+    init(folder: URL, messages: AvailabilityMessages, busyTimeout: Duration, settle: Duration) {
         self.folder = folder
         self.messages = messages
         self.busyTimeout = busyTimeout
-        // A limit of a minute is far over what a batch of notes takes, and positive, which is all the initializer checks.
+        hashes = NotesFileHashes(settle: settle)
         store = Store(root: folder, configuration: (try? Store.Configuration(timeLimit: .seconds(60))) ?? .default)
     }
 
@@ -52,8 +52,9 @@ public struct NotesReader: Sendable {
     /// A hash of the state the library serves, read without decoding any note.
     public func revision() async throws(Unavailable) -> String {
         let scan = try await scan()
-        let candidates = state.missing.intersection(scan.attachments.map(\.id))
-        return Self.revision(of: scan, missing: try await stillMissing(candidates))
+        let index = try await fileIndex(of: scan)
+        let observations = await observe(index) { _ in .churners }
+        return Self.revision(of: scan, index: index, observations: observations)
     }
 
     /// The whole library: accounts, folders, notes and the files of their attachments.
@@ -64,10 +65,7 @@ public struct NotesReader: Sendable {
             let before = try await scan()
             let assembled = try await assemble(before)
             afterRead()
-            if try await scan().revision == before.revision {
-                state.missing = assembled.missing
-                return assembled.library
-            }
+            if try await scan().revision == before.revision { return assembled }
         }
         Log.notes.notice("Notes kept changing while the library was read")
         throw messages.storeBusy(.notes)
@@ -84,53 +82,93 @@ public struct NotesReader: Sendable {
 
     func file(id: String, offset: Int64, length: Int) async throws(Unavailable) -> NotesFiles.Range {
         let identifier = id.uppercased()
-        guard try await attachmentIDs().contains(identifier),
-            let attachmentID = TopoText.Note.Attachment.ID(identifier)
+        let index = try await currentFileIndex()
+        guard let owner = index.owners[identifier], let note = index.notes[owner.note],
+            try await listed(note).contains(where: { $0.uppercased() == identifier }),
+            let url = index.urls[owner.row]
         else { return .missing }
-        let url: URL?
-        do {
-            url = try await store.fileURL(for: attachmentID)
-        } catch NotesError.attachmentNotFound {
-            return .missing
-        } catch NotesError.noteLocked {
-            return .missing
-        } catch {
-            throw unavailable(error)
-        }
-        guard let url else { return .missing }
         return await Self.blocking { NotesFiles.read(url, offset: offset, length: length) }
     }
 
-    private func attachmentIDs() async throws(Unavailable) -> Set<String> {
+    private func currentFileIndex() async throws(Unavailable) -> NotesFileIndex {
         let mark = NotesStoreMark(folder: folder, database: Self.databaseName)
-        if mark.isReadable, let known = state.attachmentIDs(for: mark) { return known }
-        let scan = try await scan()
-        let unlocked = Set(scan.notes.filter { !$0.locked }.map(\.id))
-        let ids = Set(scan.attachments.filter { unlocked.contains($0.note) }.map(\.id))
-        if mark.isReadable { state.setAttachmentIDs(ids, for: mark) }
-        return ids
+        if mark.isReadable, let known = state.index(matching: mark) { return try await withFilesArrived(known) }
+        return try await fileIndex(of: try await scan())
     }
 
-    // The revision of a scan, and of the attachments of its notes that have no file on this Mac, so that
-    // a file that arrives with no change to a row moves it.
-    private static func revision(of scan: NotesScan, missing: Set<String>) -> String {
-        missing.isEmpty ? scan.revision : Canonical.hash(["missing": missing.sorted(), "revision": scan.revision])
-    }
-
-    private func stillMissing(_ ids: Set<String>) async throws(Unavailable) -> Set<String> {
-        guard !ids.isEmpty else { return [] }
-        let list = ids.sorted()
-        do {
-            let present = try await store.withSnapshot { snapshot in
-                try list.filter { id in
-                    guard let url = try Self.fileURL(of: id, in: snapshot) else { return false }
-                    return NotesFiles.Identity(url) != nil
-                }
-            }
-            return ids.subtracting(present)
-        } catch {
-            throw unavailable(error)
+    private func fileIndex(of scan: NotesScan) async throws(Unavailable) -> NotesFileIndex {
+        if let known = state.index(matching: scan.revision) { return try await withFilesArrived(known) }
+        var notes: [String: NotesFileIndex.Note] = [:]
+        for note in scan.notes where !note.locked {
+            notes[note.id] = NotesFileIndex.Note(id: note.id, etag: note.etag, rows: [])
         }
+        var owners: [String: NotesFileIndex.Owner] = [:]
+        for attachment in scan.attachments where notes[attachment.note] != nil {
+            notes[attachment.note]?.rows.append(attachment.id)
+            owners[attachment.id.uppercased()] = NotesFileIndex.Owner(note: attachment.note, row: attachment.id)
+        }
+        let index = NotesFileIndex(
+            revision: scan.revision, mark: scan.mark, notes: notes, owners: owners, urls: [:])
+        let next = try await resolved(index)
+        state.setIndex(next)
+        return next
+    }
+
+    private func withFilesArrived(_ known: NotesFileIndex) async throws(Unavailable) -> NotesFileIndex {
+        let next = try await resolved(known)
+        if next.urls.count != known.urls.count { state.setIndex(next) }
+        return next
+    }
+
+    // TopoText answers `nil` for a file that is not on this Mac, and the file can arrive with no change to the
+    // database, so a row with no URL is asked about again on every use.
+    private func resolved(_ index: NotesFileIndex) async throws(Unavailable) -> NotesFileIndex {
+        let rows = index.owners.values.map(\.row).filter { index.urls[$0] == nil }
+        var urls = index.urls
+        for start in stride(from: 0, to: rows.count, by: Self.fileBatchSize) {
+            let batch = Array(rows[start..<min(start + Self.fileBatchSize, rows.count)])
+            do {
+                let found = try await store.withSnapshot { snapshot in
+                    try batch.compactMap { id in try Self.fileURL(of: id, in: snapshot).map { (id, $0) } }
+                }
+                urls.merge(found) { first, _ in first }
+            } catch {
+                throw unavailable(error)
+            }
+        }
+        return NotesFileIndex(
+            revision: index.revision, mark: index.mark, notes: index.notes, owners: index.owners, urls: urls)
+    }
+
+    private func listed(_ note: NotesFileIndex.Note) async throws(Unavailable) -> [String] {
+        var rendered = renders.value(for: note.etag)
+        if rendered == nil {
+            do {
+                rendered = try await store.withSnapshot { snapshot in try Self.decode(note.id, in: snapshot) }
+            } catch {
+                throw unavailable(error)
+            }
+            decoded(note.id)
+            if let rendered { renders.store(rendered, for: note.etag) }
+        }
+        return NotesRendered.listed(note.rows, in: rendered)
+    }
+
+    private func observe(
+        _ index: NotesFileIndex, start: @escaping @Sendable (String) -> NotesFileHashes.Start
+    ) async -> [String: NotesFileHashes.Observation] {
+        await Self.blocking { [hashes, willHash] in
+            index.urls.reduce(into: [:]) { result, file in
+                result[file.key] = hashes.observe(file.value, start: start(file.key), willHash: willHash)
+            }
+        }
+    }
+
+    private static func revision(
+        of scan: NotesScan, index: NotesFileIndex, observations: [String: NotesFileHashes.Observation]
+    ) -> String {
+        let files = index.owners.values.map { "\($0.row)|\(observations[$0.row]?.token ?? "-")" }.sorted()
+        return files.isEmpty ? scan.revision : Canonical.hash(["files": files, "revision": scan.revision])
     }
 
     // MARK: Reading
@@ -141,6 +179,7 @@ public struct NotesReader: Sendable {
 
     private func scanNow() throws(Unavailable) -> NotesScan {
         scanned()
+        let mark = NotesStoreMark(folder: folder, database: Self.databaseName)
         guard let directory = opendir(folder.path) else {
             switch errno {
             case ENOENT, ENOTDIR: throw messages.storeMissing(.notes)
@@ -160,7 +199,9 @@ public struct NotesReader: Sendable {
         }
         do {
             let database = try ReadOnlyDatabase(path: path, busyTimeout: busyTimeout)
-            return try database.read { try NotesScan.read($0) }
+            var scan = try database.read { try NotesScan.read($0) }
+            scan.mark = mark.isReadable ? mark : nil
+            return scan
         } catch let error as SQLiteError {
             switch error {
             case .busy, .missing:
@@ -210,102 +251,84 @@ public struct NotesReader: Sendable {
 
     // MARK: Assembling
 
-    private struct Decoded: Sendable {
-        var rendered: NotesRendered?
-        var listed: [String] = []
-        var files: [String: URL] = [:]
+    private struct Plan {
+        let note: NotesScan.Note
+        let rendered: NotesRendered?
+        let listed: [String]
     }
 
-    private struct Job: Sendable {
-        let id: String
-        let cached: NotesRendered?
-        let rows: [String]
-    }
-
-    private func assemble(
-        _ scan: NotesScan
-    ) async throws(Unavailable) -> (library: NotesLibrary, missing: Set<String>) {
-        var attachmentsOfNote: [String: [NotesScan.Attachment]] = [:]
-        for attachment in scan.attachments { attachmentsOfNote[attachment.note, default: []].append(attachment) }
-        var jobs: [Job] = []
-        for note in scan.notes where !note.locked {
-            let rows = attachmentsOfNote[note.id, default: []].map(\.id)
-            let cached = renders.value(for: note.etag)
-            if cached == nil || !NotesRendered.listed(rows, in: cached).isEmpty {
-                jobs.append(Job(id: note.id, cached: cached, rows: rows))
-            }
-        }
-        var outcomes: [String: Decoded] = [:]
-        for start in stride(from: 0, to: jobs.count, by: Self.batchSize) {
-            let batch = Array(jobs[start..<min(start + Self.batchSize, jobs.count)])
+    private func assemble(_ scan: NotesScan) async throws(Unavailable) -> NotesLibrary {
+        let index = try await fileIndex(of: scan)
+        let undecoded = scan.notes.filter { !$0.locked && renders.value(for: $0.etag) == nil }.map(\.id)
+        var fresh: [String: NotesRendered] = [:]
+        for start in stride(from: 0, to: undecoded.count, by: Self.batchSize) {
+            let batch = Array(undecoded[start..<min(start + Self.batchSize, undecoded.count)])
             do {
                 let results = try await store.withSnapshot { snapshot in
-                    try batch.map { (job: Job) -> (String, Decoded) in (job.id, try Self.decode(job, in: snapshot)) }
+                    try batch.map { (id: String) -> (String, NotesRendered?) in (id, try Self.decode(id, in: snapshot))
+                    }
                 }
-                for (id, outcome) in results { outcomes[id] = outcome }
+                for case (let id, let rendered?) in results { fresh[id] = rendered }
             } catch {
                 throw unavailable(error)
             }
-            for job in batch where job.cached == nil { decoded(job.id) }
+            for id in batch { decoded(id) }
         }
 
-        var notes: [NotesNote] = []
-        var attachments: [NotesAttachment] = []
-        var paths: Set<String> = []
-        var missing: Set<String> = []
-        var hashing = false
+        var plans: [Plan] = []
+        var named: Set<String> = []
         for note in scan.notes {
-            let outcome = outcomes[note.id]
-            var unreadable: Set<NotesUnreadable> = []
             var rendered: NotesRendered?
             if !note.locked {
                 if let cached = renders.value(for: note.etag) {
                     rendered = cached
-                } else if let fresh = outcome?.rendered {
-                    renders.store(fresh, for: note.etag)
-                    rendered = fresh
-                } else {
-                    unreadable.insert(.body)
+                } else if let found = fresh[note.id] {
+                    renders.store(found, for: note.etag)
+                    rendered = found
                 }
             }
+            let listed = note.locked ? [] : NotesRendered.listed(index.notes[note.id]?.rows ?? [], in: rendered)
+            named.formUnion(listed)
+            plans.append(Plan(note: note, rendered: rendered, listed: listed))
+        }
+        let observations = await observe(index) { [named] in named.contains($0) ? .any : .none }
+
+        var notes: [NotesNote] = []
+        var attachments: [NotesAttachment] = []
+        var paths: Set<String> = []
+        var hashing = false
+        for plan in plans {
+            let note = plan.note
+            var unreadable: Set<NotesUnreadable> = []
+            if !note.locked && plan.rendered == nil { unreadable.insert(.body) }
             var missingHere: [String] = []
-            let listed = note.locked ? [] : outcome?.listed ?? []
-            let urls = listed.compactMap { id in outcome?.files[id].map { (id, $0) } }
-            let hashed = await Self.blocking { [hashes, willHash] in
-                urls.map { (id: $0.0, url: $0.1, outcome: hashes.outcome(for: $0.1, willHash: willHash)) }
-            }
-            let found = Dictionary(hashed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            for id in listed {
-                guard let entry = found[id] else {
+            for id in plan.listed {
+                guard let url = index.urls[id], let observation = observations[id] else {
                     missingHere.append(id)
                     continue
                 }
-                paths.insert(entry.url.path)
-                switch entry.outcome {
+                paths.insert(url.path)
+                switch observation.outcome {
                 case .ready(let description):
                     attachments.append(
                         NotesAttachment(
-                            id: id, note: note.id, name: entry.url.lastPathComponent,
-                            mimeType: NotesFiles.mimeType(of: entry.url), size: description.size,
-                            sha256: description.sha256))
+                            id: id, note: note.id, name: url.lastPathComponent, mimeType: NotesFiles.mimeType(of: url),
+                            size: description.size, sha256: description.sha256))
                 case .pending:
                     hashing = true
-                case .absent:
+                case .absent, .unsettled:
                     missingHere.append(id)
                 case .failed:
                     unreadable.insert(.attachments)
                 }
             }
-            if !missingHere.isEmpty {
-                unreadable.insert(.attachments)
-                missing.formUnion(missingHere)
-            }
+            if !missingHere.isEmpty { unreadable.insert(.attachments) }
             notes.append(
                 NotesNote(
                     id: note.id, account: note.account, folder: note.folder, title: note.title,
-                    body: rendered?.body, created: note.created.map(ReminderDecoding.instant),
+                    body: plan.rendered?.body, created: note.created.map(ReminderDecoding.instant),
                     modified: note.modified.map(ReminderDecoding.instant), pinned: note.pinned, locked: note.locked,
-                    shared: note.shared, tags: rendered?.tags ?? [], links: rendered?.links ?? [],
+                    shared: note.shared, tags: plan.rendered?.tags ?? [], links: plan.rendered?.links ?? [],
                     unreadable: unreadable.sorted(),
                     etag: missingHere.isEmpty
                         ? note.etag : Canonical.hash(["etag": note.etag, "missing": missingHere.sorted()])))
@@ -313,39 +336,28 @@ public struct NotesReader: Sendable {
         if hashing { throw messages.storeBusy(.notes) }
         renders.keep(Set(scan.notes.map(\.etag)))
         hashes.keep(paths)
-        let library = NotesLibrary(
+        return NotesLibrary(
             accounts: scan.accounts,
             folders: scan.folders.map { folder in
                 NotesFolder(
                     id: folder.id, name: folder.name, account: folder.account, parent: folder.parent,
                     shared: folder.shared)
             }, notes: notes, attachments: attachments,
-            revision: Self.revision(of: scan, missing: missing))
-        return (library, missing)
+            revision: Self.revision(of: scan, index: index, observations: observations))
     }
 
-    // A note whose text can't be decoded comes back without it; any other failure is the store's and ends the read.
-    private static func decode(_ job: Job, in snapshot: Store.Snapshot) throws -> Decoded {
-        var outcome = Decoded()
-        var rendered = job.cached
-        if job.cached == nil, let id = TopoText.Note.ID(job.id) {
-            do {
-                rendered = NotesRendered(try snapshot.content(for: id))
-                outcome.rendered = rendered
-            } catch let error as NotesError {
-                switch error {
-                case .noteNotFound, .noteLocked, .contentNotFound, .unsupportedContent, .malformedContent:
-                    break
-                default:
-                    throw error
-                }
+    private static func decode(_ id: String, in snapshot: Store.Snapshot) throws -> NotesRendered? {
+        guard let noteID = TopoText.Note.ID(id) else { return nil }
+        do {
+            return NotesRendered(try snapshot.content(for: noteID))
+        } catch let error as NotesError {
+            switch error {
+            case .noteNotFound, .noteLocked, .contentNotFound, .unsupportedContent, .malformedContent:
+                return nil
+            default:
+                throw error
             }
         }
-        outcome.listed = NotesRendered.listed(job.rows, in: rendered)
-        for attachment in outcome.listed {
-            if let url = try fileURL(of: attachment, in: snapshot) { outcome.files[attachment] = url }
-        }
-        return outcome
     }
 
     private static func fileURL(of attachment: String, in snapshot: Store.Snapshot) throws -> URL? {
@@ -360,30 +372,45 @@ public struct NotesReader: Sendable {
     }
 }
 
+struct NotesFileIndex: Sendable {
+    struct Note: Sendable {
+        let id: String
+        let etag: String
+        var rows: [String]
+    }
+
+    struct Owner: Sendable {
+        let note: String
+        let row: String
+    }
+
+    let revision: String
+    let mark: NotesStoreMark?
+    let notes: [String: Note]
+    let owners: [String: Owner]
+    let urls: [String: URL]
+}
+
 final class NotesReaderState: Sendable {
     private struct Inner {
-        var missing: Set<String> = []
-        var files: (mark: NotesStoreMark, ids: Set<String>)?
+        var index: NotesFileIndex?
         var warming = false
     }
 
     private let inner = Mutex(Inner())
 
-    // The attachments with no file on this Mac in the last library the reader served.
-    var missing: Set<String> {
-        get { inner.withLock { $0.missing } }
-        set { inner.withLock { $0.missing = newValue } }
+    func index(matching mark: NotesStoreMark) -> NotesFileIndex? {
+        inner.withLock { $0.index.flatMap { $0.mark == mark ? $0 : nil } }
     }
 
-    func attachmentIDs(for mark: NotesStoreMark) -> Set<String>? {
-        inner.withLock { $0.files.flatMap { $0.mark == mark ? $0.ids : nil } }
+    func index(matching revision: String) -> NotesFileIndex? {
+        inner.withLock { $0.index.flatMap { $0.revision == revision ? $0 : nil } }
     }
 
-    func setAttachmentIDs(_ ids: Set<String>, for mark: NotesStoreMark) {
-        inner.withLock { $0.files = (mark, ids) }
+    func setIndex(_ index: NotesFileIndex) {
+        inner.withLock { $0.index = index }
     }
 
-    // `false` when a warm-up is already running.
     func beginWarming() -> Bool {
         inner.withLock { inner in
             defer { inner.warming = true }

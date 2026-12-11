@@ -57,7 +57,6 @@ private struct NotesPage: Decodable {
         return answer
     }
 
-    // A read of the library answers `store_busy` while the bridge hashes the files in the background.
     private func page(_ target: String, _ core: BridgeCore) async throws -> NotesPage {
         var answer = await get(target, core)
         for _ in 0..<200 where answer.status == 503 && error(answer)?.reason == "store_busy" {
@@ -101,7 +100,6 @@ private struct NotesPage: Decodable {
         let json = String(decoding: answer.body, as: UTF8.self)
         #expect(json.contains(#""next":null"#))
         #expect(json.hasPrefix(#"{"accounts":[{"active":true,"id":"ACCOUNT-1""#))
-        // Every field is present, null when it has no value.
         #expect(json.contains(#""unreadable":[]"#) && json.contains(#""parent":null"#))
     }
 
@@ -338,7 +336,8 @@ private struct NotesPage: Decodable {
     // MARK: Files
 
     @Test func aFileIsServedAsRawBytesInRanges() async throws {
-        let key = try fixture.note(id: "NOTE-1", title: "One", runs: [Run("One")])
+        let key = try fixture.note(
+            id: "NOTE-1", title: "One", runs: [Run("One\n", style: 0), .attachment("IMG-1", "public.jpeg")])
         try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
         let core = try core()
 
@@ -357,7 +356,8 @@ private struct NotesPage: Decodable {
     }
 
     @Test func aFileRequestWithBadParametersOrAnUnknownFileIsRefused() async throws {
-        let key = try fixture.note(id: "NOTE-1", title: "One", runs: [Run("One")])
+        let key = try fixture.note(
+            id: "NOTE-1", title: "One", runs: [Run("One\n", style: 0), .attachment("IMG-1", "public.jpeg")])
         try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
         let core = try core()
 

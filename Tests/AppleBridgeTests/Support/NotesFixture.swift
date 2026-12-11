@@ -4,9 +4,7 @@ import Testing
 
 @testable import AppleBridge
 
-// A synthetic Notes folder: `NoteStore.sqlite` in WAL mode, built from a schema modelled on the Core Data
-// store macOS 27 writes, with media files beside it. Every name and value in it is made up.
-// Marked Sendable for the one test whose reader hook writes while the test awaits; no two writes overlap.
+// Sendable for the tests whose reader hook writes while the test awaits; no two writes overlap.
 final class NotesFixture: @unchecked Sendable {
     enum Binding {
         case null
@@ -143,7 +141,6 @@ final class NotesFixture: @unchecked Sendable {
         return key
     }
 
-    // `body` is the note's runs, or `nil` for a note with no row of text.
     @discardableResult
     func note(
         id: String, title: String?, in folder: Int64 = 2, modified: Double = 800_000_000, created: Double = 700_000_000,
@@ -193,11 +190,10 @@ final class NotesFixture: @unchecked Sendable {
         try row("DELETE FROM ZICNOTEDATA WHERE ZNOTE = ?", [.integer(note)])
     }
 
-    // A media row and an attachment row that names it, with the file written at the path Notes gives it.
     @discardableResult
     func media(
         id: String, in note: Int64, type: String = "public.jpeg", name: String = "photo.jpg", contents: Data,
-        generation: String = "GEN-1", write: Bool = true
+        generation: String = "GEN-1", write: Bool = true, modified: Date = NotesFixture.settled
     ) throws -> Int64 {
         let media = key()
         try row(
@@ -210,18 +206,26 @@ final class NotesFixture: @unchecked Sendable {
                 .integer(attachment), .integer(numbers.attachment), .text(id), .text(type), .integer(media),
                 .integer(note),
             ])
-        if write { try writeMedia(id: id, name: name, generation: generation, contents: contents) }
+        if write { try writeMedia(id: id, name: name, generation: generation, contents: contents, modified: modified) }
         return attachment
     }
 
-    // The file of a media row, at the path Notes gives it.
-    func writeMedia(id: String, name: String = "photo.jpg", generation: String = "GEN-1", contents: Data) throws {
-        let file = root.appending(path: "Accounts/\(Self.account)/Media/MEDIA-\(id)/\(generation)/\(name)")
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try contents.write(to: file)
+    static let settled = Date(timeIntervalSince1970: 1_700_000_000)
+
+    func mediaFile(id: String, name: String = "photo.jpg", generation: String = "GEN-1") -> URL {
+        root.appending(path: "Accounts/\(Self.account)/Media/MEDIA-\(id)/\(generation)/\(name)")
     }
 
-    // A drawing: no media row, and a fallback image of its own.
+    func writeMedia(
+        id: String, name: String = "photo.jpg", generation: String = "GEN-1", contents: Data,
+        modified: Date = NotesFixture.settled
+    ) throws {
+        let file = mediaFile(id: id, name: name, generation: generation)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try contents.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+    }
+
     @discardableResult
     func drawing(id: String, in note: Int64, contents: Data) throws -> Int64 {
         let attachment = key()
@@ -233,6 +237,7 @@ final class NotesFixture: @unchecked Sendable {
         let file = root.appending(path: "Accounts/\(Self.account)/FallbackImages/\(id)/GEN-2/FallbackImage.png")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try contents.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Self.settled], ofItemAtPath: file.path)
         return attachment
     }
 
@@ -294,18 +299,19 @@ final class NotesFixture: @unchecked Sendable {
 
     // MARK: Readers
 
-    func reader(busyTimeout: Duration = .milliseconds(200)) -> NotesReader {
-        NotesReader(folder: root, messages: AvailabilityMessages(programName: "Test Bridge"), busyTimeout: busyTimeout)
+    func reader(busyTimeout: Duration = .milliseconds(200), settle: Duration = .seconds(3)) -> NotesReader {
+        NotesReader(
+            folder: root, messages: AvailabilityMessages(programName: "Test Bridge"), busyTimeout: busyTimeout,
+            settle: settle)
     }
 }
 
 extension NotesReader {
-    // The library once the files' hashes, which the bridge computes in the background, are ready.
     func settledLibrary() async throws -> NotesLibrary {
         for _ in 0..<200 {
             do {
                 return try await library()
-            } catch let error as Unavailable where error.reason == .storeBusy {
+            } catch  where error.reason == .storeBusy {
                 try await Task.sleep(for: .milliseconds(25))
             }
         }
@@ -315,7 +321,6 @@ extension NotesReader {
 
 // MARK: Encoding
 
-// A run of note text and the attributes to encode with it, as the Notes body protocol buffer holds them.
 struct Run {
     var text: String
     var style: Int?
@@ -401,7 +406,6 @@ func gzip(_ bytes: [UInt8]) -> Data {
     }
 }
 
-// A `Note` message: the text [2] and one attribute run [5] for each run.
 func noteMessage(_ runs: [Run]) -> PB {
     var note = PB()
     note.string(2, runs.map(\.text).joined())
@@ -437,7 +441,6 @@ func noteMessage(_ runs: [Run]) -> PB {
     return note
 }
 
-// The compressed contents of `ZICNOTEDATA.ZDATA`.
 func noteData(_ runs: [Run]) -> Data {
     var document = PB()
     document.int(2, 0)
@@ -447,7 +450,6 @@ func noteData(_ runs: [Run]) -> Data {
     return gzip(root.data)
 }
 
-// A table as compressed `MergableDataProto`, in the structure TopoText documents.
 func tableData(_ cells: [[String]]) -> Data {
     let rowCount = cells.count
     let columnCount = cells[0].count

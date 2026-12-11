@@ -4,14 +4,12 @@ import Foundation
 import Synchronization
 import UniformTypeIdentifiers
 
-// What the bridge says of an attachment's file, and the bytes of a range of it.
 enum NotesFiles {
     struct Description: Sendable, Equatable {
         let size: Int64
         let sha256: String
     }
 
-    // The most one range answers.
     static let maximumRange = 8 * 1024 * 1024
 
     static func mimeType(of url: URL) -> String {
@@ -24,7 +22,6 @@ enum NotesFiles {
         case bytes(Data)
     }
 
-    // Up to `length` bytes from `offset`, fewer at the end of the file.
     static func read(_ url: URL, offset: Int64, length: Int) -> Range {
         guard let identity = Identity(url) else { return .missing }
         guard offset >= 0, offset <= identity.size else { return .beyondEnd }
@@ -61,12 +58,13 @@ enum NotesFiles {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    // A file as the file system names it, so a cached hash is used only for the file it was made from.
     struct Identity: Hashable {
         let path: String
         let size: Int64
         let modified: Int64
         let inode: UInt64
+
+        var modifiedDate: Date { Date(timeIntervalSince1970: Double(modified) / 1e9) }
 
         init?(_ url: URL) {
             var info = stat()
@@ -79,14 +77,24 @@ enum NotesFiles {
     }
 }
 
-// The SHA-256 of each attachment file, computed one file at a time in the background so that no read of the
-// library waits on a large file.
 final class NotesFileHashes: Sendable {
     enum Outcome: Sendable, Equatable {
         case ready(NotesFiles.Description)
         case pending
+        case unsettled
         case absent
         case failed
+    }
+
+    struct Observation: Sendable, Equatable {
+        let outcome: Outcome
+        let token: String
+    }
+
+    enum Start: Sendable {
+        case none
+        case churners
+        case any
     }
 
     private enum Known {
@@ -96,31 +104,53 @@ final class NotesFileHashes: Sendable {
 
     private struct State {
         var known: [String: (identity: NotesFiles.Identity, result: Known)] = [:]
-        var pending: Set<NotesFiles.Identity> = []
+        var pending: Set<String> = []
+        var churned: [String: Date] = [:]
     }
 
     private let state = Mutex(State())
     private let queue = DispatchQueue(label: "so.marfa.apple-bridge.notes-hashes", qos: .utility)
+    private let settle: TimeInterval
 
-    func outcome(for url: URL, willHash: @escaping @Sendable () -> Void) -> Outcome {
-        guard let identity = NotesFiles.Identity(url) else { return .absent }
-        let (outcome, start) = state.withLock { state -> (Outcome, Bool) in
+    init(settle: Duration) {
+        let parts = settle.components
+        self.settle = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
+
+    func observe(_ url: URL, start: Start, willHash: @escaping @Sendable () -> Void) -> Observation {
+        guard let identity = NotesFiles.Identity(url) else { return Observation(outcome: .absent, token: "-") }
+        let now = Date()
+        let (outcome, begin) = state.withLock { state -> (Outcome, Bool) in
             if let known = state.known[identity.path], known.identity == identity {
                 switch known.result {
                 case .hashed(let description): return (.ready(description), false)
                 case .failed: return (.failed, false)
                 }
             }
-            return (.pending, state.pending.insert(identity).inserted)
+            let churned = state.churned[identity.path]
+            if abs(now.timeIntervalSince(max(identity.modifiedDate, churned ?? .distantPast))) < settle {
+                return (.unsettled, false)
+            }
+            let settling: Outcome = churned == nil ? .pending : .unsettled
+            switch start {
+            case .any: break
+            case .churners: guard churned != nil else { return (.pending, false) }
+            case .none: return (settling, false)
+            }
+            return (settling, state.pending.insert(identity.path).inserted)
         }
-        if start {
+        if begin {
             queue.async { [self] in
                 willHash()
                 let hash = NotesFiles.hash(url)
                 let after = NotesFiles.Identity(url)
                 state.withLock { state in
-                    state.pending.remove(identity)
-                    guard after == identity else { return }
+                    state.pending.remove(identity.path)
+                    guard after == identity else {
+                        state.churned[identity.path] = Date()
+                        return
+                    }
+                    state.churned[identity.path] = nil
                     state.known[identity.path] = (
                         identity,
                         hash.map { .hashed(NotesFiles.Description(size: identity.size, sha256: $0)) } ?? .failed
@@ -128,12 +158,15 @@ final class NotesFileHashes: Sendable {
                 }
             }
         }
-        return outcome
+        return Observation(
+            outcome: outcome, token: outcome == .unsettled ? "u" : "\(identity.size)|\(identity.modified)")
     }
 
-    // Forgets the files that no read named, so the cache holds only what the library still has.
     func keep(_ paths: Set<String>) {
-        state.withLock { state in state.known = state.known.filter { paths.contains($0.key) } }
+        state.withLock { state in
+            state.known = state.known.filter { paths.contains($0.key) }
+            state.churned = state.churned.filter { paths.contains($0.key) }
+        }
     }
 }
 

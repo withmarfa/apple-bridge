@@ -48,7 +48,6 @@ enum Route: CaseIterable {
         attachment(in: path) == nil ? allCases.first { $0.path == path } : .notesFile
     }
 
-    // The identifier in `/v1/notes/files/{id}`: letters, digits and hyphens, as the identifiers of attachments are.
     static func attachment(in path: String) -> String? {
         guard path.hasPrefix(notesFilesPrefix) else { return nil }
         let id = path.dropFirst(notesFilesPrefix.count)
@@ -287,7 +286,6 @@ final class BridgeCore: Sendable {
         }
     }
 
-    // A whole number written in digits only, so no sign, space or exponent is read as one.
     private static func number(_ name: String, in target: String) -> Int64? {
         guard let text = query(name, in: target), !text.isEmpty, text.count <= 18,
             text.allSatisfy({ $0.isASCII && $0.isNumber })

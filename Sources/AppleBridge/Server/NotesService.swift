@@ -1,7 +1,6 @@
 import Foundation
 import Synchronization
 
-// Serves the Notes library in pages of one snapshot, as `LibraryService` does for Reminders.
 final class NotesService: Sendable {
     private struct Snapshot {
         let id: String
@@ -23,7 +22,6 @@ final class NotesService: Sendable {
         self.limits = limits
     }
 
-    // The reader's revision. When it differs from the last one answered, the reader starts decoding and hashing.
     func revision() async throws(Unavailable) -> String {
         let revision = try await reader.revision()
         let moved = seen.withLock { seen in
@@ -51,7 +49,6 @@ final class NotesService: Sendable {
         return snapshot.pages[0]
     }
 
-    // `nil` when `token` names no page of a snapshot the bridge still holds for `plugin`.
     func page(_ token: String, for plugin: BridgePlugin) -> Data? {
         dropExpired()
         let parts = token.split(separator: ".", omittingEmptySubsequences: false)
@@ -70,7 +67,6 @@ final class NotesService: Sendable {
         }
     }
 
-    // Each page is the whole answer with a slice of the notes and the attachments of those notes.
     private func pages(of library: NotesLibrary, snapshot id: String) -> [Data] {
         let encoder = Answer.encoder()
         func encode(_ value: some Encodable) -> Data { (try? encoder.encode(value)) ?? Data("null".utf8) }

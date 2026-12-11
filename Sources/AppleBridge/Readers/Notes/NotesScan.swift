@@ -1,8 +1,5 @@
 import Foundation
 
-// Everything the bridge reads of Notes' database with its own SQL: the accounts, folders, notes and
-// attachment rows it serves, and the fingerprints that say whether any of them changed. It reads no
-// note's text; that is TopoText's, and it is decoded only when a note's etag is new.
 struct NotesScan {
     struct Folder {
         let key: Int64
@@ -27,7 +24,6 @@ struct NotesScan {
         let etag: String
     }
 
-    // A row that may hold a file: it names media, or a fallback image or PDF of its own.
     struct Attachment {
         let id: String
         let note: String
@@ -38,6 +34,7 @@ struct NotesScan {
     let notes: [Note]
     let attachments: [Attachment]
     let revision: String
+    var mark: NotesStoreMark?
 
     // Bumped when a change to the bridge changes what it serves for an unchanged store.
     static let format = 1
@@ -177,8 +174,6 @@ struct NotesScan {
                 type: trash ? 1 : type, listed: listed, shared: (row[9].integer ?? 0) != 0)
         }
         let limit = raw.count + 1
-        // Whether a folder is in Recently Deleted, found by walking up its parents. A loop of parents is a
-        // shape no real store has, and the folders in it are shared.
         var trashed: [Int64: Bool] = [:]
         var looped: Set<Int64> = []
         for (key, row) in raw {
@@ -307,7 +302,6 @@ struct NotesScan {
             byKey = Dictionary(rows.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         }
 
-        // The note an attachment belongs to: its own, or its parent's, such as the pages of a scan.
         func note(of row: AttachmentRow) -> Int64? {
             var current = row
             for _ in 0..<8 {

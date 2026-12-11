@@ -370,7 +370,8 @@ import Testing
     }
 
     @Test func aRangeOfAFileIsItsBytesAndTheEndIsShort() async throws {
-        let key = try fixture.note(id: "NOTE-1", title: "Files", runs: [Run("Files")])
+        let key = try fixture.note(
+            id: "NOTE-1", title: "Files", runs: [Run("Files\n", style: 0), .attachment("IMG-1", "public.jpeg")])
         try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
 
         #expect(try await reader.file(id: "IMG-1", offset: 0, length: 10) == .bytes(Self.photo.prefix(10)))
@@ -437,6 +438,28 @@ import Testing
         #expect(try note("NOTE-BAD", in: library).unreadable == [.body])
     }
 
+    @Test func aFileIsServedOnlyForAnAttachmentTheLibraryLists() async throws {
+        let key = try fixture.note(
+            id: "NOTE-1", title: "One file",
+            runs: [Run("One file\n", style: 0), .attachment("IMG-LISTED", "public.jpeg")])
+        try fixture.media(id: "IMG-LISTED", in: key, contents: Self.photo)
+        try fixture.media(id: "IMG-REMOVED", in: key, contents: Self.photo)
+
+        #expect(try await reader.file(id: "IMG-REMOVED", offset: 0, length: 4) == .missing)
+        #expect(try await reader.file(id: "IMG-LISTED", offset: 0, length: 4) == .bytes(Self.photo.prefix(4)))
+        let library = try await reader.settledLibrary()
+        #expect(library.attachments.map(\.id) == ["IMG-LISTED"])
+        #expect(try await reader.file(id: "IMG-REMOVED", offset: 0, length: 4) == .missing)
+        #expect(try await reader.file(id: "IMG-LISTED", offset: 0, length: 4) == .bytes(Self.photo.prefix(4)))
+    }
+
+    @Test func everyRowOfANoteWhoseTextIsUnreadableIsServed() async throws {
+        let key = try fixture.note(id: "NOTE-BAD", title: "Broken", data: Data([1, 2, 3]))
+        try fixture.media(id: "IMG-A", in: key, contents: Self.photo)
+
+        #expect(try await reader.file(id: "IMG-A", offset: 0, length: 4) == .bytes(Self.photo.prefix(4)))
+    }
+
     // MARK: Files that arrive later
 
     @Test func aFileThatArrivesWithNoRowChangeMovesTheRevisionAndTheNotesEtag() async throws {
@@ -458,6 +481,55 @@ import Testing
         #expect(try note("NOTE-1", in: after).unreadable.isEmpty)
         #expect(try note("NOTE-1", in: after).etag != (try note("NOTE-1", in: before)).etag)
         #expect(try await reader.revision() == after.revision)
+    }
+
+    @Test func theRevisionIsTheLibrarysBeforeAnyLibraryReadAndAfterARestart() async throws {
+        let key = try fixture.note(
+            id: "NOTE-1", title: "Late",
+            runs: [
+                Run("Late\n", style: 0), .attachment("IMG-LATE", "public.jpeg"), .attachment("IMG-OK", "public.jpeg"),
+            ])
+        try fixture.media(id: "IMG-LATE", in: key, contents: Data(), write: false)
+        try fixture.media(id: "IMG-OK", in: key, contents: Self.photo)
+        try fixture.media(id: "IMG-UNLISTED", in: key, contents: Data(), write: false)
+        let before = try await reader.settledLibrary()
+
+        let restarted = fixture.reader()
+        let cold = try await restarted.revision()
+
+        #expect(cold == before.revision)
+        #expect(try await restarted.settledLibrary().revision == cold)
+        #expect(try await restarted.revision() == cold)
+    }
+
+    @Test func aFileThatVanishesAfterBeingServedMovesTheRevision() async throws {
+        let key = try fixture.note(
+            id: "NOTE-1", title: "Gone", runs: [Run("Gone\n", style: 0), .attachment("IMG-1", "public.jpeg")])
+        try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
+        let before = try await reader.settledLibrary()
+
+        try FileManager.default.removeItem(at: fixture.mediaFile(id: "IMG-1"))
+
+        let moved = try await reader.revision()
+        #expect(moved != before.revision)
+        let after = try await reader.settledLibrary()
+        #expect(after.revision == moved)
+        #expect(after.attachments.isEmpty)
+    }
+
+    @Test func aFileReplacedInPlaceWithTheSameRowMovesTheRevision() async throws {
+        let key = try fixture.note(
+            id: "NOTE-1", title: "Swap", runs: [Run("Swap\n", style: 0), .attachment("IMG-1", "public.jpeg")])
+        try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
+        let before = try await reader.settledLibrary()
+
+        try fixture.writeMedia(id: "IMG-1", contents: Self.photo + Data([9, 9]))
+
+        let moved = try await reader.revision()
+        #expect(moved != before.revision)
+        let after = try await reader.settledLibrary()
+        #expect(after.revision == moved)
+        #expect(after.attachments.first?.size == Int64(Self.photo.count + 2))
     }
 
     // MARK: Hashing in the background
@@ -546,10 +618,91 @@ import Testing
         #expect(count.withLock { $0 } == 1)
     }
 
+    @Test func aFileThatChangesWhileItIsHashedCostsItsNoteAndNotTheLibrary() async throws {
+        let churning = try fixture.note(
+            id: "NOTE-CHURN", title: "Churn", runs: [Run("Churn\n", style: 0), .attachment("IMG-CHURN", "public.jpeg")])
+        try fixture.media(id: "IMG-CHURN", in: churning, contents: Self.photo)
+        let stable = try fixture.note(
+            id: "NOTE-STABLE", title: "Stable", runs: [Run("Stable\n", style: 0), .attachment("IMG-OK", "public.jpeg")])
+        try fixture.media(id: "IMG-OK", in: stable, contents: Self.photo)
+        try fixture.note(id: "NOTE-PLAIN", title: "Plain", runs: [Run("Plain")])
+        let grown = Mutex(Self.photo)
+        let count = Mutex(0)
+        var reader = fixture.reader(settle: .seconds(60))
+        reader.willHash = { [fixture] in
+            count.withLock { $0 += 1 }
+            let next = grown.withLock { data -> Data in
+                data.append(1)
+                return data
+            }
+            try? fixture.writeMedia(id: "IMG-CHURN", contents: next)
+        }
+
+        let library = try await reader.settledLibrary()
+
+        #expect(Set(library.attachments.map(\.id)) == ["IMG-OK"])
+        #expect(try note("NOTE-CHURN", in: library).unreadable == [.attachments])
+        #expect(try note("NOTE-STABLE", in: library).unreadable.isEmpty)
+        #expect(try note("NOTE-PLAIN", in: library).unreadable.isEmpty)
+        let hashed = count.withLock { $0 }
+        for _ in 0..<5 {
+            #expect(try await reader.library() == library)
+        }
+        #expect(count.withLock { $0 } == hashed)
+        #expect(try await reader.revision() == library.revision)
+    }
+
+    @Test func aFileBeingHashedIsNotQueuedAgainWhenItChanges() async throws {
+        let key = try fixture.note(
+            id: "NOTE-1", title: "Photo", runs: [Run("Photo\n", style: 0), .attachment("IMG-1", "public.jpeg")])
+        try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
+        let gate = Gate()
+        var reader = reader
+        reader.willHash = { gate.wait() }
+
+        #expect(await self.reason { _ = try await reader.library() } == .storeBusy)
+        try await eventually { gate.hashes == 1 }
+        try fixture.writeMedia(id: "IMG-1", contents: Self.photo + Data([1]))
+        #expect(await self.reason { _ = try await reader.library() } == .storeBusy)
+        try fixture.writeMedia(id: "IMG-1", contents: Self.photo + Data([1, 2]))
+        #expect(await self.reason { _ = try await reader.library() } == .storeBusy)
+        gate.open()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(gate.hashes == 1)
+        gate.open()
+    }
+
+    @Test func aFileModifiedJustNowIsNotHashedAndTheNoteSaysSoUntilItSettles() async throws {
+        let key = try fixture.note(
+            id: "NOTE-1", title: "Fresh", runs: [Run("Fresh\n", style: 0), .attachment("IMG-NEW", "public.jpeg")])
+        try fixture.media(id: "IMG-NEW", in: key, contents: Self.photo, modified: Date())
+        let count = Mutex(0)
+        var reader = fixture.reader(settle: .seconds(60))
+        reader.willHash = { count.withLock { $0 += 1 } }
+
+        let fresh = try await reader.library()
+
+        #expect(fresh.attachments.isEmpty)
+        #expect(try note("NOTE-1", in: fresh).unreadable == [.attachments])
+        #expect(try await reader.revision() == fresh.revision)
+        #expect(count.withLock { $0 } == 0)
+
+        try fixture.writeMedia(id: "IMG-NEW", contents: Self.photo)
+
+        let moved = try await reader.revision()
+        #expect(moved != fresh.revision)
+        let settled = try await reader.settledLibrary()
+        #expect(settled.attachments.map(\.id) == ["IMG-NEW"])
+        #expect(try note("NOTE-1", in: settled).unreadable.isEmpty)
+        #expect(settled.revision == moved)
+        #expect(count.withLock { $0 } == 1)
+    }
+
     // MARK: Ranges and the scan
 
     @Test func readingRangesOfAFileDoesNotRescanTheLibraryUntilTheStoreMoves() async throws {
-        let key = try fixture.note(id: "NOTE-1", title: "Files", runs: [Run("Files")])
+        let key = try fixture.note(
+            id: "NOTE-1", title: "Files", runs: [Run("Files\n", style: 0), .attachment("IMG-1", "public.jpeg")])
         try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
         let scans = Mutex(0)
         var reader = reader
@@ -567,7 +720,8 @@ import Testing
     }
 
     @Test func aNoteLockedAfterItsFileWasServedIsNotServedAgain() async throws {
-        let key = try fixture.note(id: "NOTE-1", title: "Files", runs: [Run("Files")])
+        let key = try fixture.note(
+            id: "NOTE-1", title: "Files", runs: [Run("Files\n", style: 0), .attachment("IMG-1", "public.jpeg")])
         try fixture.media(id: "IMG-1", in: key, contents: Self.photo)
         #expect(try await reader.file(id: "IMG-1", offset: 0, length: 4) == .bytes(Self.photo.prefix(4)))
 

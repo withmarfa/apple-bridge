@@ -1,8 +1,5 @@
 import Foundation
 
-// What Notes' database holds, found by name: Core Data numbers its entities differently between
-// databases and numbers the columns that several entities share (`ZTITLE1` is a note's title,
-// `ZTITLE2` a folder's name), so neither is assumed.
 struct NotesSchema {
     struct Violation: Error, Equatable {
         let detail: String
@@ -43,7 +40,6 @@ struct NotesSchema {
 
     func entity(_ name: String) -> Int64? { entities[name] }
 
-    // The first of `names` that the objects table has, or the first non-null of those it has, in SQL.
     func column(_ alias: String, _ names: String...) -> String {
         let present = names.filter(columns.contains).map { "\(alias).\($0)" }
         switch present.count {
@@ -53,9 +49,7 @@ struct NotesSchema {
         }
     }
 
-    // A table that can hold a sign of sharing, such as the participants of a note or an invitation to a folder.
     static let sharingTablePattern = ["PARTICIPANT", "INVITATION", "SHAR"]
-    // A column of the objects table that can hold one.
     static let sharingColumnPattern = ["SHAR", "INVITATION", "PARTICIPANT", "ZONEOWNER", "COLLABOR"]
     static let sharingReferences = ["ZNOTE", "ZFOLDER", "ZROOTOBJECT"]
 
@@ -69,8 +63,6 @@ struct NotesSchema {
         }.sorted()
     }
 
-    // SQL that is true for a row of the objects table, as `alias`, that carries any sign of sharing.
-    // A column counts when it holds a non-zero number or a non-empty text or blob, and a table counts
     // when it has a row that names the object. Failing closed, a table with rows and no way to tell
     // whom they name, or a row that names no one, is a shape the bridge does not know.
     func sharing(_ alias: String, database: ReadOnlyDatabase) throws -> String {
