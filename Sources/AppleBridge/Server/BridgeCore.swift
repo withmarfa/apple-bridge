@@ -5,6 +5,7 @@ struct BridgeAnswer: Sendable, Equatable {
     let body: Data
     // The `MarfaBridge-Signature` value; every answer after a request's signature verifies has one.
     let signature: String?
+    var contentType = "application/json"
 }
 
 enum Route: CaseIterable {
@@ -12,6 +13,12 @@ enum Route: CaseIterable {
     case remindersLists
     case remindersLibrary
     case remindersRevision
+    case notesAccounts
+    case notesLibrary
+    case notesRevision
+    case notesFile
+
+    static let notesFilesPrefix = "/v1/notes/files/"
 
     var path: String {
         switch self {
@@ -19,6 +26,10 @@ enum Route: CaseIterable {
         case .remindersLists: "/v1/reminders/lists"
         case .remindersLibrary: "/v1/reminders/library"
         case .remindersRevision: "/v1/reminders/revision"
+        case .notesAccounts: "/v1/notes/accounts"
+        case .notesLibrary: "/v1/notes/library"
+        case .notesRevision: "/v1/notes/revision"
+        case .notesFile: Self.notesFilesPrefix + "{id}"
         }
     }
 
@@ -29,11 +40,23 @@ enum Route: CaseIterable {
         switch self {
         case .status: nil
         case .remindersLists, .remindersLibrary, .remindersRevision: .reminders
+        case .notesAccounts, .notesLibrary, .notesRevision, .notesFile: .notes
         }
     }
 
     static func matching(path: String) -> Route? {
-        allCases.first { $0.path == path }
+        attachment(in: path) == nil ? allCases.first { $0.path == path } : .notesFile
+    }
+
+    // The identifier in `/v1/notes/files/{id}`: letters, digits and hyphens, as the identifiers of attachments are.
+    static func attachment(in path: String) -> String? {
+        guard path.hasPrefix(notesFilesPrefix) else { return nil }
+        let id = path.dropFirst(notesFilesPrefix.count)
+        guard (1...64).contains(id.count), id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
+        else {
+            return nil
+        }
+        return String(id)
     }
 }
 
@@ -42,13 +65,15 @@ final class BridgeCore: Sendable {
     let approvals: ApprovalsCache
     let nonces: NonceCache
     let reminders: RemindersReader
+    let notes: NotesReader
     let library: LibraryService
+    let notesLibrary: NotesService
     let writes: WriteDoor?
     let messages: AvailabilityMessages
     let now: @Sendable () -> Date
 
     init(
-        approvals: Approvals, reminders: RemindersReader, messages: AvailabilityMessages,
+        approvals: Approvals, reminders: RemindersReader, notes: NotesReader, messages: AvailabilityMessages,
         nonces: NonceCache = NonceCache(), writes: WriteDoor? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         defaultRemindersList: @escaping @Sendable () -> String? = Access.defaultRemindersList,
@@ -58,9 +83,11 @@ final class BridgeCore: Sendable {
         self.approvals = ApprovalsCache(approvals: approvals)
         self.nonces = nonces
         self.reminders = reminders
+        self.notes = notes
         self.writes = writes
         self.library = LibraryService(
             reader: reminders, defaultList: defaultRemindersList, timeZone: timeZone, now: now, limits: libraryLimits)
+        self.notesLibrary = NotesService(reader: notes, now: now, limits: libraryLimits)
         self.messages = messages
         self.now = now
     }
@@ -128,6 +155,64 @@ final class BridgeCore: Sendable {
                 await Self.read { () throws(Unavailable) in
                     Answer.encode(LibraryRevision(revision: try library.revision()))
                 })
+        case .notesAccounts, .notesLibrary, .notesRevision, .notesFile:
+            return await answerNotes(route, path: path, target: target, caller: caller)
+        }
+    }
+
+    private func answerNotes(_ route: Route, path: String, target: String, caller: Caller) async -> BridgeAnswer {
+        do throws(Unavailable) {
+            switch route {
+            case .notesAccounts:
+                return caller.sign(200, Answer.encode(NotesAccounts(accounts: try await notes.accounts())))
+            case .notesRevision:
+                return caller.sign(200, Answer.encode(LibraryRevision(revision: try await notes.revision())))
+            case .notesLibrary:
+                guard let token = Self.query("page", in: target) else {
+                    return caller.sign(200, try await notesLibrary.firstPage(for: caller.plugin))
+                }
+                guard let page = notesLibrary.page(token, for: caller.plugin) else {
+                    return caller.sign(
+                        409,
+                        Answer.errorBody(
+                            code: "snapshot_expired",
+                            message:
+                                "The bridge no longer holds that read of the library. Read it again from the start."))
+                }
+                return caller.sign(200, page)
+            case .notesFile:
+                guard let id = Route.attachment(in: path) else {
+                    return caller.sign(
+                        404, Answer.errorBody(code: "not_found", message: "The bridge has no such route."))
+                }
+                guard let offset = Self.number("offset", in: target), let length = Self.number("length", in: target),
+                    (1...Int64(NotesFiles.maximumRange)).contains(length)
+                else {
+                    return caller.sign(
+                        422,
+                        Answer.errorBody(
+                            code: "invalid_request",
+                            message:
+                                "Give offset and length as whole numbers, with a length from 1 to \(NotesFiles.maximumRange)."
+                        ))
+                }
+                switch try await notes.file(id: id, offset: offset, length: Int(length)) {
+                case .bytes(let bytes):
+                    return caller.sign(200, bytes, contentType: "application/octet-stream")
+                case .beyondEnd:
+                    return caller.sign(
+                        422,
+                        Answer.errorBody(code: "invalid_request", message: "The offset is past the end of the file."))
+                case .missing:
+                    return caller.sign(
+                        404, Answer.errorBody(code: "not_found", message: "The bridge has no such file."))
+                }
+            default:
+                return caller.sign(404, Answer.errorBody(code: "not_found", message: "The bridge has no such route."))
+            }
+        } catch {
+            Log.notes.notice("Notes unavailable: \(error.reason.rawValue, privacy: .public)")
+            return caller.sign(503, Answer.unavailableBody(error))
         }
     }
 
@@ -165,7 +250,20 @@ final class BridgeCore: Sendable {
                 app: app, available: failure == nil, reason: failure?.reason, message: failure?.message,
                 permissions: .init(fullDiskAccess: folderAccess, reminders: Access.reminders()),
                 capabilities: writes?.capabilities() ?? .none, writeLimit: writes?.writeLimit())
-        case .notes, .voiceMemos:
+        case .notes:
+            let failure: Unavailable?
+            do throws(Unavailable) {
+                _ = try await notes.revision()
+                failure = nil
+            } catch {
+                failure = error
+            }
+            let folderAccess: FolderAccess = failure?.reason == .fullDiskAccess ? .denied : Access.folder(notes.folder)
+            return AppStatus(
+                app: app, available: failure == nil, reason: failure?.reason, message: failure?.message,
+                permissions: .init(fullDiskAccess: folderAccess, reminders: nil), capabilities: .none,
+                writeLimit: nil)
+        case .voiceMemos:
             let unavailable = messages.notSupported(app)
             return AppStatus(
                 app: app, available: false, reason: unavailable.reason, message: unavailable.message,
@@ -189,6 +287,14 @@ final class BridgeCore: Sendable {
         }
     }
 
+    // A whole number written in digits only, so no sign, space or exponent is read as one.
+    private static func number(_ name: String, in target: String) -> Int64? {
+        guard let text = query(name, in: target), !text.isEmpty, text.count <= 18,
+            text.allSatisfy({ $0.isASCII && $0.isNumber })
+        else { return nil }
+        return Int64(text)
+    }
+
     private static func query(_ name: String, in target: String) -> String? {
         guard let start = target.firstIndex(of: "?") else { return nil }
         for item in target[target.index(after: start)...].split(separator: "&") {
@@ -203,10 +309,11 @@ final class BridgeCore: Sendable {
         let key: BridgeKey
         let nonce: String
 
-        func sign(_ status: Int, _ body: Data) -> BridgeAnswer {
+        func sign(_ status: Int, _ body: Data, contentType: String = "application/json") -> BridgeAnswer {
             BridgeAnswer(
                 status: status, body: body,
-                signature: BridgeSignature.responseHeader(nonce: nonce, status: status, body: body, key: key))
+                signature: BridgeSignature.responseHeader(nonce: nonce, status: status, body: body, key: key),
+                contentType: contentType)
         }
 
         func sign(_ read: Result<Data, Unavailable>) -> BridgeAnswer {

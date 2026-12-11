@@ -1,5 +1,5 @@
 {
-  "originHash" : "4eeadf5b3a02324f461eb06d52d1b0b666e1645761a5c52d7ba4e31593c7b2fc",
+  "originHash" : "88d8674f160e64b5eb4e43a55297c0c121fd5709eefb1b3a8eced8be9b81375a",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -215,6 +215,14 @@
       "state" : {
         "revision" : "640e5755b5826f4437eaeedd366fd776737db62c",
         "version" : "1.9.0"
+      }
+    },
+    {
+      "identity" : "topotext",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/withmarfa/TopoText.git",
+      "state" : {
+        "revision" : "b5f7f08629b93894dbdfb0c8be6f84115a6a8843"
       }
     }
   ],

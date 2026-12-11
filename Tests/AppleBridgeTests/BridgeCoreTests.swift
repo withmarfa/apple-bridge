@@ -51,11 +51,17 @@ struct ErrorReply: Decodable, Equatable {
         clock: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: TimeInterval(now)) },
         defaultList: @escaping @Sendable () -> String? = { nil },
         timeZone: @escaping @Sendable () -> String = { "Europe/London" },
-        limits: LibraryService.Limits = LibraryService.Limits()
+        limits: LibraryService.Limits = LibraryService.Limits(), notes: NotesReader? = nil
     ) -> BridgeCore {
         let messages = AvailabilityMessages(programName: "Test Bridge")
+        // Without a Notes folder of its own, a core reads one that is not there, never this Mac's.
+        let notes =
+            notes
+            ?? NotesReader(
+                folder: stores.appending(path: "No Notes", directoryHint: .isDirectory), messages: messages)
         return BridgeCore(
-            approvals: Approvals(home: home), reminders: .fixture(stores), messages: messages, nonces: nonces,
+            approvals: Approvals(home: home), reminders: .fixture(stores), notes: notes, messages: messages,
+            nonces: nonces,
             now: clock, defaultRemindersList: defaultList, timeZone: timeZone, libraryLimits: limits)
     }
 
@@ -124,7 +130,7 @@ struct ErrorReply: Decodable, Equatable {
         let notesStatus = try JSONDecoder().decode(AppStatus.self, from: notes.body)
         #expect(notesStatus.app == .notes)
         #expect(!notesStatus.available)
-        #expect(notesStatus.reason == .notSupported)
+        #expect(notesStatus.reason == .storeMissing)
     }
 
     @Test func anotherAppsRouteIsWrongAppAndSigned() async {

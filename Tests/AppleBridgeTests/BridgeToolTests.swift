@@ -138,7 +138,8 @@ final class Captured: Sendable {
         _ = await run("approve", "apple-reminders")
         let bridge = try await RunningBridge.start(
             BridgeConfiguration(
-                home: BridgeHome(folder: home), port: 0, programName: "Test Bridge", remindersStores: stores))
+                home: BridgeHome(folder: home), port: 0, programName: "Test Bridge", remindersStores: stores,
+                notesFolder: stores.appending(path: "No Notes", directoryHint: .isDirectory)))
         _ = await run("port", "\(bridge.port)")
 
         let (exit, captured) = await run("status")
@@ -153,7 +154,9 @@ final class Captured: Sendable {
     private static func freePort() async throws -> Int {
         let bridge = try await RunningBridge.start(
             BridgeConfiguration(
-                home: BridgeHome(folder: FileManager.default.temporaryDirectory), port: 0, programName: "Test Bridge"))
+                home: BridgeHome(folder: FileManager.default.temporaryDirectory), port: 0, programName: "Test Bridge",
+                notesFolder: FileManager.default.temporaryDirectory.appending(
+                    path: "No Notes", directoryHint: .isDirectory)))
         let port = bridge.port
         await bridge.stop()
         return port
