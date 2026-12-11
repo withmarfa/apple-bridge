@@ -196,7 +196,7 @@ extension WriteRoute {
     }
 }
 
-private struct RequestFields {
+struct RequestFields {
     private var remaining: [String: JSONValue]
 
     init(_ object: [String: JSONValue]) {

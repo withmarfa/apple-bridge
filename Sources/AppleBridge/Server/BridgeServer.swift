@@ -22,11 +22,14 @@ public struct BridgeConfiguration: Sendable {
     public var maximumConnections = 32
     public var requestTimeout: Duration = .seconds(10)
     public var storeBusyTimeout: Duration = .seconds(2)
+    /// How the bridge reaches Notes to write to it; `nil` turns Notes writes off.
+    public var notesWriting: NotesWriting?
 
     public init(
         home: BridgeHome, port: Int, programName: String, remindersStores: URL = RemindersReader.defaultStoresFolder,
-        notesFolder: URL = NotesReader.defaultFolder
+        notesFolder: URL = NotesReader.defaultFolder, notesWriting: NotesWriting? = nil
     ) {
+        self.notesWriting = notesWriting
         self.home = home
         self.port = port
         self.programName = programName
@@ -68,9 +71,19 @@ public final class BridgeServer: Sendable {
             store: reader, basic: EventKitWriter(), rich: rich, gate: gate,
             limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleReminders),
             journal: WriteJournal(home: configuration.home), messages: messages)
+        let queue = WriteQueue()
+        let notesWrites = configuration.notesWriting.map { system in
+            NotesWriteDoor(
+                engine: NotesWriteEngine(
+                    reader: notes, system: system,
+                    limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleNotes),
+                    journal: WriteJournal(home: configuration.home),
+                    record: NotesShortcutFile(home: configuration.home)),
+                queue: queue)
+        }
         self.core = BridgeCore(
             approvals: Approvals(home: configuration.home), reminders: reader, notes: notes,
-            messages: messages, writes: WriteDoor(engine: engine, gate: gate))
+            messages: messages, writes: WriteDoor(engine: engine, gate: gate, queue: queue), notesWrites: notesWrites)
     }
 
     public var state: State { stateBox.withLock { $0 } }
@@ -114,11 +127,21 @@ public final class BridgeServer: Sendable {
             logger: logger
         )
         let group = ServiceGroup(services: [application], gracefulShutdownSignals: [], logger: logger)
-        let selfTests = Task { [home = configuration.home, writes = core.writes] in
-            guard let writes else { return }
+        let selfTests = Task { [home = configuration.home, messages = core.messages] in
             while !Task.isCancelled {
-                if let request = SelfTestFiles.take(home: home) {
-                    let report = await writes.selfTest(request: request)
+                if let (request, app) = SelfTestFiles.take(home: home) {
+                    let ran: SelfTestReport? =
+                        switch app {
+                        case .reminders: await core.writes?.selfTest(request: request)
+                        case .notes: await core.notesWrites?.selfTest(request: request)
+                        case .voiceMemos: nil
+                        }
+                    let report =
+                        ran
+                        ?? SelfTestReport(
+                            request: request, passed: false,
+                            checks: [.init(name: "Writes", passed: false, detail: messages.notWriting(app).message)],
+                            system: AvailabilityMessages.systemVersion, finishedAt: Date())
                     do {
                         try SelfTestFiles.write(report, home: home)
                     } catch {
@@ -129,6 +152,21 @@ public final class BridgeServer: Sendable {
             }
         }
         defer { selfTests.cancel() }
+        let notesOpen = Task { [approvals = core.approvals, notesWrites = core.notesWrites] in
+            guard let notesWrites else { return }
+            while !Task.isCancelled {
+                if case .success(let approved) = approvals.current(), approved[.appleNotes] != nil {
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global(qos: .utility).async {
+                            notesWrites.keepNotesRunning()
+                            continuation.resume()
+                        }
+                    }
+                }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        defer { notesOpen.cancel() }
         do {
             try await withTaskCancellationHandler {
                 try await group.run()

@@ -96,7 +96,7 @@ public struct NotesReader: Sendable {
         return try await fileIndex(of: try await scan())
     }
 
-    private func fileIndex(of scan: NotesScan) async throws(Unavailable) -> NotesFileIndex {
+    func fileIndex(of scan: NotesScan) async throws(Unavailable) -> NotesFileIndex {
         if let known = state.index(matching: scan.revision) { return try await withFilesArrived(known) }
         var notes: [String: NotesFileIndex.Note] = [:]
         for note in scan.notes where !note.locked {
@@ -173,7 +173,7 @@ public struct NotesReader: Sendable {
 
     // MARK: Reading
 
-    private func scan() async throws(Unavailable) -> NotesScan {
+    func scan() async throws(Unavailable) -> NotesScan {
         try await Self.blocking { () throws(Unavailable) in try scanNow() }
     }
 
@@ -226,7 +226,7 @@ public struct NotesReader: Sendable {
     }
 
     // SQLite may wait on its busy timeout and a file may be large, so the work runs off the cooperative pool.
-    private static func blocking<Value: Sendable, Failure: Error>(
+    static func blocking<Value: Sendable, Failure: Error>(
         _ body: @escaping @Sendable () throws(Failure) -> Value
     ) async throws(Failure) -> Value {
         let result: Result<Value, Failure> = await withCheckedContinuation { continuation in
@@ -237,7 +237,7 @@ public struct NotesReader: Sendable {
         return try result.get()
     }
 
-    private func unavailable(_ error: any Error) -> Unavailable {
+    func unavailable(_ error: any Error) -> Unavailable {
         if error is CancellationError { return messages.storeBusy(.notes) }
         switch error as? NotesError {
         case .storeNotFound: return messages.storeMissing(.notes)
@@ -347,9 +347,13 @@ public struct NotesReader: Sendable {
     }
 
     private static func decode(_ id: String, in snapshot: Store.Snapshot) throws -> NotesRendered? {
+        try content(of: id, in: snapshot).map(NotesRendered.init)
+    }
+
+    static func content(of id: String, in snapshot: Store.Snapshot) throws -> TopoText.Note.Content? {
         guard let noteID = TopoText.Note.ID(id) else { return nil }
         do {
-            return NotesRendered(try snapshot.content(for: noteID))
+            return try snapshot.content(for: noteID)
         } catch let error as NotesError {
             switch error {
             case .noteNotFound, .noteLocked, .contentNotFound, .unsupportedContent, .malformedContent:

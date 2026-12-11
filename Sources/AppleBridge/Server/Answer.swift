@@ -50,18 +50,25 @@ public struct AppStatus: Sendable, Equatable, Codable {
     public struct Permissions: Sendable, Equatable, Codable {
         public let fullDiskAccess: FolderAccess
         public let reminders: RemindersAuthorization?
+        /// For Notes, whether the bridge may control Notes with Apple events, which a move, a delete and a restore need.
+        public var automation: NotesAutomation? = nil
 
         public func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(automation, forKey: .automation)
             try container.encode(fullDiskAccess, forKey: .fullDiskAccess)
             try container.encode(reminders, forKey: .reminders)
         }
     }
 
-    /// The owner's limit on the lists a plugin may write.
+    /// The owner's limit on the lists or folders a plugin may write.
     public struct WriteLimit: Sendable, Equatable, Codable {
-        /// The identifier of each list the plugin may write, sorted, or `nil` when no limit is set or it can't be read.
-        public let lists: [String]?
+        /// For Reminders, the identifier of each list the plugin may write, sorted, or `nil` when no limit is set,
+        /// it can't be read, or the app is Notes.
+        public var lists: [String]? = nil
+        /// For Notes, the identifier of each folder the plugin may write, sorted, or `nil` when no limit is set, it
+        /// can't be read, or the app is Reminders.
+        public var folders: [String]? = nil
         /// Whether the bridge can read the limit.
         ///
         /// While it can't, it refuses every write.
@@ -71,10 +78,20 @@ public struct AppStatus: Sendable, Equatable, Codable {
 
         public func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(folders, forKey: .folders)
             try container.encode(lists, forKey: .lists)
             try container.encode(readable, forKey: .readable)
             try container.encode(refused, forKey: .refused)
         }
+    }
+
+    /// The shortcut through which the bridge writes to Notes.
+    public struct Shortcut: Sendable, Equatable, Codable {
+        public let name: String
+        /// Whether Shortcuts holds a shortcut of this name.
+        public let installed: Bool
+        /// Whether a write through it has shown in Notes since it was added.
+        public let hasRun: Bool
     }
 
     public let app: BridgedApp
@@ -87,10 +104,12 @@ public struct AppStatus: Sendable, Equatable, Codable {
     /// A sentence for the owner for each capability that is `false`.
     public let capabilityMessages: [String: String]
     public let writeLimit: WriteLimit?
+    /// For Notes, the shortcut it writes through; `nil` for other apps.
+    public let shortcut: Shortcut?
 
     init(
         app: BridgedApp, available: Bool, reason: Unavailable.Reason?, message: String?, permissions: Permissions,
-        capabilities: Capabilities, writeLimit: WriteLimit?
+        capabilities: Capabilities, writeLimit: WriteLimit?, shortcut: Shortcut? = nil
     ) {
         self.app = app
         self.available = available
@@ -101,6 +120,7 @@ public struct AppStatus: Sendable, Equatable, Codable {
             .merging(capabilities.on.map { ($0, true) }) { _, on in on }
         self.capabilityMessages = capabilities.off
         self.writeLimit = writeLimit
+        self.shortcut = shortcut
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -113,6 +133,7 @@ public struct AppStatus: Sendable, Equatable, Codable {
         try container.encode(capabilities, forKey: .capabilities)
         try container.encode(capabilityMessages, forKey: .capabilityMessages)
         try container.encode(writeLimit, forKey: .writeLimit)
+        try container.encode(shortcut, forKey: .shortcut)
     }
 }
 

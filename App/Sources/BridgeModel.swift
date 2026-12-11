@@ -142,7 +142,8 @@ final class BridgeModel {
         }
         serverState = .starting
         let server = BridgeServer(
-            configuration: BridgeConfiguration(home: home, port: port, programName: programName),
+            configuration: BridgeConfiguration(
+                home: home, port: port, programName: programName, notesWriting: .system),
             onStateChange: { [weak self] state in
                 Task { @MainActor in self?.serverState = state }
             })
