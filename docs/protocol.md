@@ -202,7 +202,7 @@ A `503` answer says why the bridge can't read the app or write to it, so a clien
 | `not_supported` | `false` | This version of the bridge can't read the app, or a bridge run without Notes writes turned on got a Notes write. |
 | `reminders_access` | `false` | A write only. The bridge doesn't have full access to Reminders, which every write needs. Reads carry on without it. The owner allows it in Privacy & Security, or with **Request Reminders Access** in the bridge's menu. |
 | `sharing_unknown` | `false` | A write only. The bridge can't check, inside its own process, whether a list the write touches is shared, so it writes nothing. |
-| `write_failed` | `true` | A write only. Every save of the write returned an error, or the bridge couldn't read or keep its own records of writes before it saved. The message says which. For Notes, macOS didn't start the shortcut, or Notes couldn't find the note or a folder a script names. Nothing was written. A write whose save returned is never `write_failed`: if the bridge can't show its result, the answer is [`504 outcome_unknown`](#outcome-unknown). |
+| `write_failed` | `true` | A write only. Every save of the write returned an error, or the bridge couldn't read or keep its own records of writes before it saved. The message says which. For Notes, macOS refused to start the shortcut, or a script's checks, before it changed anything, found no note or folder with the identifier the bridge sent. Nothing was written. A write whose save returned is never `write_failed`: if the bridge can't show its result, the answer is [`504 outcome_unknown`](#outcome-unknown). |
 | `write_busy` | `true` | A write only. Another write held the bridge for the whole write deadline, so this one never started. Nothing was written. |
 | `shortcut_missing` | `false` | A Notes write only. Shortcuts doesn't hold the shortcut "Apple Bridge Notes 1". The owner adds it with **Add Notes Shortcut** in the bridge's menu. Nothing was written. |
 | `notes_starting` | `true` | A Notes write only. Notes wasn't running, so the bridge opened it in the background. Nothing was written. |
@@ -1194,15 +1194,17 @@ A `note` in an answer is a note exactly as `GET /v1/notes/library` serves it, wi
 
 ### What every Notes write has in common
 
-- **`request`**, **one write at a time**, **the read-back** and **a body the route can't read** are as for [Reminders writes](#what-every-write-has-in-common). Reminders and Notes writes share one queue.
+- **`request`**, **one write at a time**, **the read-back** and **a body the route can't read** are as for [Reminders writes](#what-every-write-has-in-common). Notes writes wait in their own queue, so a slow Notes write never holds up a Reminders write.
 - **`etag`** is the `etag` of the note as the caller last read it. Every route except a create and a restore takes it. If it isn't the current one, the bridge writes nothing and answers [`409 conflict`](#notes-conflict). Notes sometimes saves a note again a few seconds after a write, with nothing the library serves changed except `etag` and `modified`. So the bridge also accepts the `etag` it last answered for a note, while the note is the same as it answered it apart from those two fields.
 - **Shared and locked notes are never written,** and nor is a shared folder.
 - **A note in Recently Deleted is changed only by a restore.** Any other write to it is `404 not_found`.
 - **Titles and folder names are compared** without regard to case, diacritics or width. Shortcuts' own exact match is stricter, so the bridge counts every name Shortcuts could match.
 - **The title is unique.** The bridge writes to a note through the shortcut only when no other note, live or deleted, in a folder with the same name has the same title. Otherwise: `422` with the code `title_not_unique`. Folders in Recently Deleted don't count.
+- **The title is distinct.** The shortcut looks at every note whose title holds the title. So the bridge refuses a write through the shortcut to a note when more than 50 notes, live or deleted, have a title that holds its title, with `422` and the code `title_too_common`.
+- **The checks run again just before the write.** After the bridge has asked Shortcuts for its shortcuts and waited for a new note, it reads the database once more and repeats the checks of the note, the folder and the title. A note changed in Notes meanwhile is `409 conflict`, and a note given the same title meanwhile is `422 title_not_unique`.
 - **A new note waits.** Shortcuts doesn't find a note for about a second after Notes first saves it (macOS 27.0.1). A write through the shortcut to a note made less than 2 seconds ago waits until the note is 2 seconds old.
 - **Notes must be open.** Shortcuts finds no note while Notes is closed (macOS 27.0.1). If Notes isn't running, the bridge opens it in the background and answers `503 unavailable` with the reason `notes_starting`, and writes nothing. While `apple-notes` is approved, the bridge also checks once a minute that Notes is running, and opens it in the background if it isn't.
-- **The read-back waits about 6 seconds** for the change to show in the database. If it doesn't show, the answer is [`504 outcome_unknown`](#notes-outcome-unknown). The bridge never tries a write again on its own.
+- **The read-back waits about 6 seconds** for the change to show in the database, counting the time its reads take. A read that finds the database busy counts as one where the change doesn't show yet. If it doesn't show, the answer is [`504 outcome_unknown`](#notes-outcome-unknown). The bridge never tries a write again on its own.
 
 ### The order of the Notes checks
 
@@ -1289,7 +1291,7 @@ The answer is as for adding text. A note that is already as asked answers `"chan
 {"request": "…", "etag": "…", "add": "…"}
 ```
 
-The body holds one tag, in `add` or in `remove`, never both. A tag is 1 to 64 letters, digits, hyphens and underscores, with at least one letter, without the `#`. The answer is as for pinning: a note that already holds the tag, or doesn't hold the tag to remove, answers `"changed": false`. The bridge removes a tag only from a line that holds nothing else; otherwise it answers `422` with the code `tag_not_alone`.
+The body holds one tag, in `add` or in `remove`, never both. A tag is 1 to 64 letters, digits, hyphens and underscores, with at least one letter, without the `#`. The answer is as for pinning: a note that already holds the tag, or doesn't hold the tag to remove, answers `"changed": false`. Notes removes the whole line that holds a tag (macOS 27.0.1), so the bridge removes a tag only when every line that holds it holds nothing else: no other text and no other tag. Otherwise it answers `422` with the code `tag_not_alone`.
 
 ### Move a note
 
@@ -1371,6 +1373,7 @@ The body is as for [Reminders refusals](#refusals). The bridge wrote nothing.
 | `folder_name_not_unique` | See [Create a note](#create-a-note). |
 | `other_account` | The folder is in another account than the note. |
 | `title_not_unique` | Another note in a folder with the same name has the same title. |
+| `title_too_common` | More than 50 notes have a title that holds the note's title. See [What every Notes write has in common](#what-every-notes-write-has-in-common). |
 | `invalid_title`, `invalid_text`, `invalid_item`, `invalid_tag` | A value Notes can't hold, as each route says. |
 | `tag_not_alone` | See [Tag a note](#tag-a-note). |
 
@@ -1380,7 +1383,7 @@ The body is as for [Reminders refusals](#refusals). The bridge wrote nothing.
 {"error": "outcome_unknown", "message": "<a sentence for the owner>"}
 ```
 
-The bridge can't tell whether the write was applied: it didn't finish inside the write deadline, its result didn't show in the database within the bridge's wait, the database can't be read after the write, or a first try with the same `request` is still running. A create sent again whose note the bridge knows but can't find yet also has `id`. A script that fails in any way other than its own refusals, or macOS's refusal of the Apple event, is read back like one that finished. The write may still be applied: a client reads the library before it decides, and sends a create again only with the same `request`.
+The bridge can't tell whether the write was applied: it didn't finish inside the write deadline, its result didn't show in the database within the bridge's wait, the database can't be read after the write, or a first try with the same `request` is still running. It's also the answer when macOS took too long to start the shortcut, which may still have run; a create sent again with the same `request` then looks for its note. A create sent again whose note the bridge knows but can't find yet also has `id`. A script that fails in any way other than its own checks, or macOS's refusal of the Apple event, is read back like one that finished, including a failure to find an object after the script began its change. The write may still be applied: a client reads the library before it decides, and sends a create again only with the same `request`.
 
 ## Test vector
 

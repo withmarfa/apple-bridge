@@ -28,6 +28,7 @@ enum Refusal: String, Sendable, Equatable {
     case lockedNote = "locked_note"
     case unreadableNote = "unreadable_note"
     case titleNotUnique = "title_not_unique"
+    case titleTooCommon = "title_too_common"
     case folderNotFound = "folder_not_found"
     case folderNameNotUnique = "folder_name_not_unique"
     case otherAccount = "other_account"

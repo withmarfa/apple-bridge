@@ -19,7 +19,7 @@ struct NotesSelfTest {
         self.limit = limit
         engine = NotesWriteEngine(
             reader: base.reader, system: base.system, limit: limit, journal: MemoryJournal(), record: base.record,
-            settle: base.settle, now: base.now, pause: base.pause)
+            readBack: base.readBack, now: base.now, pause: base.pause)
     }
 
     mutating func run(request: String) -> SelfTestReport {

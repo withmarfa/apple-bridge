@@ -87,7 +87,7 @@ struct NotesWriteEngine: Sendable {
     let limit: any WriteLimit
     let journal: any CreateJournal
     let record: any NotesShortcutRecord
-    var settle = Settle(attempts: 24, interval: .milliseconds(250))
+    var readBack = ReadBack()
     var outsideLimit = RefusalCount()
     var now: @Sendable () -> Date = { Date() }
     var pause: @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
@@ -99,17 +99,28 @@ struct NotesWriteEngine: Sendable {
     static let maximumTitle = 200
     static let maximumItem = 1000
     static let maximumTag = 64
+    // Find Notes in the shortcut matches every note whose title holds the title, and the shortcut reads each one's
+    // name and folder, so a title many notes hold can outlast the write deadline.
+    static let maximumCandidates = 50
     // A note Notes made for a create whose first try's answer was lost: made at most this long before that try's
     // shortcut started.
     static let createSlack: TimeInterval = 30
     // Shortcuts' Find Notes misses a note for about a second after Notes first saves it (macOS 27.0.1).
     static let shortcutFindsNewNotes: TimeInterval = 2
 
+    // How long a write waits for its change to show in the database, counting the reads themselves.
+    struct ReadBack: Sendable {
+        var limit: Duration = .seconds(6)
+        var interval: Duration = .milliseconds(250)
+    }
+
     struct Stop: Error {
         let answer: WriteAnswer
+        var retry = false
 
-        init(_ answer: WriteAnswer) {
+        init(_ answer: WriteAnswer, retry: Bool = false) {
             self.answer = answer
+            self.retry = retry
         }
 
         static func refused(_ code: Refusal, _ message: String) -> Stop {
@@ -173,11 +184,53 @@ struct NotesWriteEngine: Sendable {
             }
         }
 
-        let state = try current()
-        let folder = try writableFolder(folderID, in: state, account: nil)
+        let checked = try current()
+        _ = try writableFolder(folderID, in: checked, account: nil)
         if let problem = Self.titleProblem(title, format: format) { throw .refused(.invalidTitle, problem) }
         if let problem = Self.textProblem(text, empty: true) { throw .refused(.invalidText, problem) }
-        let name = folder.folder.name
+        _ = try createTarget(folderID, title: title, in: checked)
+        try shortcutReady()
+        // Asking Shortcuts takes time, so the checks run again on the state the shortcut meets.
+        let state = try current()
+        let name = try createTarget(folderID, title: title, in: state)
+
+        let body =
+            switch format {
+            case .markdown: "# \(title)" + (text.isEmpty ? "" : "\n\n" + text)
+            case .text: title + (text.isEmpty ? "" : "\n" + text)
+            }
+        let before = Set(state.scan.notes.map(\.id) + state.scan.deleted.map(\.id))
+        do {
+            try journal.record(request, kind: .note, identifier: "", at: now())
+        } catch {
+            throw Stop(
+                .unavailable(messages.writeFailed("The bridge can't keep its record of creates (journal.json).")))
+        }
+        let operation: NotesShortcut.Operation = format == .markdown ? .createMarkdown : .createText
+        try runShortcut(NotesShortcut.input(operation, folder: name, text: body)) { recordSaved(request, "") }
+        recordSaved(request, "")
+
+        let found = try settled { () throws(Stop) -> (notes: [NotesScan.Note], served: NotesServedNote?) in
+            let state = try current(saved: true)
+            let notes = Self.created(title: title, in: folderID, by: state, since: nil, except: before)
+            guard notes.count == 1, let note = notes.first else { return (notes, nil) }
+            return (notes, try serve(note, in: state, saved: true))
+        } until: {
+            !$0.notes.isEmpty
+        }
+        guard found.notes.count == 1, let served = found.served else {
+            Log.writes.error("A created note didn't show in Notes in time, or showed more than once")
+            throw Stop(.notesOutcomeUnknown)
+        }
+        recordSaved(request, served.note.id)
+        record.recordRun(NotesShortcut.name)
+        Log.writes.info("Created a note")
+        return .ok(["id": .string(served.note.id), "made": "new", "note": answer(served)])
+    }
+
+    // The name of the folder a create through the shortcut may name.
+    private func createTarget(_ folderID: String, title: String, in state: State) throws(Stop) -> String {
+        let name = try writableFolder(folderID, in: state, account: nil).folder.name
         let others = state.named.filter {
             $0.folder.id != folderID && Self.fold($0.folder.name).contains(Self.fold(name))
         }
@@ -193,38 +246,7 @@ struct NotesWriteEngine: Sendable {
                 "A note in a folder named \"\(name)\" already has this title. The bridge writes only to a note "
                     + "whose title is unique in folders of its name.")
         }
-        try shortcutReady()
-
-        let body =
-            switch format {
-            case .markdown: "# \(title)" + (text.isEmpty ? "" : "\n\n" + text)
-            case .text: title + (text.isEmpty ? "" : "\n" + text)
-            }
-        let before = Set(state.scan.notes.map(\.id) + state.scan.deleted.map(\.id))
-        do {
-            try journal.record(request, kind: .note, identifier: "", at: now())
-        } catch {
-            throw Stop(
-                .unavailable(messages.writeFailed("The bridge can't keep its record of creates (journal.json).")))
-        }
-        let operation: NotesShortcut.Operation = format == .markdown ? .createMarkdown : .createText
-        try runShortcut(NotesShortcut.input(operation, folder: name, text: body))
-        recordSaved(request, "")
-
-        let found = try settled { () throws(Stop) -> [NotesScan.Note] in
-            let state = try current(saved: true)
-            return Self.created(title: title, in: folderID, by: state, since: nil, except: before)
-        } until: {
-            !$0.isEmpty
-        }
-        guard found.count == 1, let note = found.first else {
-            Log.writes.error("A created note didn't show in Notes in time, or showed more than once")
-            throw Stop(.notesOutcomeUnknown)
-        }
-        recordSaved(request, note.id)
-        record.recordRun(NotesShortcut.name)
-        Log.writes.info("Created a note")
-        return try made(note, in: try current(saved: true), "new", saved: true)
+        return name
     }
 
     private func made(_ note: NotesScan.Note, in state: State, _ made: String, saved: Bool) throws(Stop) -> WriteAnswer
@@ -248,7 +270,7 @@ struct NotesWriteEngine: Sendable {
         _ text: String, to id: String, etag: String, format: NotesTextFormat, atStart: Bool
     ) throws(Stop) -> WriteAnswer {
         let state = try current()
-        let (note, before) = try target(id, etag: etag, in: state)
+        let (_, before) = try target(id, etag: etag, in: state)
         if let problem = Self.textProblem(text, empty: false) { throw .refused(.invalidText, problem) }
         guard let body = before.body else { throw .refused(.unreadableNote, Self.unreadable) }
         let operation: NotesShortcut.Operation =
@@ -260,7 +282,7 @@ struct NotesWriteEngine: Sendable {
             }
         // A Markdown line added straight after the note's last line can lose its style (macOS 27.0.1).
         let sent = format == .markdown && !atStart ? "\n" + text : text
-        let after = try throughShortcut(note, in: state, operation, text: sent) { after in
+        let after = try throughShortcut(id, etag: etag, in: state, operation, text: sent) { after in
             guard let added = after.body else { return false }
             return atStart
                 ? NotesReadBack.prepended(text, markdown: format == .markdown, before: body, after: added)
@@ -272,11 +294,11 @@ struct NotesWriteEngine: Sendable {
 
     private func addChecklistItem(_ item: String, to id: String, etag: String) throws(Stop) -> WriteAnswer {
         let state = try current()
-        let (note, before) = try target(id, etag: etag, in: state)
+        let (_, before) = try target(id, etag: etag, in: state)
         if let problem = Self.itemProblem(item) { throw .refused(.invalidItem, problem) }
         guard let body = before.body else { throw .refused(.unreadableNote, Self.unreadable) }
         let count = NotesReadBack.openItems(item, in: body)
-        let after = try throughShortcut(note, in: state, .addChecklistItem, text: item) { after in
+        let after = try throughShortcut(id, etag: etag, in: state, .addChecklistItem, text: item) { after in
             after.body.map { NotesReadBack.openItems(item, in: $0) > count } ?? false
         }
         Log.writes.info("Added a checklist item to a note")
@@ -285,28 +307,35 @@ struct NotesWriteEngine: Sendable {
 
     private func pin(_ id: String, etag: String, pinned: Bool) throws(Stop) -> WriteAnswer {
         let state = try current()
-        let (note, before) = try target(id, etag: etag, in: state)
+        let (_, before) = try target(id, etag: etag, in: state)
         if before.note.pinned == pinned { return unchanged(before) }
-        let after = try throughShortcut(note, in: state, pinned ? .pin : .unpin) { $0.note.pinned == pinned }
+        let after = try throughShortcut(id, etag: etag, in: state, pinned ? .pin : .unpin) {
+            $0.note.pinned == pinned
+        }
         Log.writes.info("\(pinned ? "Pinned" : "Unpinned", privacy: .public) a note")
         return changed(after)
     }
 
     private func tag(_ id: String, etag: String, name: String, adds: Bool) throws(Stop) -> WriteAnswer {
         let state = try current()
-        let (note, before) = try target(id, etag: etag, in: state)
+        let (_, before) = try target(id, etag: etag, in: state)
         if let problem = Self.tagProblem(name) { throw .refused(.invalidTag, problem) }
         guard let body = before.body else { throw .refused(.unreadableNote, Self.unreadable) }
         let key = Self.fold(name)
         let holds = { (served: NotesServedNote) in served.note.tags.contains { Self.fold($0) == key } }
         if holds(before) == adds { return unchanged(before) }
-        if !adds, body.paragraphs.contains(where: { $0.holdsMore && $0.tags.contains { Self.fold($0) == key } }) {
+        // Remove Tags removed the whole paragraph that held the tag (macOS 27.0.1).
+        let shared = body.paragraphs.contains { paragraph in
+            paragraph.tags.contains { Self.fold($0) == key }
+                && (paragraph.holdsMore || paragraph.tags.contains { Self.fold($0) != key })
+        }
+        if !adds, shared {
             throw .refused(
                 .tagNotAlone,
-                "The tag shares a line with other text in the note. The bridge removes a tag only from a line that "
-                    + "holds nothing else.")
+                "The tag shares a line with other text or tags in the note. Notes removes the whole line that holds "
+                    + "a tag, so the bridge removes a tag only from a line that holds nothing else.")
         }
-        let after = try throughShortcut(note, in: state, adds ? .addTag : .removeTag, tag: name) {
+        let after = try throughShortcut(id, etag: etag, in: state, adds ? .addTag : .removeTag, tag: name) {
             holds($0) == adds
         }
         Log.writes.info("\(adds ? "Added a tag to" : "Removed a tag from", privacy: .public) a note")
@@ -314,28 +343,21 @@ struct NotesWriteEngine: Sendable {
     }
 
     private func throughShortcut(
-        _ note: NotesScan.Note, in state: State, _ operation: NotesShortcut.Operation, text: String = "",
+        _ id: String, etag: String, in state: State, _ operation: NotesShortcut.Operation, text: String = "",
         tag: String = "", until shown: (NotesServedNote) -> Bool
     ) throws(Stop) -> NotesServedNote {
-        guard let folder = state.folder(note.folder) else {
-            throw .refused(.folderNotFound, "The note's folder isn't one the bridge writes to.")
-        }
-        guard Self.titleIsUnique(note.title, folderName: folder.folder.name, in: state, except: note.id) else {
-            throw .refused(
-                .titleNotUnique,
-                "Another note in a folder named \"\(folder.folder.name)\" has the same title. The bridge writes only "
-                    + "to a note whose title is unique in folders of its name.")
-        }
+        let (checked, _) = try shortcutTarget(id, etag: etag, in: state)
         try shortcutReady()
-        if let created = note.created {
+        if let created = checked.created {
             let age = now().timeIntervalSinceReferenceDate - created
             if age < Self.shortcutFindsNewNotes { pause(Self.shortcutFindsNewNotes - max(age, 0)) }
         }
-        try runShortcut(
-            NotesShortcut.input(operation, title: note.title, folder: folder.folder.name, text: text, tag: tag))
+        // Asking Shortcuts and the wait take time, so the checks run again on the state the shortcut meets.
+        let (note, folder) = try shortcutTarget(id, etag: etag, in: try current())
+        try runShortcut(NotesShortcut.input(operation, title: note.title, folder: folder, text: text, tag: tag))
         let after = try settled { () throws(Stop) -> NotesServedNote? in
             let state = try current(saved: true)
-            guard let found = state.live(note.id) else { return nil }
+            guard let found = state.live(id) else { return nil }
             return try serve(found, in: state, saved: true)
         } until: {
             $0.map(shown) ?? false
@@ -348,9 +370,39 @@ struct NotesWriteEngine: Sendable {
         return after
     }
 
-    private func runShortcut(_ input: String) throws(Stop) {
-        guard system.runShortcut(NotesShortcut.name, input) else {
+    // The note the shortcut may change, and its folder's name.
+    private func shortcutTarget(_ id: String, etag: String, in state: State) throws(Stop) -> (NotesScan.Note, String) {
+        let (note, _) = try target(id, etag: etag, in: state)
+        guard let folder = state.folder(note.folder) else {
+            throw .refused(.folderNotFound, "The note's folder isn't one the bridge writes to.")
+        }
+        let name = folder.folder.name
+        guard Self.titleIsUnique(note.title, folderName: name, in: state, except: note.id) else {
+            throw .refused(
+                .titleNotUnique,
+                "Another note in a folder named \"\(name)\" has the same title. The bridge writes only to a note "
+                    + "whose title is unique in folders of its name.")
+        }
+        guard Self.candidates(for: note.title, in: state) <= Self.maximumCandidates else {
+            throw .refused(
+                .titleTooCommon,
+                "More than \(Self.maximumCandidates) notes have a title that holds this note's title, too many for "
+                    + "the shortcut to search in time. Give the note a more distinct title in Notes.")
+        }
+        return (note, name)
+    }
+
+    // `ifUnknown` runs when the shortcut may have run, before the bridge answers.
+    private func runShortcut(_ input: String, ifUnknown: () -> Void = {}) throws(Stop) {
+        switch system.runShortcut(NotesShortcut.name, input) {
+        case .started:
+            return
+        case .refused:
             throw Stop(.unavailable(messages.writeFailed("macOS didn't start the shortcut.")))
+        case .unknown:
+            Log.writes.error("Opening the Notes shortcut didn't finish in time")
+            ifUnknown()
+            throw Stop(.notesOutcomeUnknown)
         }
     }
 
@@ -465,6 +517,8 @@ struct NotesWriteEngine: Sendable {
             case .sharedNote?: throw .refused(.sharedNote, Self.sharedNote)
             case .locked?: throw .refused(.lockedNote, Self.lockedNote)
             case .sharedFolder?: throw .refused(.sharedFolder, Self.sharedFolder)
+            case .missing?:
+                throw Stop(.unavailable(messages.writeFailed("Notes couldn't find the note or the folder.")))
             default:
                 let state = try current()
                 let current = try state.live(id).map { note throws(Stop) in try serve(note, in: state, saved: false) }
@@ -475,8 +529,6 @@ struct NotesWriteEngine: Sendable {
             }
         case .failed(NotesScripts.notPermitted?):
             throw Stop(.unavailable(messages.notesAutomation(.denied)))
-        case .failed(NotesScripts.noSuchObject?):
-            throw Stop(.unavailable(messages.writeFailed("Notes couldn't find the note or the folder.")))
         case .failed, .timedOut:
             Log.writes.error("A script for Notes failed or timed out; reading back")
         }
@@ -629,21 +681,29 @@ struct NotesWriteEngine: Sendable {
         case .failure(let error)?:
             guard saved else { throw Stop(.unavailable(error)) }
             Log.writes.error("A read after a write failed: \(error.reason.rawValue, privacy: .public)")
-            throw Stop(.notesOutcomeUnknown)
+            throw Stop(.notesOutcomeUnknown, retry: error.retry)
         case nil:
             throw Stop(.notesOutcomeUnknown)
         }
     }
 
+    // A read that may succeed if made again counts as one where the change doesn't show yet.
     private func settled<Value>(_ read: () throws(Stop) -> Value, until done: (Value) -> Bool) throws(Stop) -> Value {
-        var value = try read()
-        var attempt = 1
-        while !done(value), attempt < settle.attempts {
-            pause(settle.interval / .seconds(1))
-            value = try read()
-            attempt += 1
+        let end = ContinuousClock.now + readBack.limit
+        var last: Value?
+        while true {
+            do throws(Stop) {
+                let value = try read()
+                if done(value) { return value }
+                last = value
+            } catch {
+                guard error.retry else { throw error }
+            }
+            guard ContinuousClock.now < end else { break }
+            pause(readBack.interval / .seconds(1))
         }
-        return value
+        guard let last else { throw Stop(.notesOutcomeUnknown) }
+        return last
     }
 
     private func journaled(_ request: String) throws(Stop) -> JournalEntry? {
@@ -694,6 +754,12 @@ struct NotesWriteEngine: Sendable {
         }
     }
 
+    // Every note, live or deleted, whose title holds `title`, as Find Notes in the shortcut may match it.
+    static func candidates(for title: String, in state: State) -> Int {
+        let key = fold(title)
+        return (state.scan.notes + state.scan.deleted).count { fold($0.title).contains(key) }
+    }
+
     static func titleProblem(_ title: String, format: NotesTextFormat) -> String? {
         guard (1...maximumTitle).contains(title.count) else {
             return "A title is 1 to \(maximumTitle) characters."
@@ -737,7 +803,8 @@ struct NotesWriteEngine: Sendable {
     }
 
     private static func oneLine(_ text: String) -> Bool {
-        !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || $0 == "\u{FFFC}" }
+        !text.contains(where: \.isNewline)
+            && !text.unicodeScalars.contains { $0.properties.generalCategory == .control || $0 == "\u{FFFC}" }
     }
 
     private static let sharedNote = "The note is shared, and the bridge never writes to a shared note."

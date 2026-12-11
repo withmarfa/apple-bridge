@@ -12,6 +12,14 @@ public enum NotesAutomation: String, Sendable, Codable {
     case unknown
 }
 
+enum ShortcutStart: Sendable, Equatable {
+    case started
+    // macOS didn't open the shortcut's URL, so the shortcut never ran.
+    case refused
+    // `open` didn't finish in time, so the shortcut may have run.
+    case unknown
+}
+
 enum ScriptOutcome: Sendable, Equatable {
     case finished(String)
     // The script's error number, when it gave one, such as -1743 when macOS refuses the Apple event.
@@ -23,7 +31,7 @@ enum ScriptOutcome: Sendable, Equatable {
 ///
 /// ``system`` is the real Mac. A bridge configured without it never writes to Notes.
 public struct NotesWriting: Sendable {
-    var runShortcut: @Sendable (_ name: String, _ input: String) -> Bool
+    var runShortcut: @Sendable (_ name: String, _ input: String) -> ShortcutStart
     var runScript: @Sendable (_ source: String, _ arguments: [String], _ timeout: Duration) -> ScriptOutcome
     var installedShortcuts: @Sendable () -> Set<String>?
     var notesIsRunning: @Sendable () -> Bool
@@ -59,10 +67,11 @@ enum SystemNotes {
 
     // `shortcuts run` waits forever at the first Notes action, for a consent it can't show from a command line
     // (macOS 27.0.1). A shortcuts:// URL runs through the Shortcuts app instead and returns nothing.
-    static func runShortcut(name: String, input: String) -> Bool {
+    static func runShortcut(name: String, input: String) -> ShortcutStart {
         let url = "shortcuts://run-shortcut?name=\(escape(name))&input=text&text=\(escape(input))"
         let result = run("/usr/bin/open", ["-g", url], input: nil, timeout: .seconds(10))
-        return result.status == 0
+        guard let status = result.status else { return .unknown }
+        return status == 0 ? .started : .refused
     }
 
     static func runScript(source: String, arguments: [String], timeout: Duration) -> ScriptOutcome {

@@ -27,12 +27,16 @@ import Testing
         try limit.add(Self.other)
     }
 
-    private func engine(journal: any CreateJournal = MemoryJournal()) -> NotesWriteEngine {
+    private func engine(
+        journal: any CreateJournal = MemoryJournal(), reader: NotesReader? = nil,
+        pause: (@Sendable (TimeInterval) -> Void)? = nil
+    ) -> NotesWriteEngine {
         let fake = fake
         return NotesWriteEngine(
-            reader: fixture.reader(), system: fake.writing, limit: limit, journal: journal,
-            record: MemoryShortcutRecord(), settle: Settle(attempts: 3, interval: .zero), now: { Self.now },
-            pause: { fake.pause($0) })
+            reader: reader ?? fixture.reader(), system: fake.writing, limit: limit, journal: journal,
+            record: MemoryShortcutRecord(), readBack: .init(limit: .milliseconds(500), interval: .zero),
+            now: { Self.now },
+            pause: pause ?? { fake.pause($0) })
     }
 
     // The engine blocks its thread on the reader, so it runs off Swift's cooperative pool, as on the write queue.
@@ -104,6 +108,31 @@ import Testing
         #expect(answer.status == 504)
         #expect(code(answer) == "outcome_unknown")
         #expect(fake.shortcutRuns.count == 1)
+    }
+
+    @Test func aCreateWhoseShortcutMayHaveStartedIsFoundWhenSentAgain() async throws {
+        let engine = engine()
+        let command = NotesWriteCommand.create(
+            request: "r1", folder: Self.work, title: "Plan", text: "", format: .markdown)
+        fake.shortcutStart = .unknown
+        let first = await perform(on: engine, command)
+        let again = await perform(on: engine, command)
+
+        #expect(first.status == 504)
+        #expect(code(first) == "outcome_unknown")
+        #expect(again.body.object?["made"] == "already")
+        #expect(try served(again).title == "Plan")
+        #expect(fake.shortcutRuns.count == 1)
+    }
+
+    @Test func aShortcutMacOSDidntStartAnswersWriteFailed() async {
+        fake.shortcutStart = .refused
+        let answer = await perform(
+            .create(request: "r1", folder: Self.work, title: "Plan", text: "", format: .markdown))
+
+        #expect(answer.status == 503)
+        #expect(code(answer) == "write_failed")
+        #expect(fake.shortcutRuns.isEmpty)
     }
 
     @Test func aCreateIsRefusedWhenTheTitleIsTakenInAFolderOfThatName() async throws {
@@ -292,6 +321,87 @@ import Testing
         #expect(fake.shortcutRuns.isEmpty)
     }
 
+    @Test func aNoteWithTheSameTitleMadeDuringTheChecksStopsTheWrite() async throws {
+        try fake.note("NOTE-1", title: "Plan", in: workKey)
+        let etag = try await current("NOTE-1").etag
+        let twin = try fake.folder("FOLDER-TWIN", name: "work")
+        fake.duringShortcutCheck = { [fake] in _ = try? fake.note("NOTE-2", title: "PLAN", in: twin) }
+        let answer = await perform(.append(request: "r1", id: "NOTE-1", etag: etag, text: "One.", format: .text))
+
+        #expect(code(answer) == "title_not_unique")
+        #expect(fake.shortcutRuns.isEmpty)
+    }
+
+    @Test func aNoteChangedInNotesDuringTheChecksIsAConflict() async throws {
+        let key = try fake.note("NOTE-1", title: "Plan", in: workKey)
+        let etag = try await current("NOTE-1").etag
+        fake.duringShortcutCheck = { [fixture] in
+            try? fixture.edit(key, modified: 800_000_300, runs: [Run("Plan\n", style: 0), Run("Typed in Notes.")])
+        }
+        let answer = await perform(.append(request: "r1", id: "NOTE-1", etag: etag, text: "One.", format: .text))
+
+        #expect(answer.status == 409)
+        #expect(fake.shortcutRuns.isEmpty)
+    }
+
+    @Test func aTitleThatManyNotesHoldIsRefusedBeforeTheShortcutRuns() async throws {
+        try fake.note("NOTE-1", title: "Plan", in: workKey)
+        for index in 0..<50 {
+            try fake.note("NOTE-PLAN-\(index)", title: "Old plan \(index)", in: otherKey)
+        }
+        let answer = await perform(
+            .append(
+                request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag, text: "One.", format: .text))
+
+        #expect(answer.status == 422)
+        #expect(code(answer) == "title_too_common")
+        #expect(fake.shortcutRuns.isEmpty)
+    }
+
+    @Test func aTitleThatAsManyNotesHoldAsTheBoundIsWritten() async throws {
+        try fake.note("NOTE-1", title: "Plan", in: workKey)
+        for index in 1..<50 {
+            try fake.note("NOTE-PLAN-\(index)", title: "Old plan \(index)", in: otherKey)
+        }
+        let answer = await perform(
+            .append(
+                request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag, text: "One.", format: .text))
+
+        #expect(answer.status == 200)
+    }
+
+    @Test func aReadBackKeepsWaitingWhileTheStoreIsBusy() async throws {
+        let key = try fake.note("NOTE-1", title: "Plan", in: workKey)
+        let etag = try await current("NOTE-1").etag
+        // The new attachment's hash waits for the engine's first pause, so the first read-back finds it pending.
+        let hashing = DispatchSemaphore(value: 0)
+        var reader = fixture.reader()
+        reader.willHash = { hashing.wait() }
+        fake.afterShortcut = { [fixture] in
+            _ = try? fixture.media(id: "IMG-1", in: key, contents: Data("image".utf8))
+            try? fixture.edit(key, runs: [Run("Plan\n", style: 0), .attachment("IMG-1", "public.jpeg")])
+        }
+        let engine = engine(reader: reader, pause: { _ in hashing.signal() })
+        let answer = await perform(on: engine, .pin(request: "r1", id: "NOTE-1", etag: etag, pinned: true))
+
+        #expect(answer.status == 200)
+        #expect(try served(answer).pinned)
+    }
+
+    @Test func aReadBackEndsAtItsTimeLimitWhenEachReadIsSlow() async throws {
+        try fake.note("NOTE-1", title: "Plan", in: workKey)
+        let etag = try await current("NOTE-1").etag
+        fake.ignoresShortcuts = true
+        var reader = fixture.reader()
+        reader.scanned = { Thread.sleep(forTimeInterval: 0.2) }
+        let start = ContinuousClock.now
+        let answer = await perform(
+            on: engine(reader: reader), .pin(request: "r1", id: "NOTE-1", etag: etag, pinned: true))
+
+        #expect(code(answer) == "outcome_unknown")
+        #expect(ContinuousClock.now - start < .seconds(3))
+    }
+
     @Test func aLockedNoteIsRefused() async throws {
         try fake.note("NOTE-1", title: "Plan", in: workKey, locked: true)
         let answer = await perform(
@@ -339,6 +449,34 @@ import Testing
         #expect(fake.shortcutRuns.isEmpty)
     }
 
+    @Test func aTagIsRemovedWhenEachLineHoldingItHoldsNothingElse() async throws {
+        try fake.note(
+            "NOTE-1", title: "Plan", in: workKey,
+            body: [FakeNotes.Paragraph(text: "First line."), FakeNotes.Paragraph(text: "", tags: ["work"])])
+        let before = try await current("NOTE-1")
+        #expect(before.tags == ["work"])
+        let answer = await perform(.tag(request: "r1", id: "NOTE-1", etag: before.etag, name: "Work", adds: false))
+
+        #expect(answer.status == 200)
+        #expect(fake.shortcutRuns.first?["op"] == "tag-remove")
+        let note = try served(answer)
+        #expect(note.tags.isEmpty)
+        #expect(note.body?.contains("First line.") == true)
+    }
+
+    @Test(arguments: [
+        FakeNotes.Paragraph(text: "Buy milk", tags: ["work"]),
+        FakeNotes.Paragraph(text: "", tags: ["work", "home"]),
+    ])
+    func aTagSharingItsLineIsNotRemoved(line: FakeNotes.Paragraph) async throws {
+        try fake.note("NOTE-1", title: "Plan", in: workKey, body: [FakeNotes.Paragraph(text: "First line."), line])
+        let answer = await perform(
+            .tag(request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag, name: "work", adds: false))
+
+        #expect(code(answer) == "tag_not_alone")
+        #expect(fake.shortcutRuns.isEmpty)
+    }
+
     @Test func aTagWithAHashIsRefused() async throws {
         try fake.note("NOTE-1", title: "Plan", in: workKey)
         let answer = await perform(
@@ -380,7 +518,8 @@ import Testing
         (NotesScripts.Refusal.sharedFolder.rawValue, "shared_folder"),
         (NotesScripts.Refusal.name.rawValue, "conflict"),
         (NotesScripts.notPermitted, "notes_automation"),
-        (NotesScripts.noSuchObject, "write_failed"),
+        (NotesScripts.noSuchObject, "outcome_unknown"),
+        (NotesScripts.Refusal.missing.rawValue, "write_failed"),
     ])
     func aScriptsRefusalIsAnsweredAsWhatItProves(number: Int, expected: String) async throws {
         try fake.note("NOTE-1", title: "Plan", in: workKey)
@@ -419,6 +558,16 @@ import Testing
         #expect(answer == .ok(["deleted": true]))
         #expect(fake.scripts.first?.source == NotesScripts.delete)
         #expect(fake.scripts.first?.arguments.last == FakeNotes.object("ICFolder", 3))
+        #expect(fake.models[key]?.folder == 3)
+    }
+
+    @Test func aDeleteWhoseScriptFailsAfterTheDeleteIsReadBack() async throws {
+        let key = try fake.note("NOTE-1", title: "Plan", in: workKey)
+        fake.scriptFailsAfterApplying = .failed(NotesScripts.noSuchObject)
+        let answer = await perform(
+            .delete(request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag))
+
+        #expect(answer == .ok(["deleted": true]))
         #expect(fake.models[key]?.folder == 3)
     }
 
@@ -498,6 +647,45 @@ import Testing
         #expect(
             NotesShortcut.actionsNotOffered(
                 inShortcutAt: shortcut, toolKit: try temporary.folder("Empty")) == nil)
+    }
+
+    @Test func aTitleOrItemWithALineOrParagraphSeparatorIsNotOneLine() {
+        for separator in ["\u{2028}", "\u{2029}", "\u{85}", "\r"] {
+            #expect(NotesWriteEngine.titleProblem("Plan\(separator)B", format: .text) != nil)
+            #expect(NotesWriteEngine.itemProblem("Milk\(separator)Eggs") != nil)
+        }
+    }
+
+    @Test func aTitleOrItemWithAJoinedEmojiIsOneLine() {
+        #expect(NotesWriteEngine.titleProblem("\u{1F469}\u{200D}\u{1F4BB} Plan", format: .text) == nil)
+        #expect(NotesWriteEngine.itemProblem("Call \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}") == nil)
+    }
+
+    @Test func theShortcutCheckReadsTheListShortcutsMarksActive() throws {
+        let toolKit = try temporary.folder("ToolKitActive")
+        func database(_ name: String, flags: Int) throws {
+            var database: OpaquePointer?
+            let path = toolKit.appending(path: name, directoryHint: .notDirectory).path
+            try #require(sqlite3_open(path, &database) == SQLITE_OK)
+            defer { sqlite3_close(database) }
+            let rows = """
+                CREATE TABLE Tools (id TEXT PRIMARY KEY, visibilityFlags INTEGER);
+                INSERT INTO Tools VALUES ('is.workflow.actions.appendnote', \(flags));
+                """
+            try #require(sqlite3_exec(database, rows, nil, nil, nil) == SQLITE_OK)
+        }
+        try database("Tools-prod.v1-A.sqlite", flags: 7)
+        try database("Tools-prod.v9-B.sqlite", flags: 3)
+        try FileManager.default.createSymbolicLink(
+            atPath: toolKit.appending(path: "Tools-active").path,
+            withDestinationPath: toolKit.appending(path: "Tools-prod.v1-A.sqlite").path)
+        let shortcut = toolKit.appending(path: "test.shortcut", directoryHint: .notDirectory)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["WFWorkflowActions": [["WFWorkflowActionIdentifier": "is.workflow.actions.appendnote"]]],
+            format: .binary, options: 0
+        ).write(to: shortcut)
+
+        #expect(NotesShortcut.actionsNotOffered(inShortcutAt: shortcut, toolKit: toolKit) == [])
     }
 
     // MARK: Read-back
@@ -601,6 +789,18 @@ import Testing
 
         #expect(status.shortcut?.installed == true)
         #expect(status.capabilities == ["write": true, "move": true])
+    }
+
+    @Test func notesWritesRunOnTheirOwnQueue() throws {
+        let server = BridgeServer(
+            configuration: BridgeConfiguration(
+                home: BridgeHome(folder: try temporary.folder("ServerHome")), port: 0, programName: "Test Bridge",
+                remindersStores: try temporary.folder("ServerStores"), notesFolder: fixture.root,
+                notesWriting: fake.writing))
+        let reminders = try #require(server.core.writes)
+        let notes = try #require(server.core.notesWrites)
+
+        #expect(reminders.queue !== notes.queue)
     }
 
     // MARK: The self-test

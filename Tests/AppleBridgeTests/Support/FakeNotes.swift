@@ -9,6 +9,7 @@ final class FakeNotes: @unchecked Sendable {
     struct Paragraph {
         var text: String
         var checklist = false
+        var tags: [String] = []
     }
 
     struct Model {
@@ -29,10 +30,15 @@ final class FakeNotes: @unchecked Sendable {
     var installed: Set<String>? = [NotesShortcut.name]
     var running = true
     var automation: NotesAutomation = .granted
-    var shortcutStarts = true
+    var shortcutStart: ShortcutStart = .started
     // Shortcuts runs but changes nothing, as when Find Notes misses the note.
     var ignoresShortcuts = false
     var scriptOutcome: ScriptOutcome?
+    // The script makes its change, then fails with this outcome.
+    var scriptFailsAfterApplying: ScriptOutcome?
+    // Runs while the engine asks Shortcuts for its shortcuts, as a change made in Notes meanwhile.
+    var duringShortcutCheck: () -> Void = {}
+    var afterShortcut: () -> Void = {}
     var createdAt: Double = 800_000_000
 
     private(set) var shortcutRuns: [[String: String]] = []
@@ -48,7 +54,10 @@ final class FakeNotes: @unchecked Sendable {
         NotesWriting(
             runShortcut: { [self] name, input in locked { runShortcut(name, input) } },
             runScript: { [self] source, arguments, _ in locked { runScript(source, arguments) } },
-            installedShortcuts: { [self] in locked { installed } },
+            installedShortcuts: { [self] in
+                duringShortcutCheck()
+                return locked { installed }
+            },
             notesIsRunning: { [self] in locked { running } },
             launchNotes: { [self] in locked { launches += 1 } },
             automation: { [self] _ in locked { automation } })
@@ -74,6 +83,9 @@ final class FakeNotes: @unchecked Sendable {
         let key = try fixture.note(
             id: id, title: title, in: folder, created: created, pinned: pinned, locked: locked,
             runs: Self.runs(model))
+        for tag in Set(body.flatMap(\.tags)) {
+            try fixture.inline(id: Self.tagID(model, tag), in: key, type: Run.hashtag, text: "#" + tag)
+        }
         models[key] = Model(key: key, id: id, folder: folder, title: title, body: body)
         return key
     }
@@ -81,12 +93,23 @@ final class FakeNotes: @unchecked Sendable {
     static func runs(_ model: Model) -> [Run] {
         var runs = [Run(model.title + "\n", style: 0)]
         for paragraph in model.body {
-            runs.append(
-                paragraph.checklist
-                    ? Run(paragraph.text + "\n", style: 103, checked: false) : Run(paragraph.text + "\n"))
+            if paragraph.checklist {
+                runs.append(Run(paragraph.text + "\n", style: 103, checked: false))
+                continue
+            }
+            if !paragraph.text.isEmpty { runs.append(Run(paragraph.text + (paragraph.tags.isEmpty ? "" : " "))) }
+            for (position, tag) in paragraph.tags.enumerated() {
+                if position > 0 { runs.append(Run(" ")) }
+                runs.append(.attachment(tagID(model, tag), Run.hashtag))
+            }
+            runs.append(Run("\n"))
         }
         if let last = runs.indices.last, runs[last].text.hasSuffix("\n") { runs[last].text.removeLast() }
         return runs
+    }
+
+    private static func tagID(_ model: Model, _ tag: String) -> String {
+        "\(model.id)-TAG-\(tag.uppercased())"
     }
 
     private func locked<Value>(_ body: () -> Value) -> Value {
@@ -97,15 +120,17 @@ final class FakeNotes: @unchecked Sendable {
 
     // MARK: Shortcuts
 
-    private func runShortcut(_ name: String, _ input: String) -> Bool {
-        guard shortcutStarts else { return false }
+    // `.unknown` runs the shortcut, as when `open` timed out after Shortcuts started it.
+    private func runShortcut(_ name: String, _ input: String) -> ShortcutStart {
+        guard shortcutStart != .refused else { return .refused }
         guard name == NotesShortcut.name,
             let object = try? JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: String]
-        else { return true }
+        else { return shortcutStart }
         shortcutRuns.append(object)
-        guard !ignoresShortcuts else { return true }
+        guard !ignoresShortcuts else { return shortcutStart }
         try? apply(object)
-        return true
+        afterShortcut()
+        return shortcutStart
     }
 
     private func apply(_ fields: [String: String]) throws {
@@ -135,6 +160,10 @@ final class FakeNotes: @unchecked Sendable {
         case "prepend", "prepend-markdown": model.body.insert(contentsOf: lines, at: 0)
         case "checklist-add": model.body.append(Paragraph(text: text, checklist: true))
         case "pin", "unpin": try fixture.pin(model.key, op == "pin")
+        // Remove Tags removed the whole paragraph that held the tag (macOS 27.0.1).
+        case "tag-remove":
+            let tag = NotesWriteEngine.fold(fields["tag"] ?? "")
+            model.body.removeAll { $0.tags.contains { NotesWriteEngine.fold($0) == tag } }
         default: return
         }
         models[model.key] = model
@@ -164,6 +193,7 @@ final class FakeNotes: @unchecked Sendable {
         }
         try? fixture.move(note, to: to)
         models[note]?.folder = to
+        if let scriptFailsAfterApplying { return scriptFailsAfterApplying }
         return .finished(source == NotesScripts.delete ? "deleted" : "moved")
     }
 
