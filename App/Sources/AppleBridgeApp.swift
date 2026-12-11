@@ -42,6 +42,12 @@ struct BridgeMenu: View {
         }
 
         Divider()
+        Section("Notes Data") {
+            Text(bridge.notesDescription)
+            Button("Check Again") { bridge.checkStores() }
+        }
+
+        Divider()
         Section("Approved Plugins") {
             if bridge.approvedPlugins.isEmpty {
                 Text("None")
