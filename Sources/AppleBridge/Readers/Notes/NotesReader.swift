@@ -60,7 +60,6 @@ public struct NotesReader: Sendable {
         throw messages.storeBusy(.notes)
     }
 
-    /// Up to `length` bytes of an attachment's file from `offset`.
     func file(id: String, offset: Int64, length: Int) async throws(Unavailable) -> NotesFiles.Range {
         let scan = try await scan()
         let identifier = id.uppercased()
