@@ -1085,7 +1085,9 @@ Every instant in the library is ISO 8601 in UTC with milliseconds, such as `2026
 
 **The body.** The bridge renders the note's text as Markdown: headings, bold, italic, strikethrough, links, bulleted, numbered and dashed lists, checklists with their state, block quotes, monospaced blocks and tables. The first paragraph is the title and isn't in `body`, except when it holds an attachment, since then it isn't the title. A note that holds only its title has the `body` `""`. An attachment that holds a file is a placeholder in square brackets that names its kind and, when it has one, its name, such as `[Image: IMG_0001.jpeg]`, `[Drawing]`, `[Scanned document]`, `[PDF]`, `[Audio]`, `[Video]`, `[Contact]` or `[Attachment]`; the file itself is in `attachments`. A link to a web page is a Markdown link, and a link to another note is a Markdown link whose destination is the note's `applenotes:` address.
 
-**Sharing.** A note or a folder is shared when it, or a folder above it, has any of these:
+### Sharing
+
+A note or a folder is shared when it, or a folder above it, has any of these:
 
 - a value in a column of Notes' table of objects (`ZICCLOUDSYNCINGOBJECT`) whose name holds `SHAR`, `INVITATION`, `PARTICIPANT`, `ZONEOWNER` or `COLLABOR`, where a number other than 0, or text or bytes that aren't empty, is a value. On macOS 27.0.1 these are `ZSERVERSHAREDATA`, `ZINVITATION`, `ZZONEOWNERNAME` and `ZISSHAREDIRTY`;
 - a row, in a table whose name starts with `ZIC` and holds `PARTICIPANT`, `INVITATION` or `SHAR`, that names it in a column `ZNOTE`, `ZFOLDER` or `ZROOTOBJECT`. On macOS 27.0.1 these are `ZICNOTEPARTICIPANT` and `ZICINVITATION`;
