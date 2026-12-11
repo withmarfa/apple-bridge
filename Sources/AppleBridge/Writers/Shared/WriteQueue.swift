@@ -66,7 +66,7 @@ final class WriteQueue: Sendable {
         }
     }
 
-    // With no deadline, for a self-test: no other write runs while it does.
+    // With no deadline, for a self-test: no other write on this queue runs while it does.
     func exclusive<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
         await withCheckedContinuation { continuation in
             queue.async { continuation.resume(returning: work()) }
