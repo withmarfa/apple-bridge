@@ -323,6 +323,27 @@ import Testing
         #expect(fake.pauses.isEmpty)
     }
 
+    @Test func aShortcutWriteToANoteMadeOnAClockAheadRuns() async throws {
+        try fake.note(
+            "NOTE-1", title: "Plan", in: workKey, created: Self.now.timeIntervalSinceReferenceDate + 3600)
+        let answer = await perform(
+            .append(
+                request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag, text: "One.", format: .text))
+
+        #expect(answer.status == 200)
+    }
+
+    @Test func aShortcutWriteToANoteMadeSecondsAheadIsRefused() async throws {
+        try fake.note(
+            "NOTE-1", title: "Plan", in: workKey, created: Self.now.timeIntervalSinceReferenceDate + 4.5)
+        let answer = await perform(
+            .append(
+                request: "r1", id: "NOTE-1", etag: try await current("NOTE-1").etag, text: "One.", format: .text))
+
+        #expect(code(answer) == "note_settling")
+        #expect(fake.shortcutRuns.isEmpty)
+    }
+
     @Test func aNewNotesSettlingDoesNotStopAMoveOrADelete() async throws {
         try fake.note(
             "NOTE-1", title: "Plan", in: workKey, created: Self.now.timeIntervalSinceReferenceDate - 0.5)

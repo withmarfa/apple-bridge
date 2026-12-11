@@ -347,7 +347,10 @@ struct NotesWriteEngine: Sendable {
         tag: String = "", until shown: (NotesServedNote) -> Bool
     ) throws(Stop) -> NotesServedNote {
         let (checked, _) = try shortcutTarget(id, etag: etag, in: state)
-        if let created = checked.created, now().timeIntervalSinceReferenceDate - created < Self.shortcutFindsNewNotes {
+        // A note made on a device whose clock runs ahead has a creation date after now.
+        if let created = checked.created,
+            abs(now().timeIntervalSinceReferenceDate - created) < Self.shortcutFindsNewNotes
+        {
             throw Stop(.unavailable(messages.noteSettling()))
         }
         try shortcutReady()
