@@ -16,6 +16,7 @@ public struct BridgeConfiguration: Sendable {
     /// The port on 127.0.0.1; 0 picks a free one, for tests.
     public var port: Int
     public var remindersStores: URL
+    public var notesFolder: URL
     /// The program that holds the permissions, as messages name it, such as "Apple Bridge WithMarfa (Dev)".
     public var programName: String
     public var maximumConnections = 32
@@ -23,12 +24,14 @@ public struct BridgeConfiguration: Sendable {
     public var storeBusyTimeout: Duration = .seconds(2)
 
     public init(
-        home: BridgeHome, port: Int, programName: String, remindersStores: URL = RemindersReader.defaultStoresFolder
+        home: BridgeHome, port: Int, programName: String, remindersStores: URL = RemindersReader.defaultStoresFolder,
+        notesFolder: URL = NotesReader.defaultFolder
     ) {
         self.home = home
         self.port = port
         self.programName = programName
         self.remindersStores = remindersStores
+        self.notesFolder = notesFolder
     }
 }
 
@@ -57,6 +60,8 @@ public final class BridgeServer: Sendable {
         let reader = RemindersReader(
             storesFolder: configuration.remindersStores, messages: messages,
             busyTimeout: configuration.storeBusyTimeout)
+        let notes = NotesReader(
+            folder: configuration.notesFolder, messages: messages, busyTimeout: configuration.storeBusyTimeout)
         let rich = ReminderKitWriter()
         let gate = WriteGate(missing: { rich.missing($0) })
         let engine = WriteEngine(
@@ -64,8 +69,8 @@ public final class BridgeServer: Sendable {
             limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleReminders),
             journal: WriteJournal(home: configuration.home), messages: messages)
         self.core = BridgeCore(
-            approvals: Approvals(home: configuration.home), reminders: reader, messages: messages,
-            writes: WriteDoor(engine: engine, gate: gate))
+            approvals: Approvals(home: configuration.home), reminders: reader, notes: notes,
+            messages: messages, writes: WriteDoor(engine: engine, gate: gate))
     }
 
     public var state: State { stateBox.withLock { $0 } }
@@ -78,6 +83,7 @@ public final class BridgeServer: Sendable {
     /// Serves until the task is cancelled.
     public func run() async throws {
         let core = self.core
+        core.notesLibrary.warm()
         let expectedHost: @Sendable () -> String? = { [self] in
             guard case .running(let port) = state else { return nil }
             return "127.0.0.1:\(port)"
@@ -173,7 +179,7 @@ struct BridgeResponder: HTTPResponder {
     private static let signatureField = HTTPField.Name(BridgeProtocol.responseSignatureHeader)
 
     static func response(_ answer: BridgeAnswer) -> Response {
-        var headers: HTTPFields = [.contentType: "application/json", .cacheControl: "no-store"]
+        var headers: HTTPFields = [.contentType: answer.contentType, .cacheControl: "no-store"]
         if let signature = answer.signature, let field = signatureField {
             headers[field] = signature
         }

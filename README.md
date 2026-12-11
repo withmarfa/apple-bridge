@@ -18,7 +18,8 @@ The wire protocol is in [docs/protocol.md](docs/protocol.md).
 The bridge is in early development and targets macOS 27 only.
 
 - Reminders: the bridge reads the whole library: accounts, lists with their sections, and every reminder with its fields. It writes reminders and lists: the basic fields through EventKit, and tags, the flag, subtasks, sections and restoring a deleted reminder through ReminderKit. It never writes to a shared list.
-- Notes and Voice Memos: a plugin can be approved, and the bridge answers that it can't read the app yet.
+- Notes: the bridge reads the whole library: accounts, folders, and every note as its title and Markdown text, with its tags, links, share state and the files of its attachments. It doesn't write to Notes, and it doesn't read a locked note's text.
+- Voice Memos: a plugin can be approved, and the bridge answers that it can't read the app yet.
 - The development app is built and signed locally. It isn't notarized or released as an app.
 - The Marfa plugins that use the bridge aren't released yet.
 

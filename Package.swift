@@ -15,6 +15,8 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-http-types.git", from: "1.8.0"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.17.2"),
         .package(url: "https://github.com/swift-server/swift-service-lifecycle.git", from: "2.13.0"),
+        .package(
+            url: "https://github.com/withmarfa/TopoText.git", revision: "b5f7f08629b93894dbdfb0c8be6f84115a6a8843"),
     ],
     targets: [
         .target(name: "AppleBridgeObjC"),
@@ -31,6 +33,7 @@ let package = Package(
                 .product(name: "HTTPTypes", package: "swift-http-types"),
                 .product(name: "Logging", package: "swift-log"),
                 .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
+                .product(name: "TopoText", package: "TopoText"),
             ]
         ),
         .executableTarget(name: "AppleBridgeCLI", dependencies: ["AppleBridge"]),

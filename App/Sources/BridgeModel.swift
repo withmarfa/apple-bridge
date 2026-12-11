@@ -16,13 +16,17 @@ final class BridgeModel {
     private(set) var port = BridgeProtocol.defaultPort
     private(set) var fullDiskAccess: FolderAccess = .unknown
     private(set) var remindersAccess: RemindersAuthorization = .notDetermined
+    private(set) var notesAccess: FolderAccess = .unknown
     private(set) var storeDescription = "Checking…"
+    private(set) var notesDescription = "Checking…"
     private(set) var approvedPlugins: [BridgePlugin] = []
     private(set) var opensAtLogin = false
 
     @ObservationIgnored private let home = BridgeHome.resolve()
     @ObservationIgnored private let programName =
         Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Apple Bridge WithMarfa"
+    @ObservationIgnored private lazy var notesReader = NotesReader(
+        messages: AvailabilityMessages(programName: programName))
     @ObservationIgnored private var serverTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private let log = Logger(subsystem: "so.marfa.apple-bridge", category: "app")
@@ -87,6 +91,11 @@ final class BridgeModel {
             let description = await Task.detached { Self.describe(reader) }.value
             storeDescription = description
         }
+        notesDescription = "Checking…"
+        let notes = notesReader
+        Task {
+            notesDescription = await Self.describe(notes)
+        }
     }
 
     func requestRemindersAccess() {
@@ -143,12 +152,22 @@ final class BridgeModel {
     }
 
     private func refresh(checkingStoresOnChange: Bool = true) {
-        let previous = (fullDiskAccess, remindersAccess)
+        let previous = (fullDiskAccess, remindersAccess, notesAccess)
         fullDiskAccess = Access.folder(RemindersReader.defaultStoresFolder)
         remindersAccess = Access.reminders()
+        notesAccess = Access.folder(NotesReader.defaultFolder)
         approvedPlugins = ((try? Approvals(home: home).load()) ?? [:]).keys.sorted { $0.rawValue < $1.rawValue }
         opensAtLogin = SMAppService.mainApp.status == .enabled
-        if checkingStoresOnChange, previous != (fullDiskAccess, remindersAccess) { checkStores() }
+        if checkingStoresOnChange, previous != (fullDiskAccess, remindersAccess, notesAccess) { checkStores() }
+    }
+
+    nonisolated private static func describe(_ reader: NotesReader) async -> String {
+        do {
+            _ = try await reader.revision()
+            return "Notes can be read"
+        } catch {
+            return error.message
+        }
     }
 
     nonisolated private static func describe(_ reader: RemindersReader) -> String {

@@ -18,8 +18,9 @@ This page is the reference for the HTTP protocol the Apple bridge serves to Marf
 | Nonces kept | 10,000 at a time for each plugin, for verified requests whose timestamps are inside the window. A plugin that fills its own limit is refused without affecting another plugin. |
 | Request deadline | 10 seconds for a request to arrive in full, and 10 seconds of idle time between requests on one connection. The bridge closes the connection after either one. |
 | Connections | 32 open at a time. Further connections wait until one closes. |
-| Library page | 4 MiB of reminders, or one reminder that is larger than that. The accounts and lists come on top of that in every page. |
+| Library page | 4 MiB of reminders, or one reminder that is larger than that. The accounts and lists come on top of that in every page. For Notes, 4 MiB of notes with their attachments, or one note that is larger than that, with the accounts and folders on top. |
 | Library snapshot | One for each plugin, kept for 120 seconds after the bridge read it. |
+| File range | 8 MiB of a Notes attachment's file in one answer. |
 | Write deadline | 10 seconds for a write to finish, from the moment the bridge has verified the request. A write that isn't finished by then gets `504 outcome_unknown`. |
 | Create wait | 10 minutes after a create's save returned. A create sent again inside that time, whose reminder or list doesn't show yet, gets `504 outcome_unknown` and makes nothing. See [Create a reminder](#create-a-reminder). |
 
@@ -49,6 +50,10 @@ Some requests are refused by the HTTP parser itself before these checks run, suc
 | `GET /v1/reminders/lists` | Yes | `apple-reminders` | [Reminders lists](#reminders-lists) |
 | `GET /v1/reminders/library` | Yes | `apple-reminders` | [Reminders library](#reminders-library) |
 | `GET /v1/reminders/revision` | Yes | `apple-reminders` | [Reminders revision](#reminders-revision) |
+| `GET /v1/notes/accounts` | Yes | `apple-notes` | [Notes accounts](#notes-accounts) |
+| `GET /v1/notes/library` | Yes | `apple-notes` | [Notes library](#notes-library) |
+| `GET /v1/notes/revision` | Yes | `apple-notes` | [Notes revision](#notes-revision) |
+| `GET /v1/notes/files/<id>` | Yes | `apple-notes` | [Notes files](#notes-files) |
 | `POST /v1/reminders/reminders` | Yes | `apple-reminders` | [Create a reminder](#create-a-reminder) |
 | `POST /v1/reminders/reminders/<id>/change` | Yes | `apple-reminders` | [Change a reminder](#change-a-reminder) |
 | `POST /v1/reminders/reminders/<id>/delete` | Yes | `apple-reminders` | [Delete a reminder](#delete-a-reminder) |
@@ -57,7 +62,7 @@ Some requests are refused by the HTTP parser itself before these checks run, suc
 | `POST /v1/reminders/lists/<id>/change` | Yes | `apple-reminders` | [Rename a list](#rename-a-list) |
 | `POST /v1/reminders/lists/<id>/delete` | Yes | `apple-reminders` | [Delete a list](#delete-a-list) |
 
-The bridge matches a route on the path before any `?`, and then on the method: `/v1/reminders/lists` reads with `GET` and writes with `POST`. The signature covers the whole request target, query included. An `<id>` in a path is an uppercase UUID, as the bridge serves it; any other spelling matches no route.
+The bridge matches a route on the path before any `?`, and then on the method: `/v1/reminders/lists` reads with `GET` and writes with `POST`. The signature covers the whole request target, query included. An `<id>` in a Reminders path is an uppercase UUID, as the bridge serves it; any other spelling matches no route. An `<id>` in a Notes file path is described in [Notes files](#notes-files).
 
 Each plugin may reach one app only:
 
@@ -142,7 +147,7 @@ The bridge can't sign an answer it gives before it verifies a request: the answe
 
 ## Answers
 
-Every answer has `Content-Type: application/json` and `Cache-Control: no-store`. JSON keys are sorted, and every field in the tables below is always present, with `null` when it has no value.
+Every answer has `Content-Type: application/json` and `Cache-Control: no-store`, except a range of a file from [Notes files](#notes-files), which is `application/octet-stream`. JSON keys are sorted, and every field in the tables below is always present, with `null` when it has no value.
 
 An error answer has this body:
 
@@ -159,11 +164,12 @@ An error answer has this body:
 | 401 | `replay` | Yes | The timestamp is outside the window, or the nonce was used before. |
 | 403 | `forbidden_origin` | No | The request has an `Origin` header, or its `Host` header is wrong. |
 | 403 | `wrong_app` | Yes | The route belongs to an app the plugin may not reach. |
-| 404 | `not_found` | Yes | The bridge has no such route, or a write names a reminder or a list that Reminders doesn't hold. |
+| 404 | `not_found` | Yes | The bridge has no such route, a write names a reminder or a list that Reminders doesn't hold, or a file request names an attachment the library doesn't list. |
 | 405 | `method_not_allowed` | Yes, except on `/v1/hello` | The route takes another method. |
 | 409 | `conflict` | Yes | A write carried an `etag` that isn't the current one. See [Conflict](#conflict). |
 | 409 | `snapshot_expired` | Yes | A page of the library was asked from a read the bridge no longer holds. See [Pages](#pages). |
 | 413 | `too_large` | No | The request body is over 64 KiB. |
+| 422 | `invalid_request` | Yes | A file request has no usable `offset` and `length`, or an `offset` past the end of the file. See [Notes files](#notes-files). |
 | 422 | `refused` | Yes | The bridge won't make this write. See [Refusals](#refusals). |
 | 429 | `rate_limited` | Yes | The plugin's nonce cache is full. Try again once its older requests leave the window. |
 | 503 | `unavailable` | Yes | The bridge can't read the app now, or can't write to it. See [Unavailable](#unavailable). |
@@ -182,7 +188,7 @@ A `503` answer says why the bridge can't read the app or write to it, so a clien
 | `full_disk_access` | `false` | The program running the bridge can't read the app's data. The owner turns on Full Disk Access for it, or allows its access to the app's data in Privacy & Security, then quits and reopens it. |
 | `store_missing` | `false` | The app has no data on this Mac yet. |
 | `store_shape` | `false` | A database has a shape this bridge doesn't know, such as after a macOS update, or the bridge can't list the stores folder for a reason other than permission. The message names the macOS version and build. |
-| `store_busy` | `true` | A database stayed locked for 2 seconds, a store file vanished while the bridge was reading, as when macOS replaces its stores, or the databases kept changing while the bridge read the library. The same request may succeed soon. |
+| `store_busy` | `true` | A database stayed locked for 2 seconds, a store file vanished while the bridge was reading, as when macOS replaces its stores, or the databases kept changing while the bridge read the library. For Notes, the database's state kept changing while the bridge read the library, or the bridge is still computing the SHA-256 of attachment files (see [Notes attachment fields](#notes-attachment-fields)). The same request may succeed soon. |
 | `no_account` | `false` | The app has no account on this Mac. |
 | `not_supported` | `false` | This version of the bridge can't read the app. |
 | `reminders_access` | `false` | A write only. The bridge doesn't have full access to Reminders, which every write needs. Reads carry on without it. The owner allows it in Privacy & Security, or with **Request Reminders Access** in the bridge's menu. |
@@ -227,10 +233,10 @@ Any program can answer this route, so a client uses it only to tell whether some
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `app` | string | `reminders`, `notes` or `voice-memos`. |
-| `available` | boolean | Whether a read of the app would succeed now. For Reminders, the bridge reads the whole library to find out. |
+| `available` | boolean | Whether a read of the app would succeed now. For Reminders, the bridge reads the whole library to find out. For Notes, it reads the revision, which reads the database without decoding a note. |
 | `reason` | string or null | The [unavailable reason](#unavailable), or `null` when `available` is `true`. |
 | `message` | string or null | The unavailable message, or `null` when `available` is `true`. |
-| `permissions.fullDiskAccess` | string | `granted`, `denied`, or `unknown` when the app's data folder is missing. `denied` whenever `reason` is `full_disk_access`, including when the folder lists but a database in it can't be read. For Notes and Voice Memos, always `unknown` in this version. |
+| `permissions.fullDiskAccess` | string | `granted`, `denied`, or `unknown` when the app's data folder is missing. `denied` whenever `reason` is `full_disk_access`, including when the folder lists but a database in it can't be read. For Voice Memos, always `unknown` in this version. |
 | `permissions.reminders` | string or null | The bridge's access to Reminders through EventKit: `fullAccess`, `writeOnly`, `denied`, `restricted` or `notDetermined`. `null` for other apps. The bridge never asks for access when it answers. |
 | `capabilities` | object | Features that can turn off on their own, each `true` while it works. For Reminders, the six in [Capabilities](#capabilities). Empty for other apps. |
 | `capabilityMessages` | object | For each capability that is `false`, a sentence for the owner that says why and what turns it on again. Empty when every capability is `true`. |
@@ -977,6 +983,190 @@ The bridge can't tell whether the write was applied. It answers this:
 A change answers `200` with each part that didn't show listed in `notApplied` with the code `outcome_unknown`, unless the database can't be read after its save. After a create's save, the answer also has `id`, the `id` Reminders holds for the new reminder or list.
 
 The write may still be applied. The deadline is shorter than a client's own 15 seconds. A client treats its own timeout the same way, reads the library before it decides, and sends a create again only with the same `request`.
+
+## Notes accounts
+
+`GET /v1/notes/accounts` answers `200` with every account Notes holds on this Mac, or `503 unavailable`:
+
+```json
+{"accounts": [{"active": true, "id": "0F8E…", "kind": "icloud", "name": "iCloud", "type": 1}]}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The account's identifier as Notes stores it: an uppercase UUID, or a name such as `LocalAccount`. |
+| `kind` | string | `icloud` when `type` is 1, `local` for the account named `LocalAccount`, and `other` for any other. |
+| `type` | number or null | Notes' own number for the account's type. |
+| `name` | string or null | The account's name. |
+| `active` | boolean | `false` once Notes has marked the account for deletion. |
+
+The answer is `503 unavailable` with the reason `no_account` when no account is active.
+
+## Notes library
+
+`GET /v1/notes/library` answers `200` with every account, every folder and every live note Notes holds on this Mac, and the files of their attachments, or `503 unavailable`:
+
+```json
+{
+  "accounts": [{"active": true, "id": "0F8E…", "kind": "icloud", "name": "iCloud", "type": 1}],
+  "attachments": [
+    {
+      "id": "3C1D…",
+      "mimeType": "image/jpeg",
+      "name": "IMG_0001.jpeg",
+      "note": "9B20…",
+      "sha256": "…",
+      "size": 48213
+    }
+  ],
+  "folders": [{"account": "0F8E…", "id": "5E7A…", "name": "Recipes", "parent": null, "shared": false}],
+  "next": null,
+  "notes": [
+    {
+      "account": "0F8E…",
+      "body": "Preheat the oven.\n\n- [x] Apples",
+      "created": "2026-05-01T09:30:00.000Z",
+      "etag": "…",
+      "folder": "5E7A…",
+      "id": "9B20…",
+      "links": [],
+      "locked": false,
+      "modified": "2026-11-20T18:02:11.000Z",
+      "pinned": false,
+      "shared": false,
+      "tags": ["baking"],
+      "title": "Apple pie",
+      "unreadable": []
+    }
+  ],
+  "revision": "…"
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `accounts` | array | The accounts, as in [Notes accounts](#notes-accounts). |
+| `folders` | array | The folders, sorted by `id`. See [Folder fields](#notes-folder-fields). |
+| `notes` | array | This page's notes, sorted by `id`. See [Note fields](#note-fields). |
+| `attachments` | array | The files of the notes on this page. See [Attachment fields](#notes-attachment-fields). |
+| `revision` | string | See [Notes revision](#notes-revision). |
+| `next` | string or null | The `page` value that asks for the following page, or `null` on the last one. |
+
+Every instant in the library is ISO 8601 in UTC with milliseconds, such as `2026-12-05T16:20:31.250Z`.
+
+### Notes folder fields
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The folder's identifier as Notes stores it: an uppercase UUID, or a name such as `DefaultFolder-CloudKit`. |
+| `name` | string | The folder's name. `Notes` for a folder with none. |
+| `account` | string or null | The `id` of the folder's account, or `null` when its account is gone. |
+| `parent` | string or null | The `id` of the folder that holds this one, or `null` for a folder at the top, and for a folder whose parent the bridge doesn't serve or can't read. |
+| `shared` | boolean | `true` when the folder, or any folder above it, carries a [sign of sharing](#sharing), or when a folder above it, or its own parent, is one the bridge can't read or doesn't serve. |
+
+### Note fields
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The note's identifier: an uppercase UUID that is the same on every device. |
+| `account` | string or null | The `id` of the account of the note's folder. |
+| `folder` | string | The `id` of the folder that holds the note. |
+| `title` | string | The note's first line, as Notes shows it in its list. |
+| `body` | string or null | The note's text after its first line, as Markdown. `null` for a locked note and when `unreadable` has `body`. |
+| `created` | string or null | When the note was made. |
+| `modified` | string or null | When the note last changed, as Notes records it. |
+| `pinned` | boolean | Whether the note is pinned. |
+| `locked` | boolean | Whether the note is locked with a password. The bridge serves a locked note's `title` and its dates, and nothing from inside it: `body` is `null`, `tags` and `links` are empty and the library holds none of its files. The bridge never decrypts a note. |
+| `shared` | boolean | `true` when the note, or its folder or any folder above it, carries a [sign of sharing](#sharing). |
+| `tags` | array | The note's hashtags without the `#`, in the order they first appear in the note, each once. Two spellings that differ only in case or accents are one tag, and the first spelling is served. |
+| `links` | array | The `id` of each note this note links to, in the order the links first appear, each once. The note may be in another account, or on another device only. |
+| `unreadable` | array | What the bridge couldn't read of the note, sorted: `body` when the note's text is missing on this Mac or in a form the bridge can't decode, and `attachments` when an attachment the note's text names holds a file and the file is missing on this Mac, isn't a plain file, can't be read whole, or isn't settled (see [Notes attachment fields](#notes-attachment-fields)). A note with an unreadable part is served with everything else it has. |
+| `etag` | string | See [`etag`](#notes-etag). |
+
+**The body.** The bridge renders the note's text as Markdown: headings, bold, italic, strikethrough, links, bulleted, numbered and dashed lists, checklists with their state, block quotes, monospaced blocks and tables. The first paragraph is the title and isn't in `body`, except when it holds an attachment, since then it isn't the title. A note that holds only its title has the `body` `""`. An attachment that holds a file is a placeholder in square brackets that names its kind and, when it has one, its name, such as `[Image: IMG_0001.jpeg]`, `[Drawing]`, `[Scanned document]`, `[PDF]`, `[Audio]`, `[Video]`, `[Contact]` or `[Attachment]`; the file itself is in `attachments`. A link to a web page is a Markdown link, and a link to another note is a Markdown link whose destination is the note's `applenotes:` address.
+
+### Sharing
+
+A note or a folder is shared when it, or a folder above it, has any of these:
+
+- a value in a column of Notes' table of objects (`ZICCLOUDSYNCINGOBJECT`) whose name holds `SHAR`, `INVITATION`, `PARTICIPANT`, `ZONEOWNER` or `COLLABOR`, where a number other than 0, or text or bytes that aren't empty, is a value. On macOS 27.0.1 these are `ZSERVERSHAREDATA`, `ZINVITATION`, `ZZONEOWNERNAME` and `ZISSHAREDIRTY`;
+- a row, in a table whose name starts with `ZIC` and holds `PARTICIPANT`, `INVITATION` or `SHAR`, that names it in a column `ZNOTE`, `ZFOLDER` or `ZROOTOBJECT`. On macOS 27.0.1 these are `ZICNOTEPARTICIPANT` and `ZICINVITATION`;
+- a folder above it, or its own parent, that the bridge doesn't read or doesn't serve: a parent whose row is missing, is marked for deletion, is a smart folder, or isn't yet fetched from iCloud. A folder whose parent is such a folder has `parent` `null`.
+
+The bridge fails closed. A column whose name holds one of these words counts as a sign of sharing when it has a value, even one the bridge has never seen. A table of that kind counts when it has a row that names the object, and the bridge refuses to read in two cases: the table has rows and none of the three columns, or has a row whose `ZNOTE`, `ZFOLDER` and `ZROOTOBJECT` values are all `NULL`. The answer is then `503 unavailable` with the reason `store_shape`, since the row may name a shared object. A client that must never touch a shared note therefore needs no list of columns.
+
+### What isn't served
+
+- Notes in Recently Deleted, and notes in a folder inside it.
+- A note, a folder or an attachment that Notes has marked for deletion.
+- A smart folder, a folder Notes hasn't yet fetched from iCloud, and the notes in them.
+- A row that has no title or no folder.
+- The text of a locked note, and its attachments.
+- An attachment's bytes inside the library. They are read with [Notes files](#notes-files).
+
+### Notes attachment fields
+
+The library lists the attachments that the note's text names and that hold a file: images, scans, drawings, audio, video and any other file. A drawing is served as its fallback image, and a scanned document as its fallback PDF. A table, a link to a web page, a hashtag and a link to a note aren't files, and aren't in this list; tables are in `body`, and tags and links have their own fields.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The attachment's identifier, an uppercase UUID. It names the file in [Notes files](#notes-files). |
+| `note` | string | The `id` of the note the attachment belongs to. |
+| `name` | string | The file's name on this Mac. |
+| `mimeType` | string | The type for the file's extension, or `application/octet-stream` when the bridge has none. |
+| `size` | number | The file's length in bytes. |
+| `sha256` | string | The SHA-256 of the whole file as 64 lowercase hexadecimal digits. |
+
+- Attachments are listed in the order the note's text names them. A row that the text doesn't name, such as one for an attachment that was removed from the text but that Notes still stores, or one page of a scanned document, isn't listed. When the note's `body` is unreadable, the library lists every row the note holds, in the order Notes stored them.
+- A drawing is served as its fallback image, `FallbackImage.png`, and a scanned document as its fallback PDF, under the names Notes gives those files.
+- The bridge hashes files one at a time in the background, when it starts and whenever the `revision` it answers has moved, and keeps each hash against the file's path, size, modification time and inode. Until every file the library lists has its hash, `GET /v1/notes/library` answers `503 unavailable` with the reason `store_busy` and `retry` `true`, at once, rather than wait on a large file. The first read of a large library therefore answers `store_busy` for a while, and a client tries again.
+- A file that isn't on this Mac yet is left out and the note says `attachments` in `unreadable`. When the file arrives with no change to a row, the `revision` and that note's `etag` change, so a client reads the library again.
+- A file is settled when it was last modified more than 3 seconds ago and did not change while the bridge last hashed it. The bridge doesn't hash a file that isn't settled, such as one that iCloud is still downloading or an audio recording that is still growing. It treats the file as it treats one that is missing: the note says `attachments` in `unreadable`, the file is left out, and the `revision` and the note's `etag` change when the file settles. Once a file has changed while it was hashed, the bridge hashes it again in the background when it has been quiet, and the library no longer answers `store_busy` on its account. A file that keeps changing therefore costs its note, never the library.
+
+### Notes pages
+
+The bridge serves the library in pages of one snapshot, as [Pages](#pages) says for Reminders, with the same limits:
+
+```
+GET /v1/notes/library?page=<next>
+```
+
+- Every page of one snapshot holds the same `accounts`, `folders` and `revision`, and its own slice of `notes`, each with its `attachments`. Together the pages hold every note once.
+- The bridge keeps one snapshot for each plugin, for 120 seconds, and a request with no `page` replaces it. A `page` value that doesn't name a page of the snapshot the bridge holds for the plugin gets a signed `409 snapshot_expired`.
+- A page holds at most 4 MiB of notes and their attachments, or one note that is larger than that.
+
+### One read
+
+The bridge reads the database in one read transaction, and decodes the notes' text with TopoText. After it has read the library, it reads the revision again, and if the revision changed, reads the library again. After three tries the answer is `503 unavailable` with the reason `store_busy`.
+
+**The library is never shorter than the database.** A database whose shape the bridge doesn't know is `503 unavailable` with the reason `store_shape`, not a shorter library. The one exception is a single note's text that the bridge can't decode, which is `unreadable` for that note. The bridge finds Notes' entities by name in its own table of entities and its columns by name, so a macOS that numbers them differently doesn't change what it reads.
+
+### Notes `etag`
+
+A note's `etag` is a hash of the note's row, its folder, whether it is shared, the rows of its attachments, tables and inline tags and links, the length of its text, and which attachments its text names that have no settled file on this Mac. It changes when any of them does, and it doesn't change otherwise: a file replaced in place changes the attachment's `size` and `sha256` and the `revision`, and not the note's `etag`. A client compares it and sends it back; it never computes one. The bridge keeps each note it has decoded against its `etag`, and decodes a note again only when its `etag` is new.
+
+## Notes revision
+
+`GET /v1/notes/revision` answers `200`, or `503 unavailable`:
+
+```json
+{"revision": "…"}
+```
+
+The `revision` is a hash of what the library serves: the accounts, the folders, the notes, and for every attachment row of a note the bridge serves, its file's size and modification time, or that the file is missing or not yet settled. It is the value the library serves in `revision`, and the bridge answers the same value from its first request after it starts. It changes when a note is added, edited, moved or deleted for good, when a folder or an account changes, when the sharing of a note or a folder changes, and when a file arrives, settles, goes, or is replaced by one with another size or modification time.
+
+The bridge reads it without decoding any note and without waiting on a hash, so asking is cheap: it looks at the file system once for each attachment row. It doesn't see a change to a note's text that leaves the note's modification date, title and text length as they were, or a file replaced by another with the same size and modification time. A `revision` that moves also starts the bridge decoding and hashing in the background. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
+
+## Notes files
+
+`GET /v1/notes/files/<id>?offset=<n>&length=<n>` answers `200` with the bytes of a range of an attachment's file, in the order the file holds them. `<id>` is an `id` from `attachments`, in uppercase.
+
+- The body is the raw bytes, with `Content-Type: application/octet-stream`. It is signed like every answer.
+- `offset` and `length` are non-negative whole numbers of up to 18 digits. `length` is from 1 to 8,388,608 (8 MiB). A range that runs past the end of the file answers the bytes up to the end, and `offset` equal to the file's length answers an empty body.
+- A client that wants a whole file asks for ranges one after the other until it has `size` bytes, and checks them against `sha256`.
+- Without both numbers, with one that isn't a whole number, or with a `length` out of range, the answer is a signed `422` with the error code `invalid_request`. An `offset` past the end of the file is the same answer.
+- An `<id>` the library doesn't list, such as one of a locked note, a note in Recently Deleted, a row the note's text doesn't name, or a file that is missing, is `404 not_found`. When the note's text is unreadable, every row of the note is listed. The bridge reads the rows again only after the database or its write-ahead log has changed, not for each range. A file that resolves outside Notes' folder through a link is `404 not_found`.
+- `<id>` is from 1 to 64 letters, digits and hyphens. Any other spelling matches no route.
 
 ## Test vector
 

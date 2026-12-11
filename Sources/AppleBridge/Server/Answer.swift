@@ -36,6 +36,10 @@ enum Answer {
     }
 }
 
+struct NotesAccounts: Encodable {
+    let accounts: [NotesAccount]
+}
+
 struct Hello: Codable, Equatable {
     let bridge: String
     let `protocol`: Int

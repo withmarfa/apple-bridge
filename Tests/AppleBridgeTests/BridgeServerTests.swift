@@ -22,7 +22,8 @@ import Testing
         port: Int = 0, requestTimeout: Duration = .seconds(10), maximumConnections: Int = 32
     ) -> BridgeConfiguration {
         var configuration = BridgeConfiguration(
-            home: home, port: port, programName: "Test Bridge", remindersStores: stores)
+            home: home, port: port, programName: "Test Bridge", remindersStores: stores,
+            notesFolder: stores.appending(path: "No Notes", directoryHint: .isDirectory))
         configuration.requestTimeout = requestTimeout
         configuration.maximumConnections = maximumConnections
         return configuration
