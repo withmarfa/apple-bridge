@@ -1080,7 +1080,7 @@ Every instant in the library is ISO 8601 in UTC with milliseconds, such as `2026
 | `shared` | boolean | `true` when the note, or its folder or any folder above it, carries a [sign of sharing](#sharing). |
 | `tags` | array | The note's hashtags without the `#`, in the order they first appear in the note, each once. Two spellings that differ only in case or accents are one tag, and the first spelling is served. |
 | `links` | array | The `id` of each note this note links to, in the order the links first appear, each once. The note may be in another account, or on another device only. |
-| `unreadable` | array | What the bridge couldn't read of the note, sorted: `body` when the note's text is missing on this Mac or in a form the bridge can't decode, and `attachments` when an attachment the note's text names holds a file and the file is missing on this Mac, isn't a plain file, or can't be read whole. A note with an unreadable part is served with everything else it has. |
+| `unreadable` | array | What the bridge couldn't read of the note, sorted: `body` when the note's text is missing on this Mac or in a form the bridge can't decode, and `attachments` when an attachment the note's text names holds a file and the file is missing on this Mac, isn't a plain file, can't be read whole, or isn't settled (see [Notes attachment fields](#notes-attachment-fields)). A note with an unreadable part is served with everything else it has. |
 | `etag` | string | See [`etag`](#notes-etag). |
 
 **The body.** The bridge renders the note's text as Markdown: headings, bold, italic, strikethrough, links, bulleted, numbered and dashed lists, checklists with their state, block quotes, monospaced blocks and tables. The first paragraph is the title and isn't in `body`, except when it holds an attachment, since then it isn't the title. A note that holds only its title has the `body` `""`. An attachment that holds a file is a placeholder in square brackets that names its kind and, when it has one, its name, such as `[Image: IMG_0001.jpeg]`, `[Drawing]`, `[Scanned document]`, `[PDF]`, `[Audio]`, `[Video]`, `[Contact]` or `[Attachment]`; the file itself is in `attachments`. A link to a web page is a Markdown link, and a link to another note is a Markdown link whose destination is the note's `applenotes:` address.
@@ -1121,6 +1121,7 @@ The library lists the attachments that the note's text names and that hold a fil
 - A drawing is served as its fallback image, `FallbackImage.png`, and a scanned document as its fallback PDF, under the names Notes gives those files.
 - The bridge hashes files one at a time in the background, when it starts and whenever the `revision` it answers has moved, and keeps each hash against the file's path, size, modification time and inode. Until every file the library lists has its hash, `GET /v1/notes/library` answers `503 unavailable` with the reason `store_busy` and `retry` `true`, at once, rather than wait on a large file. The first read of a large library therefore answers `store_busy` for a while, and a client tries again.
 - A file that isn't on this Mac yet is left out and the note says `attachments` in `unreadable`. When the file arrives with no change to a row, the `revision` and that note's `etag` change, so a client reads the library again.
+- A file is settled when it was last modified more than 3 seconds ago and did not change while the bridge last hashed it. The bridge doesn't hash a file that isn't settled, such as one that iCloud is still downloading or an audio recording that is still growing. It treats the file as it treats one that is missing: the note says `attachments` in `unreadable`, the file is left out, and the `revision` and the note's `etag` change when the file settles. Once a file has changed while it was hashed, the bridge hashes it again in the background when it has been quiet, and the library no longer answers `store_busy` on its account. A file that keeps changing therefore costs its note, never the library.
 
 ### Notes pages
 
@@ -1142,7 +1143,7 @@ The bridge reads the database in one read transaction, and decodes the notes' te
 
 ### Notes `etag`
 
-A note's `etag` is a hash of the note's row, its folder, whether it is shared, the rows of its attachments, tables and inline tags and links, the length of its text, and which attachments its text names that have no file on this Mac. It changes when any of them does, and it doesn't change otherwise. A client compares it and sends it back; it never computes one. The bridge keeps each note it has decoded against its `etag`, and decodes a note again only when its `etag` is new.
+A note's `etag` is a hash of the note's row, its folder, whether it is shared, the rows of its attachments, tables and inline tags and links, the length of its text, and which attachments its text names that have no settled file on this Mac. It changes when any of them does, and it doesn't change otherwise: a file replaced in place changes the attachment's `size` and `sha256` and the `revision`, and not the note's `etag`. A client compares it and sends it back; it never computes one. The bridge keeps each note it has decoded against its `etag`, and decodes a note again only when its `etag` is new.
 
 ## Notes revision
 
@@ -1152,9 +1153,9 @@ A note's `etag` is a hash of the note's row, its folder, whether it is shared, t
 {"revision": "…"}
 ```
 
-The `revision` is a hash of what the library serves: the accounts, the folders, every note's `etag`, and the attachments that have no file on this Mac. It is the value the library serves in `revision`. It changes when a note is added, edited, moved or deleted for good, when a folder or an account changes, when the sharing of a note or a folder changes, and when a file arrives for an attachment the last library read listed as missing.
+The `revision` is a hash of what the library serves: the accounts, the folders, the notes, and for every attachment row of a note the bridge serves, its file's size and modification time, or that the file is missing or not yet settled. It is the value the library serves in `revision`, and the bridge answers the same value from its first request after it starts. It changes when a note is added, edited, moved or deleted for good, when a folder or an account changes, when the sharing of a note or a folder changes, and when a file arrives, settles, goes, or is replaced by one with another size or modification time.
 
-The bridge reads it without decoding any note, so asking is cheap; it looks again only for the files the last library read found missing. It doesn't see a change to a note's text that leaves the note's modification date, title and text length as they were. A `revision` that moves also starts the bridge decoding and hashing in the background. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
+The bridge reads it without decoding any note and without waiting on a hash, so asking is cheap: it looks at the file system once for each attachment row. It doesn't see a change to a note's text that leaves the note's modification date, title and text length as they were, or a file replaced by another with the same size and modification time. A `revision` that moves also starts the bridge decoding and hashing in the background. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
 
 ## Notes files
 
@@ -1164,7 +1165,7 @@ The bridge reads it without decoding any note, so asking is cheap; it looks agai
 - `offset` and `length` are non-negative whole numbers of up to 18 digits. `length` is from 1 to 8,388,608 (8 MiB). A range that runs past the end of the file answers the bytes up to the end, and `offset` equal to the file's length answers an empty body.
 - A client that wants a whole file asks for ranges one after the other until it has `size` bytes, and checks them against `sha256`.
 - Without both numbers, with one that isn't a whole number, or with a `length` out of range, the answer is a signed `422` with the error code `invalid_request`. An `offset` past the end of the file is the same answer.
-- An `<id>` of no attachment row of a note the bridge serves, such as one of a locked note or a note in Recently Deleted, or of a file that is missing, is `404 not_found`. The bridge reads the rows again only after the database or its write-ahead log has changed, not for each range. A file that resolves outside Notes' folder through a link is `404 not_found`.
+- An `<id>` the library doesn't list, such as one of a locked note, a note in Recently Deleted, a row the note's text doesn't name, or a file that is missing, is `404 not_found`. When the note's text is unreadable, every row of the note is listed. The bridge reads the rows again only after the database or its write-ahead log has changed, not for each range. A file that resolves outside Notes' folder through a link is `404 not_found`.
 - `<id>` is from 1 to 64 letters, digits and hyphens. Any other spelling matches no route.
 
 ## Test vector
