@@ -37,6 +37,42 @@ struct NotesShortcutFile: NotesShortcutRecord {
     }
 }
 
+// Notes saves some notes again soon after a write, at times seconds later, with nothing a reader sees changed
+// (macOS 27.0.1). That changes the etag the write answered, so the bridge also takes the etag it last answered for a
+// note while the note it serves is the same apart from its etag and its modified date.
+final class NotesAnswers: Sendable {
+    private struct Answered {
+        let etag: String
+        let content: JSONValue
+    }
+
+    private static let kept = 512
+    private let answered = Mutex<[String: Answered]>([:])
+
+    func remember(_ note: NotesNote) {
+        let entry = Answered(etag: note.etag, content: Self.content(note))
+        answered.withLock { answered in
+            if answered.count >= Self.kept, answered[note.id] == nil, let any = answered.keys.first {
+                answered[any] = nil
+            }
+            answered[note.id] = entry
+        }
+    }
+
+    func isCurrent(_ etag: String, for note: NotesNote) -> Bool {
+        if note.etag == etag { return true }
+        guard let entry = answered.withLock({ $0[note.id] }), entry.etag == etag else { return false }
+        return entry.content == Self.content(note)
+    }
+
+    private static func content(_ note: NotesNote) -> JSONValue {
+        guard case .object(var fields) = JSONValue(encoding: note) else { return .null }
+        fields["etag"] = nil
+        fields["modified"] = nil
+        return .object(fields)
+    }
+}
+
 final class MemoryShortcutRecord: NotesShortcutRecord {
     private let ran = Mutex<Set<String>>([])
 
@@ -54,6 +90,8 @@ struct NotesWriteEngine: Sendable {
     var settle = Settle(attempts: 24, interval: .milliseconds(250))
     var outsideLimit = RefusalCount()
     var now: @Sendable () -> Date = { Date() }
+    var pause: @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+    var answers = NotesAnswers()
 
     var messages: AvailabilityMessages { reader.messages }
 
@@ -64,6 +102,8 @@ struct NotesWriteEngine: Sendable {
     // A note Notes made for a create whose first try's answer was lost: made at most this long before that try's
     // shortcut started.
     static let createSlack: TimeInterval = 30
+    // Shortcuts' Find Notes misses a note for about a second after Notes first saves it (macOS 27.0.1).
+    static let shortcutFindsNewNotes: TimeInterval = 2
 
     struct Stop: Error {
         let answer: WriteAnswer
@@ -164,7 +204,8 @@ struct NotesWriteEngine: Sendable {
         do {
             try journal.record(request, kind: .note, identifier: "", at: now())
         } catch {
-            throw Stop(.unavailable(messages.writeFailed("The bridge can't keep its record of creates (journal.json).")))
+            throw Stop(
+                .unavailable(messages.writeFailed("The bridge can't keep its record of creates (journal.json).")))
         }
         let operation: NotesShortcut.Operation = format == .markdown ? .createMarkdown : .createText
         try runShortcut(NotesShortcut.input(operation, folder: name, text: body))
@@ -189,7 +230,7 @@ struct NotesWriteEngine: Sendable {
     private func made(_ note: NotesScan.Note, in state: State, _ made: String, saved: Bool) throws(Stop) -> WriteAnswer
     {
         let served = try serve(note, in: state, saved: saved)
-        return .ok(["id": .string(note.id), "made": .string(made), "note": JSONValue(encoding: served.note)])
+        return .ok(["id": .string(note.id), "made": .string(made), "note": answer(served)])
     }
 
     static func created(
@@ -286,6 +327,10 @@ struct NotesWriteEngine: Sendable {
                     + "to a note whose title is unique in folders of its name.")
         }
         try shortcutReady()
+        if let created = note.created {
+            let age = now().timeIntervalSinceReferenceDate - created
+            if age < Self.shortcutFindsNewNotes { pause(Self.shortcutFindsNewNotes - max(age, 0)) }
+        }
         try runShortcut(
             NotesShortcut.input(operation, title: note.title, folder: folder.folder.name, text: text, tag: tag))
         let after = try settled { () throws(Stop) -> NotesServedNote? in
@@ -377,7 +422,7 @@ struct NotesWriteEngine: Sendable {
         let state = try current()
         if let live = state.live(id) {
             let served = try serve(live, in: state, saved: false)
-            return .ok(["note": JSONValue(encoding: served.note), "restored": "already"])
+            return .ok(["note": answer(served), "restored": "already"])
         }
         guard let note = state.deleted(id), let from = state.anyFolder(note.folder) else {
             throw Stop(.notFound("Notes no longer holds this deleted note."))
@@ -406,7 +451,7 @@ struct NotesWriteEngine: Sendable {
             throw Stop(.notesOutcomeUnknown)
         }
         Log.writes.info("Restored a note")
-        return .ok(["note": JSONValue(encoding: after.note), "restored": "now"])
+        return .ok(["note": answer(after), "restored": "now"])
     }
 
     // Only the scripts' own refusals and macOS's refusal of the Apple event prove nothing was written; any other
@@ -440,8 +485,7 @@ struct NotesWriteEngine: Sendable {
     // MARK: Checks
 
     // A note the plugin may change, with the etag sent.
-    private func target(_ id: String, etag: String, in state: State) throws(Stop) -> (NotesScan.Note, NotesServedNote)
-    {
+    private func target(_ id: String, etag: String, in state: State) throws(Stop) -> (NotesScan.Note, NotesServedNote) {
         guard let note = state.live(id) else {
             if state.deleted(id) != nil {
                 throw Stop(.notFound("The note is in Recently Deleted. Restore it before changing it."))
@@ -452,7 +496,7 @@ struct NotesWriteEngine: Sendable {
         guard !note.locked else { throw .refused(.lockedNote, Self.lockedNote) }
         try inLimit(note.folder, name: state.folder(note.folder)?.folder.name)
         let served = try serve(note, in: state, saved: false)
-        guard served.note.etag == etag else {
+        guard answers.isCurrent(etag, for: served.note) else {
             throw Stop(.conflict("The note changed since it was read. Nothing was written.", note: served.note))
         }
         return (note, served)
@@ -528,7 +572,7 @@ struct NotesWriteEngine: Sendable {
         func anyFolder(_ id: String) -> NotesScan.FolderRow? {
             scan.allFolders.first { $0.folder.id == id && $0.live }
         }
-        // Every folder Shortcuts may match by name. Recently Deleted has no stored name.
+        // Every folder Shortcuts may match by name. A write never targets a note in Recently Deleted.
         var named: [NotesScan.FolderRow] { scan.allFolders.filter { $0.live && !$0.recentlyDeleted } }
         func recentlyDeleted(of account: String?) -> NotesScan.FolderRow? {
             scan.allFolders.first { $0.live && $0.recentlyDeleted && $0.folder.account == account }
@@ -595,7 +639,7 @@ struct NotesWriteEngine: Sendable {
         var value = try read()
         var attempt = 1
         while !done(value), attempt < settle.attempts {
-            Thread.sleep(forTimeInterval: settle.interval / .seconds(1))
+            pause(settle.interval / .seconds(1))
             value = try read()
             attempt += 1
         }
@@ -620,11 +664,16 @@ struct NotesWriteEngine: Sendable {
     }
 
     private func changed(_ note: NotesServedNote) -> WriteAnswer {
-        .ok(["changed": true, "note": JSONValue(encoding: note.note)])
+        .ok(["changed": true, "note": answer(note)])
     }
 
     private func unchanged(_ note: NotesServedNote) -> WriteAnswer {
-        .ok(["changed": false, "note": JSONValue(encoding: note.note)])
+        .ok(["changed": false, "note": answer(note)])
+    }
+
+    private func answer(_ served: NotesServedNote) -> JSONValue {
+        answers.remember(served.note)
+        return JSONValue(encoding: served.note)
     }
 
     // MARK: Values

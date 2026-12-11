@@ -155,7 +155,8 @@ import Testing
         try home.writeAtomically(
             Data(#"{"limits":{"apple-notes":["DefaultFolder-CloudKit"]}}"#.utf8), to: home.limitsFile)
         #expect(try WriteLimits(home: home).lists(for: .appleNotes) == ["DefaultFolder-CloudKit"])
-        try home.writeAtomically(Data(#"{"limits":{"apple-reminders":["DefaultFolder-CloudKit"]}}"#.utf8), to: home.limitsFile)
+        try home.writeAtomically(
+            Data(#"{"limits":{"apple-reminders":["DefaultFolder-CloudKit"]}}"#.utf8), to: home.limitsFile)
         #expect(throws: (any Error).self) { try WriteLimits(home: home).lists(for: .appleReminders) }
     }
 

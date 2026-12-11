@@ -79,9 +79,10 @@ struct NotesSelfTest {
             let outcome = system.runScript(NotesScripts.makeFolder, [accountObject, name], NotesScripts.timeout)
             var found: NotesScan.Folder?
             _ = wait(for: .seconds(10)) {
-                found = engine.snapshot()?.scan.allFolders.first {
-                    $0.served && $0.folder.name == name && $0.folder.account == account.id
-                }?.folder
+                found =
+                    engine.snapshot()?.scan.allFolders.first {
+                        $0.served && $0.folder.name == name && $0.folder.account == account.id
+                    }?.folder
                 return found != nil
             }
             guard let found else {
@@ -124,22 +125,27 @@ struct NotesSelfTest {
 
         let textTitle = "Self-test text \(mark)"
         let plain = engine.perform(
-            .create(request: "selftest-text", folder: first, title: textTitle, text: "Plain text, *not* Markdown.",
+            .create(
+                request: "selftest-text", folder: first, title: textTitle, text: "Plain text, *not* Markdown.",
                 format: .text))
         let plainNote = self.note(in: plain)
         if let plainNote { made.insert(plainNote.id) }
         record(
             "Create a note from plain text",
-            plainNote?.title == textTitle && plainNote.map { Self.text($0).contains("*not*") } == true, describe(plain))
+            plainNote?.title == textTitle && plainNote.map { Self.text($0).contains(#"\*not\*"#) } == true,
+            describe(plain))
 
         let duplicate = engine.perform(
             .create(request: "selftest-duplicate", folder: first, title: markdownTitle, text: "", format: .markdown))
-        record("A second note with the same title is refused", code(duplicate) == "title_not_unique", describe(duplicate))
+        record(
+            "A second note with the same title is refused", code(duplicate) == "title_not_unique", describe(duplicate))
 
         let steps: [(String, (NotesNote) -> NotesWriteCommand, (NotesNote) -> Bool)] = [
             (
                 "Append text",
-                { .append(request: "selftest-append", id: $0.id, etag: $0.etag, text: "Appended line.", format: .text) },
+                {
+                    .append(request: "selftest-append", id: $0.id, etag: $0.etag, text: "Appended line.", format: .text)
+                },
                 { Self.text($0).hasSuffix("Appended line.") }
             ),
             (
@@ -149,14 +155,15 @@ struct NotesSelfTest {
                         request: "selftest-append-md", id: $0.id, etag: $0.etag, text: "## Appended heading",
                         format: .markdown)
                 },
-                { Self.text($0).contains("Appended heading") && !Self.text($0).contains("## Appended") }
+                { Self.text($0).contains("\n## Appended heading") }
             ),
             (
                 "Prepend text",
                 {
-                    .prepend(request: "selftest-prepend", id: $0.id, etag: $0.etag, text: "Prepended line.", format: .text)
+                    .prepend(
+                        request: "selftest-prepend", id: $0.id, etag: $0.etag, text: "Prepended line.", format: .text)
                 },
-                { Self.secondLine($0)?.contains("Prepended line.") == true }
+                { Self.firstLine($0) == "Prepended line." }
             ),
             (
                 "Prepend Markdown",
@@ -165,7 +172,7 @@ struct NotesSelfTest {
                         request: "selftest-prepend-md", id: $0.id, etag: $0.etag, text: "An *emphasized* start",
                         format: .markdown)
                 },
-                { Self.secondLine($0)?.contains("emphasized") == true }
+                { Self.firstLine($0) == "An *emphasized* start" }
             ),
             (
                 "Add a checklist item",
@@ -194,13 +201,16 @@ struct NotesSelfTest {
             note = changed
             record(name, answer.body.object?["changed"] == .bool(true) && holds(changed), describe(answer))
         }
-        let unpinned = engine.perform(.pin(request: "selftest-unpin-again", id: note.id, etag: note.etag, pinned: false))
+        let unpinned = engine.perform(
+            .pin(request: "selftest-unpin-again", id: note.id, etag: note.etag, pinned: false))
         record("Unpin a note that isn't pinned changes nothing", unpinned.body.object?["changed"] == .bool(false), "")
 
         let stale = engine.perform(
             .append(request: "selftest-stale", id: note.id, etag: staleEtag, text: "Never written.", format: .text))
         record("A stale etag is refused", stale.status == 409, describe(stale))
-        if let outside = engine.snapshot()?.scan.folders.first(where: { folder in !folders.contains { $0.id == folder.id } }) {
+        if let outside = engine.snapshot()?.scan.folders.first(where: { folder in
+            !folders.contains { $0.id == folder.id }
+        }) {
             let refused = engine.perform(
                 .create(request: "selftest-outside", folder: outside.id, title: "Never made", text: "", format: .text))
             record("A folder outside the limit is refused", code(refused) == "outside_limit", describe(refused))
@@ -232,13 +242,19 @@ struct NotesSelfTest {
             if answer.status != 200 { left += 1 }
         }
         let system = engine.system
+        let state = engine.snapshot()
+        let saved = made.sorted().lazy.compactMap { state?.deleted($0) }.first
         for folder in folders {
-            guard let store else {
+            guard let store, let saved, let trash = state?.recentlyDeleted(of: folder.account) else {
                 left += 1
                 continue
             }
-            let object = NotesScripts.objectID(store: store, entity: "ICFolder", key: folder.key)
-            _ = system.runScript(NotesScripts.deleteFolder, [object, folder.name], NotesScripts.timeout)
+            let arguments = [
+                NotesScripts.objectID(store: store, entity: "ICFolder", key: folder.key), folder.name,
+                NotesScripts.objectID(store: store, entity: "ICNote", key: saved.key),
+                NotesScripts.objectID(store: store, entity: "ICFolder", key: trash.folder.key),
+            ]
+            _ = system.runScript(NotesScripts.deleteFolder, arguments, NotesScripts.timeout)
             let gone = wait(for: .seconds(10)) {
                 engine.snapshot()?.folder(folder.id) == nil
             }
@@ -272,9 +288,8 @@ struct NotesSelfTest {
         note.body ?? ""
     }
 
-    private static func secondLine(_ note: NotesNote) -> String? {
-        let lines = text(note).split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }
-        return lines.count > 1 ? String(lines[1]) : nil
+    private static func firstLine(_ note: NotesNote) -> String? {
+        text(note).split(whereSeparator: \.isNewline).first { !$0.allSatisfy(\.isWhitespace) }.map(String.init)
     }
 
     private func code(_ answer: WriteAnswer) -> String? {

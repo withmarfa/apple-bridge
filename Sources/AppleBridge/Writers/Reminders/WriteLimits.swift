@@ -47,7 +47,8 @@ public struct WriteLimits: Sendable {
         guard let contents = try? JSONDecoder().decode(FileContents.self, from: data) else { throw invalid }
         var limits: [BridgePlugin: Set<String>] = [:]
         for (name, lists) in contents.limits {
-            guard let plugin = BridgePlugin(rawValue: name), lists.allSatisfy({ Self.isIdentifier($0, for: plugin) }) else {
+            guard let plugin = BridgePlugin(rawValue: name), lists.allSatisfy({ Self.isIdentifier($0, for: plugin) })
+            else {
                 throw invalid
             }
             limits[plugin] = Set(lists)

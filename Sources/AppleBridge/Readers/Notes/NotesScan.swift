@@ -243,7 +243,8 @@ struct NotesScan {
                 folder: folder, served: served.contains(key),
                 fingerprint: [
                     row.id, folder.name, folder.account ?? "-", parentID ?? "-", "\(shared)",
-                ], storedName: row.name, trashed: trashed[key] == true, recentlyDeleted: row.type == 1, smart: row.smart,
+                ], storedName: row.name, trashed: trashed[key] == true, recentlyDeleted: row.type == 1,
+                smart: row.smart,
                 live: row.live)
             folders.rows.append(value)
             folders.byKey[key] = value

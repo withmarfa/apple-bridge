@@ -23,12 +23,14 @@ enum NotesScripts {
         "x-coredata://\(store)/\(entity)/p\(key)"
     }
 
+    // Notes answers -1728 to `id of container of n` as one reference, so the container is read first (macOS 27.0.1).
     private static let guards = """
                 set n to note id noteID
                 considering case, diacriticals, hyphens, punctuation and white space
                     if name of n is not expectedName then error "name" number 9001
                 end considering
-                if id of container of n is not fromID then error "folder" number 9002
+                set c to container of n
+                if id of c is not fromID then error "folder" number 9002
                 if password protected of n then error "locked" number 9004
                 if shared of n then error "shared" number 9003
         """
@@ -84,10 +86,12 @@ enum NotesScripts {
         end run
         """
 
-    // Arguments: the folder, its name. Deletes it only when it holds no note and no folder.
+    // Arguments: the folder, its name, a note in Recently Deleted, that Recently Deleted. Deletes the folder only when
+    // it holds no note and no folder. Notes saves a folder's delete only with its next save, and moving a note to the
+    // folder it is in saves (macOS 27.0.1).
     static let deleteFolder = """
         on run argv
-            set {folderID, expectedName} to argv
+            set {folderID, expectedName, savedNoteID, trashID} to argv
             tell application "Notes"
                 with timeout of 5 seconds
                     set f to folder id folderID
@@ -97,6 +101,7 @@ enum NotesScripts {
                     if (count of notes of f) is not 0 then error "not empty" number 9006
                     if (count of folders of f) is not 0 then error "not empty" number 9006
                     delete f
+                    move (note id savedNoteID) to folder id trashID
                 end timeout
             end tell
             return "deleted"
