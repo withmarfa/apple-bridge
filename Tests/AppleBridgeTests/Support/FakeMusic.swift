@@ -42,8 +42,9 @@ final class FakeMusic: @unchecked Sendable {
     var artwork: [String: Data] = [:]
     // Answers every script with this instead of running it.
     var scriptOutcome: ScriptOutcome?
-    // Runs the script, then answers this, as a write that lands while its answer is lost.
-    var failAfterApplying: ScriptOutcome?
+    // Runs the next script of this kind, then answers this outcome, once, as a write that lands while its answer
+    // is lost.
+    var failAfterApplying: (script: MusicScript, outcome: ScriptOutcome)?
     // Fails the next script of this kind with this outcome, once.
     var failNext: (script: MusicScript, outcome: ScriptOutcome)?
     // Runs after each write script, as Music undoing a change a moment later.
@@ -216,9 +217,9 @@ final class FakeMusic: @unchecked Sendable {
         guard automation == .granted else { return .failed(AppleEvents.notPermitted) }
         let answer = perform(script, arguments)
         if Self.writes.contains(script) { afterWrite() }
-        if Self.writes.contains(script), let failAfterApplying {
-            self.failAfterApplying = nil
-            return failAfterApplying
+        if let failure = failAfterApplying, failure.script == script {
+            failAfterApplying = nil
+            return failure.outcome
         }
         return answer
     }
@@ -254,6 +255,8 @@ final class FakeMusic: @unchecked Sendable {
                     id: id, name: arguments[0],
                     className: script == MusicScripts.make ? "userPlaylist" : "folderPlaylist"))
             return .finished(id)
+        case MusicScripts.playlistsNamed:
+            return .finished(playlists.filter { $0.name.hasPrefix(arguments[0]) }.map(\.id).joined(separator: "\n"))
         case MusicScripts.deleteFolder, MusicScripts.delete:
             guard let index = playlistIndex(arguments[0]) else { return .failed(AppleEvents.noSuchObject) }
             playlists.remove(at: index)
@@ -268,7 +271,7 @@ final class FakeMusic: @unchecked Sendable {
             return .finished("")
         case MusicScripts.moveToFolder:
             guard let index = playlistIndex(arguments[0]) else { return .failed(AppleEvents.noSuchObject) }
-            playlists[index].parent = arguments[1].isEmpty ? nil : arguments[1]
+            playlists[index].parent = arguments[1]
             return .finished("")
         case MusicScripts.removeEntries:
             guard let index = playlistIndex(arguments[0]) else { return .failed(AppleEvents.noSuchObject) }

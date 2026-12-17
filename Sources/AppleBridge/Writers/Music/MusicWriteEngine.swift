@@ -173,7 +173,15 @@ struct MusicWriteEngine: Sendable {
         }
         if let name = change.name { try check(name: name) }
         if let description = change.description { try check(description: description) }
-        if case .some(.some(let folder)) = change.folder { try folderExists(folder, in: catalog) }
+        switch change.folder {
+        case .some(.some(let folder)): try folderExists(folder, in: catalog)
+        // Music 13.7 on macOS 27 answers `move` to its source without moving the playlist.
+        case .some(.none) where served.folder != nil:
+            throw .refused(
+                .cannotLeaveFolder,
+                "Music can move a playlist into a folder but not out to the top of the library. Move it in Music.")
+        default: break
+        }
         let removing = Set(change.remove)
         guard removing.isDisjoint(with: change.add) else {
             throw .refused(.invalidRequest, "A song can't be both added and removed in one change.")
@@ -230,8 +238,8 @@ struct MusicWriteEngine: Sendable {
         if let description = change.description, description != state.description {
             _ = try run(MusicScripts.describe, [id, description])
         }
-        if let folder = change.folder, folder != state.parent {
-            _ = try run(MusicScripts.moveToFolder, [id, folder ?? ""])
+        if case .some(.some(let folder)) = change.folder, folder != state.parent {
+            _ = try run(MusicScripts.moveToFolder, [id, folder])
         }
         let removing = Set(change.remove)
         let positions = state.entries.indices.reversed().filter { removing.contains(state.entries[$0]) }

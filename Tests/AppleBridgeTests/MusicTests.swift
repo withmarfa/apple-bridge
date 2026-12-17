@@ -390,7 +390,7 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         #expect(served.entries == [d, c, a])
     }
 
-    @Test func aChangeToTheTopOfTheLibraryLeavesTheFolder() async throws {
+    @Test func aMoveOutOfAFolderIsRefusedAndNothingIsWritten() async throws {
         let bench = try MusicBench()
         bench.music.change { music in
             if let index = music.playlistIndex(bench.mine) { music.setParent(index, bench.folder) }
@@ -401,10 +401,24 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
 
         let answer = await bench.send(
             "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "folder": .null, "name": "Renamed"])
+
+        #expect(answer.status == 422 && refusal(answer) == "cannot_leave_folder")
+        #expect(bench.music.writeCalls.isEmpty)
+        #expect(bench.music.playlistNamed(bench.mine)?.parent == bench.folder)
+    }
+
+    @Test func aMoveToTheTopOfAPlaylistAlreadyThereChangesNothing() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
             body: ["request": "r1", "etag": .string(before.etag), "folder": .null])
 
         #expect(answer.status == 200 && body(answer)["applied"] == true)
-        #expect(bench.music.playlistNamed(bench.mine)?.parent == nil)
+        #expect(bench.music.writeCalls.isEmpty)
     }
 
     @Test func removingASongRemovesEveryCopy() async throws {
@@ -906,6 +920,31 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         #expect(!writes.isEmpty && writes.allSatisfy { !before.contains($0.arguments[0]) })
         #expect(
             writes.filter { $0.script == MusicScripts.changeSong }.allSatisfy { $0.arguments[0] == bench.songs[0] })
+    }
+
+    @Test func theSelfTestDeletesAPlaylistWhoseCreateLostItsAnswer() throws {
+        let bench = try MusicBench()
+        let before = bench.music.locked { bench.music.playlists.map(\.id) }
+        bench.music.change { $0.failAfterApplying = (MusicScripts.make, .timedOut) }
+        var test = MusicSelfTest(engine: bench.engine())
+
+        let report = test.run(request: "t1")
+
+        #expect(bench.music.writeCalls.contains { $0.script == MusicScripts.make })
+        #expect(report.checks.first { $0.name == "Create a playlist" }?.passed == false)
+        #expect(
+            report.checks.last?.name == "Delete the test's playlists and folder" && report.checks.last?.passed == true)
+        #expect(bench.music.locked { bench.music.playlists.map(\.id) } == before)
+    }
+
+    @Test func theSelfTestFailsWhenItCannotFindWhatItMade() throws {
+        let bench = try MusicBench()
+        bench.music.change { $0.failNext = (MusicScripts.playlistsNamed, .timedOut) }
+        var test = MusicSelfTest(engine: bench.engine())
+
+        let report = test.run(request: "t1")
+
+        #expect(report.checks.last?.passed == false && report.checks.last?.detail == "1 left")
     }
 }
 

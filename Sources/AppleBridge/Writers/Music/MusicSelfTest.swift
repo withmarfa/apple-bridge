@@ -107,12 +107,7 @@ struct MusicSelfTest {
                 { folder in .init(request: "selftest-folder", playlist: id, folder: .some(folder)) },
                 [c, a, b], folder
             ),
-            (
-                "Move to the top", { _ in .init(request: "selftest-top", playlist: id, folder: .some(nil)) },
-                [c, a, b],
-                nil
-            ),
-            ("Remove a song", { _ in .init(request: "selftest-remove", playlist: id, remove: [a]) }, [c, b], nil),
+            ("Remove a song", { _ in .init(request: "selftest-remove", playlist: id, remove: [a]) }, [c, b], folder),
         ]
         for (step, change, wanted, inFolder) in steps {
             let answer = engine.perform(.change(change(folder ?? ""), etag: etag(playlist)))
@@ -126,6 +121,9 @@ struct MusicSelfTest {
                 describe(answer))
         }
 
+        let top = engine.perform(
+            .change(.init(request: "selftest-top", playlist: id, folder: .some(nil)), etag: etag(playlist)))
+        record("A move out of the folder is refused", code(top) == "cannot_leave_folder", describe(top))
         let stale = engine.perform(.change(.init(request: "selftest-stale", playlist: id, add: [a]), etag: staleEtag))
         record("A stale etag is refused", stale.status == 409, describe(stale))
         let mismatch = engine.perform(
@@ -181,23 +179,22 @@ struct MusicSelfTest {
             describe(back))
     }
 
-    // Deletes only what the test made, each checked by its name first.
+    // Deletes only what this run made, found in Music by the run's own name prefix, so a playlist whose create
+    // lost its answer goes too.
     private mutating func cleanUp() {
+        let ours = name("")
         var left = 0
-        let catalog = access.catalog()
-        for id in made {
-            guard let playlist = catalog?.playlists.first(where: { $0.id == id }) else { continue }
-            guard playlist.name.hasPrefix(Self.namePrefix),
-                case .finished = access.runScript(MusicScripts.delete, [id], MusicScripts.writeTimeout)
-            else {
-                left += 1
-                continue
+        if let found = playlists(named: ours) {
+            for id in found where id != folder {
+                if access.runScript(MusicScripts.delete, [id], MusicScripts.writeTimeout) != .finished("") { left += 1 }
             }
+        } else {
+            left += 1
         }
         if let folder {
             let fresh = access.catalog()
             let holds = fresh?.playlists.contains { $0.parent == folder } ?? true
-            let named = fresh?.playlists.first { $0.id == folder }?.name.hasPrefix(Self.namePrefix) == true
+            let named = fresh?.playlists.first { $0.id == folder }?.name.hasPrefix(ours) == true
             if holds || !named
                 || access.runScript(MusicScripts.deleteFolder, [folder], MusicScripts.writeTimeout) != .finished("")
             {
@@ -205,6 +202,14 @@ struct MusicSelfTest {
             }
         }
         record("Delete the test's playlists and folder", left == 0, left == 0 ? "" : "\(left) left")
+    }
+
+    private func playlists(named prefix: String) -> [String]? {
+        guard
+            case .finished(let text) = access.runScript(MusicScripts.playlistsNamed, [prefix], MusicScripts.readTimeout)
+        else { return nil }
+        let ids = text.split(whereSeparator: \.isNewline).map(String.init)
+        return ids.allSatisfy(MusicCatalog.isIdentifier) ? ids : nil
     }
 
     // MARK: Helpers

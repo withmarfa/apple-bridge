@@ -30,6 +30,7 @@ enum Refusal: String, Sendable, Equatable {
     case titleNotUnique = "title_not_unique"
     case titleTooCommon = "title_too_common"
     case folderNotFound = "folder_not_found"
+    case cannotLeaveFolder = "cannot_leave_folder"
     case folderNameNotUnique = "folder_name_not_unique"
     case otherAccount = "other_account"
     case invalidTitle = "invalid_title"

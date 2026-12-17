@@ -125,11 +125,7 @@ enum MusicScripts {
             on run argv
                 tell application id "com.apple.Music"
                     set thePlaylist to first user playlist whose persistent ID is item 1 of argv
-                    if item 2 of argv is "" then
-                        move thePlaylist to source 1
-                    else
-                        move thePlaylist to (first folder playlist whose persistent ID is item 2 of argv)
-                    end if
+                    move thePlaylist to (first folder playlist whose persistent ID is item 2 of argv)
                 end tell
             end run
             """)
@@ -181,6 +177,15 @@ enum MusicScripts {
                 end tell
             end run
             """)
+
+    static let playlistsNamed = MusicScript(
+        source: column + """
+
+            function run(argv) {
+              const found = Application('com.apple.Music').userPlaylists.whose({ name: { _beginsWith: argv[0] } });
+              return column(() => found.persistentID()).join('\\n');
+            }
+            """, javaScript: true)
 
     static let delete = MusicScript(
         source: """
