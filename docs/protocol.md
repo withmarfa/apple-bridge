@@ -1217,7 +1217,7 @@ The bridge reads the transcript from the recording's audio file, where Voice Mem
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `folders` | array | Every folder that has an identifier, sorted by `id`, on every page. See [Voice Memos folder fields](#voice-memos-folder-fields). |
-| `recordings` | array | This page's recordings, sorted by `id`. See [Recording fields](#recording-fields). |
+| `recordings` | array | This page's recordings, sorted by `id`. See [Voice Memos recording fields](#voice-memos-recording-fields). |
 | `revision` | string | See [Voice Memos revision](#voice-memos-revision). On every page. |
 | `next` | string or null | The `page` value that asks for the following page, or `null` on the last one. |
 
@@ -1232,7 +1232,7 @@ Every instant in the library is ISO 8601 in UTC with milliseconds.
 
 The built-in folders (Favorites, Recently Deleted and Captured on Watch) aren't folders in the database, so the library doesn't list them.
 
-### Recording fields
+### Voice Memos recording fields
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -1271,11 +1271,11 @@ The database names a recording's file in `ZPATH`, inside the `Recordings` folder
 
 ### Voice Memos `etag`
 
-A recording's `etag` is a hash of the fields the bridge serves for it except the transcript, the row's version in the database, and the audio file's size, modification time and `transcriptState`. It changes when any of them does: a new title, a move to another folder, an audio file that arrives, settles or is replaced, and a transcript that appears. A client compares it and never computes one. The bridge keeps what it decoded from a file against the file's path, size and modification time, and decodes it again only when one changes.
+A recording's `etag` is a hash of the fields the bridge serves for it except the transcript, the row's version in the database, and the audio file's size, modification time and `transcriptState`. It changes when any of them does: a new title, a move to another folder, an audio file that arrives, settles or is replaced, and a transcript that appears. A client compares it and never computes one. The bridge keeps what it decoded from a file against the file's path, size, modification time and inode, and decodes it again only when one changes.
 
 ### One read
 
-The bridge reads the database in one read transaction, decodes the transcripts, and reads the database again. If the second read differs from the first, it starts again, up to 3 reads in all, then answers `503 store_busy`. A change to an audio file never makes the bridge read again: the library reports the file as it was when the bridge looked at it, and the next `revision` shows the change.
+The bridge reads the database in one read transaction, decodes the transcripts, and reads the database again. If the second read differs from the first, it starts again, up to 3 attempts in all, then answers `503 store_busy`. A change to an audio file never makes the bridge read again: the library reports the file as it was when the bridge looked at it, and the next `revision` shows the change.
 
 ## Voice Memos revision
 
