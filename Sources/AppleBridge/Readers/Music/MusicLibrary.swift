@@ -122,6 +122,8 @@ struct MusicPlaylist: Sendable, Equatable, Codable {
     let published: Bool?
     let folder: String?
     let entries: [String]
+    // Every item Music holds in the playlist, those the library doesn't serve included.
+    let songCount: Int
     let readOnly: String?
     let etag: String
 
@@ -132,7 +134,7 @@ struct MusicPlaylist: Sendable, Equatable, Codable {
         guard kind == "smart" else { return self }
         return MusicPlaylist(
             id: id, name: name, description: description, kind: kind, published: published, folder: folder,
-            entries: [], readOnly: readOnly, etag: "")
+            entries: [], songCount: 0, readOnly: readOnly, etag: "")
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -146,6 +148,7 @@ struct MusicPlaylist: Sendable, Equatable, Codable {
         try container.encode(name, forKey: .name)
         try container.encode(published, forKey: .published)
         try container.encode(readOnly, forKey: .readOnly)
+        try container.encode(songCount, forKey: .songCount)
     }
 
     // Everything a change can alter, so a change applies only to the Music playlist the caller read.
@@ -325,7 +328,7 @@ struct MusicLibrary: Sendable, Equatable {
             id: playlist.id, name: playlist.name, description: description, kind: kind, published: published,
             folder: folder,
             entries: served.map { served in playlist.entries.filter { served.contains($0) } }
-                ?? playlist.entries, readOnly: readOnly,
+                ?? playlist.entries, songCount: playlist.entries.count, readOnly: readOnly,
             etag: MusicPlaylist.etag(
                 name: playlist.name, description: description, folder: folder, entries: playlist.entries))
     }

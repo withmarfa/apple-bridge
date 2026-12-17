@@ -1532,7 +1532,8 @@ The bridge can't tell whether the write was applied: it didn't finish inside the
       "kind": "playlist",
       "name": "…",
       "published": false,
-      "readOnly": null
+      "readOnly": null,
+      "songCount": 2
     }
   ],
   "revision": "…",
@@ -1613,6 +1614,7 @@ Every `id` is Music's persistent ID for the item: 16 uppercase hexadecimal digit
 | `published` | boolean or null | `true` when the playlist is published to Apple Music, as a shared or collaborative playlist is: it has an identifier in Apple Music. `null` when the bridge can't tell: on a version of macOS other than 27 (see [Music capabilities](#music-capabilities)), when iTunesLibrary gives a value the bridge doesn't know, and for a playlist that Music's scripting lists and iTunesLibrary doesn't yet. A playlist made collaborative on another device is `false` until iCloud brings the change to this Mac, so the bridge may change it before then. |
 | `folder` | string or null | The `id` of the folder that holds it, or `null` at the top of the library. |
 | `entries` | array | The `id` of each song in the playlist, in Music's order, holding a song as many times as the playlist does. Only songs the library serves are listed. |
+| `songCount` | number | How many items Music holds in the playlist, counting an item as many times as the playlist holds it, including those the library doesn't serve, such as a song only in an Apple Music playlist or a podcast episode. It can be more than the length of `entries`. |
 | `readOnly` | string or null | Why the bridge won't change the playlist, or `null` when it may. See below. |
 | `etag` | string | A hash of `name`, `description`, `folder` and every item in the playlist, including any the library doesn't serve. A client compares it and never computes one. |
 

@@ -170,6 +170,9 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         #expect(playlists[bench.other]?.folder == bench.folder && playlists[bench.other]?.readOnly == "unknown")
         #expect(playlists[bench.smart]?.readOnly == "smart" && playlists[bench.smart]?.kind == "smart")
         #expect(playlists[bench.apple]?.readOnly == "apple_music" && playlists[bench.apple]?.entries == [])
+        // The count holds what the library doesn't serve: a podcast, and a song only in an Apple Music playlist.
+        #expect(playlists[bench.other]?.entries.count == 2 && playlists[bench.other]?.songCount == 3)
+        #expect(playlists[bench.apple]?.songCount == 1)
         // A song only in the person's own playlist is served; one only in an Apple Music playlist isn't.
         #expect(Set(page.songs.map(\.id)) == Set(bench.songs + [bench.outside]))
         let outside = try #require(page.songs.first { $0.id == bench.outside })
