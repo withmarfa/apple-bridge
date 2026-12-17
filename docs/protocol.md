@@ -18,7 +18,7 @@ This page is the reference for the HTTP protocol the Apple bridge serves to Marf
 | Nonces kept | 10,000 at a time for each plugin, for verified requests whose timestamps are inside the window. A plugin that fills its own limit is refused without affecting another plugin. |
 | Request deadline | 10 seconds for a request to arrive in full, and 10 seconds of idle time between requests on one connection. The bridge closes the connection after either one. |
 | Connections | 32 open at a time. Further connections wait until one closes. |
-| Library page | 4 MiB of reminders, or one reminder that is larger than that. The accounts and lists come on top of that in every page. For Notes, 4 MiB of notes with their attachments, or one note that is larger than that, with the accounts and folders on top. |
+| Library page | 4 MiB of reminders, or one reminder that is larger than that. The accounts and lists come on top of that in every page. For Notes, 4 MiB of notes with their attachments, or one note that is larger than that, with the accounts and folders on top. For Voice Memos, 4 MiB of recordings, or one recording that is larger than that, with the folders on top. |
 | Library snapshot | One for each plugin, kept for 120 seconds after the bridge read it. |
 | File range | 8 MiB of a Notes attachment's file in one answer. |
 | Write deadline | 10 seconds for a write to finish, from the moment the bridge has verified the request. A write that isn't finished by then gets `504 outcome_unknown`. |
@@ -54,6 +54,8 @@ Some requests are refused by the HTTP parser itself before these checks run, suc
 | `GET /v1/notes/library` | Yes | `apple-notes` | [Notes library](#notes-library) |
 | `GET /v1/notes/revision` | Yes | `apple-notes` | [Notes revision](#notes-revision) |
 | `GET /v1/notes/files/<id>` | Yes | `apple-notes` | [Notes files](#notes-files) |
+| `GET /v1/voice-memos/library` | Yes | `apple-voice-memos` | [Voice Memos library](#voice-memos-library) |
+| `GET /v1/voice-memos/revision` | Yes | `apple-voice-memos` | [Voice Memos revision](#voice-memos-revision) |
 | `POST /v1/reminders/reminders` | Yes | `apple-reminders` | [Create a reminder](#create-a-reminder) |
 | `POST /v1/reminders/reminders/<id>/change` | Yes | `apple-reminders` | [Change a reminder](#change-a-reminder) |
 | `POST /v1/reminders/reminders/<id>/delete` | Yes | `apple-reminders` | [Delete a reminder](#delete-a-reminder) |
@@ -195,11 +197,11 @@ A `503` answer says why the bridge can't read the app or write to it, so a clien
 | `reason` | `retry` | Meaning |
 | --- | --- | --- |
 | `full_disk_access` | `false` | The program running the bridge can't read the app's data. The owner turns on Full Disk Access for it, or allows its access to the app's data in Privacy & Security, then quits and reopens it. |
-| `store_missing` | `false` | The app has no data on this Mac yet. |
+| `store_missing` | `false` | The app has no data on this Mac yet. For Voice Memos, there is no `CloudRecordings.db`. |
 | `store_shape` | `false` | A database has a shape this bridge doesn't know, such as after a macOS update, or the bridge can't list the stores folder for a reason other than permission. The message names the macOS version and build. |
-| `store_busy` | `true` | A database stayed locked for 2 seconds, a store file vanished while the bridge was reading, as when macOS replaces its stores, or the databases kept changing while the bridge read the library. For Notes, the database's state kept changing while the bridge read the library, or the bridge is still computing the SHA-256 of attachment files (see [Notes attachment fields](#notes-attachment-fields)). The same request may succeed soon. |
+| `store_busy` | `true` | A database stayed locked for 2 seconds, a store file vanished while the bridge was reading, as when macOS replaces its stores, or the databases kept changing while the bridge read the library. For Voice Memos, the database kept changing while the bridge read the library, three times in a row; a change to an audio file never causes this. For Notes, the database's state kept changing while the bridge read the library, or the bridge is still computing the SHA-256 of attachment files (see [Notes attachment fields](#notes-attachment-fields)). The same request may succeed soon. |
 | `no_account` | `false` | The app has no account on this Mac. |
-| `not_supported` | `false` | This version of the bridge can't read the app, or a bridge run without Notes writes turned on got a Notes write. |
+| `not_supported` | `false` | A write to an app the bridge isn't set up to write to, such as a Notes write when the bridge runs without Notes writes turned on. |
 | `reminders_access` | `false` | A write only. The bridge doesn't have full access to Reminders, which every write needs. Reads carry on without it. The owner allows it in Privacy & Security, or with **Request Reminders Access** in the bridge's menu. |
 | `sharing_unknown` | `false` | A write only. The bridge can't check, inside its own process, whether a list the write touches is shared, so it writes nothing. |
 | `write_failed` | `true` | A write only. Every save of the write returned an error, or the bridge couldn't read or keep its own records of writes before it saved. The message says which. For Notes, macOS refused to start the shortcut, or a script's checks, before it changed anything, found no note or folder with the identifier the bridge sent. Nothing was written. A write whose save returned is never `write_failed`: if the bridge can't show its result, the answer is [`504 outcome_unknown`](#outcome-unknown). |
@@ -247,10 +249,10 @@ Any program can answer this route, so a client uses it only to tell whether some
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `app` | string | `reminders`, `notes` or `voice-memos`. |
-| `available` | boolean | Whether a read of the app would succeed now. For Reminders, the bridge reads the whole library to find out. For Notes, it reads the revision, which reads the database without decoding a note. |
+| `available` | boolean | Whether a read of the app would succeed now. For Reminders, the bridge reads the whole library to find out. For Notes and Voice Memos, it reads the revision, which reads the database without decoding a note or a transcript. |
 | `reason` | string or null | The [unavailable reason](#unavailable), or `null` when `available` is `true`. |
 | `message` | string or null | The unavailable message, or `null` when `available` is `true`. |
-| `permissions.fullDiskAccess` | string | `granted`, `denied`, or `unknown` when the app's data folder is missing. `denied` whenever `reason` is `full_disk_access`, including when the folder lists but a database in it can't be read. For Voice Memos, always `unknown` in this version. |
+| `permissions.fullDiskAccess` | string | `granted`, `denied`, or `unknown` when the app's data folder is missing. `denied` whenever `reason` is `full_disk_access`, including when the folder lists but a database in it can't be read. |
 | `permissions.reminders` | string or null | The bridge's access to Reminders through EventKit: `fullAccess`, `writeOnly`, `denied`, `restricted` or `notDetermined`. `null` for other apps. The bridge never asks for access when it answers. |
 | `permissions.automation` | string or null | For Notes, whether the bridge may control Notes with Apple events: `granted`, `denied`, `notDetermined`, or `unknown` while Notes isn't running. `null` for other apps, and when the bridge doesn't write to Notes. The bridge never asks when it answers. |
 | `capabilities` | object | Features that can turn off on their own, each `true` while it works. For Reminders, the six in [Capabilities](#capabilities). For Notes, the two in [Notes capabilities](#notes-capabilities). Empty for other apps, and for Notes when the bridge doesn't write to it. |
@@ -1183,6 +1185,109 @@ The bridge reads it without decoding any note and without waiting on a hash, so 
 - Without both numbers, with one that isn't a whole number, or with a `length` out of range, the answer is a signed `422` with the error code `invalid_request`. An `offset` past the end of the file is the same answer.
 - An `<id>` the library doesn't list, such as one of a locked note, a note in Recently Deleted, a row the note's text doesn't name, or a file that is missing, is `404 not_found`. When the note's text is unreadable, every row of the note is listed. The bridge reads the rows again only after the database or its write-ahead log has changed, not for each range. A file that resolves outside Notes' folder through a link is `404 not_found`.
 - `<id>` is from 1 to 64 letters, digits and hyphens. Any other spelling matches no route.
+
+## Voice Memos library
+
+`GET /v1/voice-memos/library` answers `200` with every folder and every recording Voice Memos holds on this Mac, with the transcript each recording's audio file holds, or `503 unavailable`:
+
+```json
+{
+  "folders": [{"id": "5E7A…", "name": "Legacy"}],
+  "next": null,
+  "recordings": [
+    {
+      "changed": "2026-12-05T00:58:10.000Z",
+      "duration": 1467.2,
+      "etag": "…",
+      "folder": "5E7A…",
+      "id": "9B20…",
+      "locale": "en-GB",
+      "recorded": "2026-12-05T00:33:39.000Z",
+      "title": "New Recording 158",
+      "transcript": "Text of Apple's transcript.",
+      "transcriptState": "present"
+    }
+  ],
+  "revision": "…"
+}
+```
+
+The bridge reads the transcript from the recording's audio file, where Voice Memos writes it, and never from the database. It reads the database read only, in one read transaction, and finds its entities and columns by name.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `folders` | array | Every folder that has an identifier, sorted by `id`, on every page. See [Voice Memos folder fields](#voice-memos-folder-fields). |
+| `recordings` | array | This page's recordings, sorted by `id`. See [Recording fields](#recording-fields). |
+| `revision` | string | See [Voice Memos revision](#voice-memos-revision). On every page. |
+| `next` | string or null | The `page` value that asks for the following page, or `null` on the last one. |
+
+Every instant in the library is ISO 8601 in UTC with milliseconds.
+
+### Voice Memos folder fields
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The folder's identifier in uppercase. |
+| `name` | string | The folder's name, or `Untitled Folder` when it has none. |
+
+The built-in folders (Favorites, Recently Deleted and Captured on Watch) aren't folders in the database, so the library doesn't list them.
+
+### Recording fields
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | The recording's identifier in uppercase, the same on every device. |
+| `title` | string | The recording's title, or its custom label when it has no title, or `""`. |
+| `recorded` | string or null | When the recording was made. |
+| `duration` | number or null | The length in seconds. |
+| `folder` | string or null | The `id` of the recording's folder, or `null` when it has no folder or its folder has no identifier. |
+| `transcriptState` | string | `present`, `none`, `unknown` or `unreadable`. See below. |
+| `transcript` | string or null | The text of Apple's transcript, `null` unless `transcriptState` is `present`. The text is `""` for a recording with no speech. |
+| `locale` | string or null | The transcript's locale as a BCP 47 tag, such as `en-GB`. `null` unless `transcriptState` is `present`, and when the transcript names none. |
+| `changed` | string or null | The audio file's modification time when the file is on this Mac, else `null`. |
+| `etag` | string | See [Voice Memos `etag`](#voice-memos-etag). |
+
+`transcriptState` is:
+
+- `present`: the audio file is on this Mac, settled, and holds a transcript.
+- `none`: the audio file is on this Mac, settled, and holds no transcript. Voice Memos may still write one later.
+- `unknown`: the audio file is missing, empty or not settled, so whether a transcript exists isn't known. A file is settled once its modification time is more than 3 seconds ago. A file that changed while the bridge decoded it is `unknown` too.
+- `unreadable`: the audio file is settled, but its header or its transcript can't be decoded.
+
+### What isn't served
+
+- A recording in Recently Deleted, which is a recording with an eviction date.
+- A row with no identifier.
+- A row with no audio anywhere: no path and no audio asset in the database. Voice Memos doesn't show it either. Where the database has no asset columns, a row is served when it has a path.
+- A recording's duplicate: when two rows that aren't in Recently Deleted have the same identifier, ignoring case, the bridge serves one, the one with a settled file, then the one with the higher row number.
+
+### Voice Memos pages
+
+As [Notes pages](#notes-pages): the first request reads the library and keeps it as a snapshot for 120 seconds, one for each plugin. A page holds at most 4 MiB of recordings, or one recording that is larger than that. A request with a `page` from `next` answers that page of the snapshot, and one for a snapshot the bridge no longer holds is `409 snapshot_expired`. The `folders` and the `revision` come on every page.
+
+### Where the audio file is
+
+The database names a recording's file in `ZPATH`, inside the `Recordings` folder. The bridge uses only a file name inside that folder: an absolute path keeps its last component, and a path or a link that leads out of the folder counts as a missing file.
+
+### Voice Memos `etag`
+
+A recording's `etag` is a hash of the fields the bridge serves for it except the transcript, the row's version in the database, and the audio file's size, modification time and `transcriptState`. It changes when any of them does: a new title, a move to another folder, an audio file that arrives, settles or is replaced, and a transcript that appears. A client compares it and never computes one. The bridge keeps what it decoded from a file against the file's path, size and modification time, and decodes it again only when one changes.
+
+### One read
+
+The bridge reads the database in one read transaction, decodes the transcripts, and reads the database again. If the second read differs from the first, it starts again, up to 3 reads in all, then answers `503 store_busy`. A change to an audio file never makes the bridge read again: the library reports the file as it was when the bridge looked at it, and the next `revision` shows the change.
+
+## Voice Memos revision
+
+`GET /v1/voice-memos/revision` answers `200`, or `503 unavailable`:
+
+```json
+{"revision": "…"}
+```
+
+The `revision` is a hash of the rows the library serves, the folders, and for every served recording's audio file its size and modification time, or that it is missing or not yet settled. It is the value the library serves in `revision`. It changes when a recording is added, changed, moved or deleted, when a folder changes, and when an audio file arrives, settles, goes or is replaced, which is how a transcript that Voice Memos adds later shows.
+
+The bridge reads it without decoding any transcript: it reads the database and looks at the file system once for each served recording. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
 
 ## Notes writes
 

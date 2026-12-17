@@ -6,7 +6,7 @@ Marfa's connectors run in a sandbox that can't read Apple's databases or ask for
 
 This repository holds:
 
-- `AppleBridge`, a Swift library with the server, the request signing, the approvals, the permission checks, the readers and the writers for Reminders and Notes.
+- `AppleBridge`, a Swift library with the server, the request signing, the approvals, the permission checks, the readers for Reminders, Notes and Voice Memos, and the writers for Reminders and Notes.
 - `AppleBridgeObjC`, a small Objective-C library that holds every call to Apple's private ReminderKit framework and catches the exceptions it can raise.
 - `apple-bridge`, a command-line tool that approves and revokes plugins, limits what a plugin may write, tests the writer and reports the bridge's status.
 - A development menu bar app in `App/`, which runs the server.
@@ -19,7 +19,7 @@ The bridge is in early development and targets macOS 27 only.
 
 - Reminders: the bridge reads the whole library: accounts, lists with their sections, and every reminder with its fields. It writes reminders and lists: the basic fields through EventKit, and tags, the flag, subtasks, sections and restoring a deleted reminder through ReminderKit. It never writes to a shared list.
 - Notes: the bridge reads the whole library: accounts, folders, and every note as its title and Markdown text, with its tags, links, share state and the files of its attachments. It doesn't read a locked note's text. It writes notes through Notes' own writers: it creates notes, adds text, checklist items and tags, and pins them through a shortcut, and moves, deletes and restores them through AppleScript. It never writes to a shared or locked note.
-- Voice Memos: a plugin can be approved, and the bridge answers that it can't read the app yet.
+- Voice Memos: the bridge reads the whole library: folders, and every recording with its title, date, length and folder, and the transcript Voice Memos wrote into its audio file. It never writes to it.
 - The development app is built and signed locally. It isn't notarized or released as an app.
 - The Marfa plugins that use the bridge aren't released yet.
 
@@ -189,7 +189,7 @@ The signed copy's certificate expires on January 4, 2028. Run the script again t
 
 ## Check the reader against your own Reminders
 
-Two tests check the Reminders reader against the real databases on your Mac: one reads the lists and one the whole library. They read the databases read only and print counts only, never a name or a title. They're skipped unless you ask for them, and never run in CI. The terminal that runs them needs Full Disk Access.
+Three tests check the readers against the real data on your Mac: two read the Reminders lists and the whole Reminders library, and one reads the whole Voice Memos library, with its audio files' headers. They read the data read only and print counts only, never a name or a title. They're skipped unless you ask for them, and never run in CI. The terminal that runs them needs Full Disk Access.
 
 ```sh
 APPLE_BRIDGE_REAL_STORE=1 swift test --filter RealStoreTests

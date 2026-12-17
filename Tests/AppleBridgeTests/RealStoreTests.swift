@@ -3,8 +3,8 @@ import Testing
 
 @testable import AppleBridge
 
-// Reads this Mac's own Reminders store, so it runs only when asked and only from a terminal that has
-// Full Disk Access. It prints counts and kinds, never a name.
+// Reads this Mac's own Reminders store and Voice Memos library, so it runs only when asked and only from a
+// terminal that has Full Disk Access. It prints counts and kinds, never a name.
 //
 //     APPLE_BRIDGE_REAL_STORE=1 swift test --filter RealStoreTests
 //
@@ -129,6 +129,32 @@ struct RealStoreTests {
         Self.compare(
             counts,
             among: ["reminders", "open", "subtasks", "tagOccurrences", "sections", "inASharedList", "repeating"])
+    }
+
+    @Test func theVoiceMemosReaderReadsTheRealLibrary() async throws {
+        let reader = VoiceMemosReader(messages: AvailabilityMessages(programName: "the test runner"))
+        let library = try await reader.library()
+
+        let ids = library.recordings.map(\.id)
+        let folders = Set(library.folders.map(\.id))
+        #expect(Set(ids).count == ids.count && ids == ids.sorted())
+        #expect(library.recordings.allSatisfy { $0.folder.map(folders.contains) ?? true })
+        #expect(library.recordings.allSatisfy { ($0.transcriptState == .present) == ($0.transcript != nil) })
+        #expect(try await reader.revision() == library.revision)
+
+        var counts: [String: Int] = [
+            "recordings": library.recordings.count, "folders": library.folders.count,
+            "inAFolder": library.recordings.filter { $0.folder != nil }.count,
+            "untitled": library.recordings.filter { $0.title.isEmpty }.count,
+            "withoutAFile": library.recordings.filter { $0.changed == nil }.count,
+        ]
+        for state in [VoiceMemosTranscriptState.present, .none, .unknown, .unreadable] {
+            counts["transcript.\(state.rawValue)"] = library.recordings.filter { $0.transcriptState == state }.count
+        }
+        print(
+            "Real Voice Memos:",
+            counts.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
+        Self.compare(counts, among: ["recordings", "folders"])
     }
 
     // Checks the counts `APPLE_BRIDGE_REAL_STORE_EXPECT` names among those this test prints.

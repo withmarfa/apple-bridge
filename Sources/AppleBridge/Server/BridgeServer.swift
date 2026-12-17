@@ -17,6 +17,7 @@ public struct BridgeConfiguration: Sendable {
     public var port: Int
     public var remindersStores: URL
     public var notesFolder: URL
+    public var voiceMemosFolder: URL
     /// The program that holds the permissions, as messages name it, such as "Apple Bridge WithMarfa (Dev)".
     public var programName: String
     public var maximumConnections = 32
@@ -27,7 +28,8 @@ public struct BridgeConfiguration: Sendable {
 
     public init(
         home: BridgeHome, port: Int, programName: String, remindersStores: URL = RemindersReader.defaultStoresFolder,
-        notesFolder: URL = NotesReader.defaultFolder, notesWriting: NotesWriting? = nil
+        notesFolder: URL = NotesReader.defaultFolder,
+        voiceMemosFolder: URL = VoiceMemosReader.defaultFolder, notesWriting: NotesWriting? = nil
     ) {
         self.notesWriting = notesWriting
         self.home = home
@@ -35,6 +37,7 @@ public struct BridgeConfiguration: Sendable {
         self.programName = programName
         self.remindersStores = remindersStores
         self.notesFolder = notesFolder
+        self.voiceMemosFolder = voiceMemosFolder
     }
 }
 
@@ -65,6 +68,8 @@ public final class BridgeServer: Sendable {
             busyTimeout: configuration.storeBusyTimeout)
         let notes = NotesReader(
             folder: configuration.notesFolder, messages: messages, busyTimeout: configuration.storeBusyTimeout)
+        let voiceMemos = VoiceMemosReader(
+            folder: configuration.voiceMemosFolder, messages: messages, busyTimeout: configuration.storeBusyTimeout)
         let rich = ReminderKitWriter()
         let gate = WriteGate(missing: { rich.missing($0) })
         let engine = WriteEngine(
@@ -82,7 +87,8 @@ public final class BridgeServer: Sendable {
         }
         self.core = BridgeCore(
             approvals: Approvals(home: configuration.home), reminders: reader, notes: notes,
-            messages: messages, writes: WriteDoor(engine: engine, gate: gate, queue: WriteQueue()),
+            voiceMemos: voiceMemos, messages: messages,
+            writes: WriteDoor(engine: engine, gate: gate, queue: WriteQueue()),
             notesWrites: notesWrites)
     }
 
