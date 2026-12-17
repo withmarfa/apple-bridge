@@ -52,7 +52,7 @@ final class FakeMusic: @unchecked Sendable {
     private(set) var calls: [(script: MusicScript, arguments: [String])] = []
     private(set) var launches = 0
     private(set) var catalogReads = 0
-    private var observers: [@Sendable () -> Void] = []
+    private(set) var observers: [@Sendable () -> Void] = []
 
     static let writes: [MusicScript] = [
         MusicScripts.make, MusicScripts.makeFolder, MusicScripts.deleteFolder, MusicScripts.rename,

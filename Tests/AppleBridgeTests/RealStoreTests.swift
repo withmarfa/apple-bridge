@@ -3,8 +3,8 @@ import Testing
 
 @testable import AppleBridge
 
-// Reads this Mac's own Reminders store and Voice Memos library, so it runs only when asked and only from a
-// terminal that has Full Disk Access. It prints counts and kinds, never a name.
+// Reads this Mac's own Reminders store, Voice Memos library and Music library, so it runs only when asked and only
+// from a terminal that has Full Disk Access and may control Music. It prints counts and kinds, never a name.
 //
 //     APPLE_BRIDGE_REAL_STORE=1 swift test --filter RealStoreTests
 //
@@ -155,6 +155,58 @@ struct RealStoreTests {
             "Real Voice Memos:",
             counts.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
         Self.compare(counts, among: ["recordings", "folders"])
+    }
+
+    @Test func theMusicReaderReadsTheRealLibrary() async throws {
+        let messages = AvailabilityMessages(programName: "the test runner")
+        let reader = MusicReader(access: .system, messages: messages)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let (library, catalog) = try reader.library()
+        let read = clock.now - start
+
+        let service = MusicService(reader: reader, pending: MemoryChangeJournal(), now: { Date() })
+        let pagesStart = clock.now
+        let first = try await service.firstPage(for: .appleMusic)
+        var sizes = [first.count]
+        var next = try JSONDecoder().decode(JSONValue.self, from: first).object?["next"]?.string
+        while let token = next, let page = service.page(token, for: .appleMusic) {
+            sizes.append(page.count)
+            next = try JSONDecoder().decode(JSONValue.self, from: page).object?["next"]?.string
+        }
+        let paged = clock.now - pagesStart
+        let cachedStart = clock.now
+        _ = try await service.revision()
+        let cached = clock.now - cachedStart
+        service.libraryChanged()
+        let fullStart = clock.now
+        _ = try await service.revision()
+        let full = clock.now - fullStart
+
+        let playlists = Set(library.playlists.map(\.id))
+        #expect(library.songs.allSatisfy { !$0.id.isEmpty })
+        let songs = Set(library.songs.map(\.id))
+        #expect(library.playlists.allSatisfy { $0.entries.allSatisfy(songs.contains) })
+        #expect(library.folders.allSatisfy { folder in !playlists.contains(folder.id) })
+        let counts: [String: Int] = [
+            "songs": library.songs.count,
+            "librarySongs": library.songs.filter(\.inLibrary).count,
+            "albums": library.albums.count,
+            "playlists": library.playlists.count,
+            "writable": library.playlists.filter { $0.readOnly == nil }.count,
+            "smart": library.playlists.filter { $0.kind == "smart" }.count,
+            "appleMusic": library.playlists.filter { $0.kind == "apple_music" }.count,
+            "published": library.playlists.filter { $0.published == true }.count,
+            "folders": library.folders.count,
+            "catalogItems": catalog.items.count,
+            "pages": sizes.count,
+        ]
+        print(
+            "Real Music:", counts.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
+        print(
+            "Real Music timings: read \(read), every page \(paged), cached revision \(cached), full revision \(full);",
+            "page bytes \(sizes)")
+        Self.compare(counts, among: ["songs", "albums", "playlists", "folders"])
     }
 
     // Checks the counts `APPLE_BRIDGE_REAL_STORE_EXPECT` names among those this test prints.

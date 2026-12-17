@@ -821,6 +821,27 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         #expect(after.etag == song["etag"]?.string && after.favorite == true && after.rating == 80)
     }
 
+    @Test func aLovedSongIsDisliked() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let a = bench.songs[0]
+        let loved = await bench.send(
+            "/v1/music/songs/\(a)/change", core, method: "POST",
+            body: ["request": "s1", "etag": .string(try await bench.song(a, core).etag), "favorite": true])
+        #expect(body(loved)["song"]?.object?["favorite"] == true)
+
+        let answer = await bench.send(
+            "/v1/music/songs/\(a)/change", core, method: "POST",
+            body: [
+                "request": "s2", "etag": .string(try await bench.song(a, core).etag), "favorite": false,
+                "disliked": true,
+            ])
+
+        #expect(answer.status == 200 && body(answer)["applied"] == true)
+        let song = try #require(body(answer)["song"]?.object)
+        #expect(song["favorite"] == false && song["disliked"] == true)
+    }
+
     @Test func aSongChangeChecksItsEtagAndValues() async throws {
         let bench = try MusicBench()
         let core = try bench.core()
@@ -885,5 +906,35 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         #expect(!writes.isEmpty && writes.allSatisfy { !before.contains($0.arguments[0]) })
         #expect(
             writes.filter { $0.script == MusicScripts.changeSong }.allSatisfy { $0.arguments[0] == bench.songs[0] })
+    }
+}
+
+@Suite struct MusicServerTests {
+    @Test func aRunningBridgeFinishesAChangeWatchesTheLibraryAndOpensMusic() async throws {
+        let bench = try MusicBench()
+        try MusicChangeFile(home: bench.home).begin(
+            MusicPendingChange(request: "r0", playlist: bench.mine, add: [bench.songs[3]]))
+        bench.music.change { $0.running = false }
+        let stores = try bench.temporary.folder("Stores")
+        let bridge = try await RunningBridge.start(
+            BridgeConfiguration(
+                home: bench.home, port: 0, programName: "Test Bridge", remindersStores: stores,
+                notesFolder: stores.appending(path: "No Notes", directoryHint: .isDirectory),
+                musicAccess: bench.music.access))
+
+        for _ in 0..<400 where bench.music.launches == 0 || bench.music.observers.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(bench.music.launches > 0 && bench.music.observers.count == 1)
+        #expect(try MusicChangeFile(home: bench.home).pending()?.request == "r0", "Music is closed, so it waits")
+
+        bench.music.change { $0.running = true }
+        for _ in 0..<400 where (try? MusicChangeFile(home: bench.home).pending()) != nil {
+            _ = try? await bridge.server.core.music?.revision()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(try MusicChangeFile(home: bench.home).pending() == nil)
+        #expect(bench.music.entries(bench.mine)?.last == bench.songs[3])
+        await bridge.stop()
     }
 }

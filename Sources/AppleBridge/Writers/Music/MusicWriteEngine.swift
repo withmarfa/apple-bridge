@@ -425,14 +425,9 @@ struct MusicWriteEngine: Sendable {
         }
         let wanted = Wanted(favorite: favorite, disliked: disliked, rating: rating)
         guard !wanted.holds(before) else { return .ok(["applied": true, "song": before.json(id: id)]) }
-        // Love and dislike exclude each other in Music, so a value set false goes first.
         var pairs: [(String, String)] = []
-        for (property, value) in [("favorited", favorite), ("disliked", disliked)] where value == false {
-            pairs.append((property, "false"))
-        }
-        for (property, value) in [("favorited", favorite), ("disliked", disliked)] where value == true {
-            pairs.append((property, "true"))
-        }
+        if let favorite { pairs.append(("favorited", String(favorite))) }
+        if let disliked { pairs.append(("disliked", String(disliked))) }
         if let rating { pairs.append(("rating", String(rating))) }
         _ = try run(MusicScripts.changeSong, [id] + pairs.flatMap { [$0.0, $0.1] })
         let first = try song(id, after: true)
