@@ -153,14 +153,16 @@ public struct VoiceMemosReader: Sendable {
                 let recorded = recording.recorded
                 let folder = recording.folderKey.flatMap { scan.folderIDs[$0] }
                 let etag = Canonical.hash([
-                    "duration": Canonical.orNull(recording.duration), "folder": Canonical.orNull(folder),
+                    "duration": Canonical.orNull(recording.duration), "favorite": recording.favorite,
+                    "folder": Canonical.orNull(folder),
                     "id": recording.id, "mtime": Canonical.orNull(identity?.modified),
                     "recorded": Canonical.orNull(recorded), "size": Canonical.orNull(identity?.size),
                     "state": state.rawValue, "title": recording.title, "version": recording.version,
                 ])
                 return VoiceMemosRecording(
                     id: recording.id, title: recording.title, recorded: recorded.map(ReminderDecoding.instant),
-                    duration: recording.duration, folder: folder, transcript: text, locale: locale,
+                    duration: recording.duration, favorite: recording.favorite, folder: folder, transcript: text,
+                    locale: locale,
                     transcriptState: state,
                     changed: identity.map {
                         ReminderDecoding.instant(

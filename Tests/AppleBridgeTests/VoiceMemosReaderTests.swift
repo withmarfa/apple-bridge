@@ -83,9 +83,53 @@ import Testing
             FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
         #expect(first.changed == ReminderDecoding.instant(modified.timeIntervalSinceReferenceDate))
         let second = try recording("0002", in: library)
+        #expect(first.favorite == false)
         #expect(second.title == "From the label" && second.folder == nil)
         let third = try recording("0003", in: library)
         #expect(third.title == "" && third.folder == nil && third.recorded == nil && third.duration == nil)
+    }
+
+    @Test func aRecordingIsAFavoriteWhenBitOneOfItsSharedFlagsIsSet() async throws {
+        let flags: [(String, Int64?, Bool)] = [
+            ("NULL", nil, false), ("ZERO", 0, false), ("ONE", 1, true), ("TWO", 2, false), ("THREE", 3, true),
+        ]
+        for (index, (id, value, _)) in flags.enumerated() {
+            try fixture.recording(key: Int64(index + 1), id: id, path: "\(id).m4a", sharedFlags: value)
+        }
+
+        let library = try await fixture.reader().library()
+
+        for (id, _, favorite) in flags { #expect(try recording(id, in: library).favorite == favorite, "\(id)") }
+    }
+
+    @Test func withoutTheSharedFlagsColumnNoRecordingIsAFavoriteAndTheLibraryIsServed() async throws {
+        let other = try TemporaryFolder()
+        let plain = try VoiceMemosFixture(in: other, flagsColumn: false)
+        try plain.recording(key: 1, id: "AAAA", path: "a.m4a")
+
+        let library = try await plain.reader().library()
+
+        #expect(library.recordings.map(\.favorite) == [false])
+    }
+
+    @Test func aFavoriteChangeChangesTheEtagAndTheRevisionEvenWithTheRowVersionUnchanged() async throws {
+        try fixture.recording(key: 1, id: "AAAA", path: "a.m4a")
+        try fixture.recording(key: 2, id: "BBBB", path: "b.m4a")
+        let reader = fixture.reader()
+        let start = try await reader.library()
+
+        try fixture.execute("UPDATE ZCLOUDRECORDING SET ZSHAREDFLAGS = 1 WHERE Z_PK = 1")
+        let favorited = try await reader.library()
+        #expect(try recording("AAAA", in: favorited).favorite)
+        #expect(try recording("AAAA", in: favorited).etag != recording("AAAA", in: start).etag)
+        #expect(try recording("BBBB", in: favorited).etag == recording("BBBB", in: start).etag)
+        #expect(favorited.revision != start.revision)
+        #expect(try await reader.revision() == favorited.revision)
+
+        try fixture.update(1, "ZSHAREDFLAGS = ?", [.integer(0)])
+        let unfavorited = try await reader.library()
+        #expect(try recording("AAAA", in: unfavorited).favorite == false)
+        #expect(unfavorited.revision != favorited.revision)
     }
 
     // MARK: Transcript states

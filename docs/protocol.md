@@ -1199,6 +1199,7 @@ The bridge reads it without decoding any note and without waiting on a hash, so 
       "changed": "2026-12-05T00:58:10.000Z",
       "duration": 1467.2,
       "etag": "…",
+      "favorite": false,
       "folder": "5E7A…",
       "id": "9B20…",
       "locale": "en-GB",
@@ -1241,6 +1242,7 @@ The built-in folders (Favorites, Recently Deleted and Captured on Watch) aren't 
 | `recorded` | string or null | When the recording was made. |
 | `duration` | number or null | The length in seconds. |
 | `folder` | string or null | The `id` of the recording's folder, or `null` when it has no folder or its folder has no identifier. |
+| `favorite` | boolean | `true` when the recording is in Voice Memos' Favorites view. |
 | `transcriptState` | string | `present`, `none`, `unknown` or `unreadable`. See below. |
 | `transcript` | string or null | The text of Apple's transcript, `null` unless `transcriptState` is `present`. The text is `""` for a recording with no speech. |
 | `locale` | string or null | The transcript's locale as a BCP 47 tag, such as `en-GB`. `null` unless `transcriptState` is `present`, and when the transcript names none. |
@@ -1253,6 +1255,8 @@ The built-in folders (Favorites, Recently Deleted and Captured on Watch) aren't 
 - `none`: the audio file is on this Mac, settled, and holds no transcript. Voice Memos may still write one later. A file that doesn't start as an MPEG-4 or QuickTime movie, such as an MP3 stored with an `.m4a` name, can't hold Apple's transcript and is `none`.
 - `unknown`: the audio file is missing, empty or not settled, so whether a transcript exists isn't known. A file is unsettled while its modification time is within 3 seconds of now, either side. Any other file is settled, including one dated further ahead. A file that changed while the bridge decoded it is `unknown` too, and so is one the bridge couldn't read, such as with a permission refusal or a read error, which says nothing of its content. The bridge reads that file again once 60 seconds have passed.
 - `unreadable`: the audio file is settled and starts as an MPEG-4 or QuickTime movie, but its header or its transcript can't be decoded.
+
+A recording is a favorite when bit 1 (value 1) of its `ZSHAREDFLAGS` column is set. `NULL` and `0` mean it isn't, and the other bits are ignored. Where the database has no `ZSHAREDFLAGS` column, no recording is a favorite and the library is still served. This is what favoriting and unfavoriting one recording in Voice Memos changed on macOS 27.0: only `ZSHAREDFLAGS` and the row's version.
 
 ### What isn't served
 
@@ -1271,7 +1275,7 @@ The database names a recording's file in `ZPATH`, inside the `Recordings` folder
 
 ### Voice Memos `etag`
 
-A recording's `etag` is a hash of the fields the bridge serves for it except the transcript, the row's version in the database, and the audio file's size, modification time and `transcriptState`. It changes when any of them does: a new title, a move to another folder, an audio file that arrives, settles or is replaced, and a transcript that appears. A client compares it and never computes one. The bridge keeps what it decoded from a file against the file's path, size, modification time and inode, and decodes it again only when one changes.
+A recording's `etag` is a hash of the fields the bridge serves for it except the transcript, the row's version in the database, and the audio file's size, modification time and `transcriptState`. It changes when any of them does: a new title, a change of `favorite`, a move to another folder, an audio file that arrives, settles or is replaced, and a transcript that appears. A client compares it and never computes one. The bridge keeps what it decoded from a file against the file's path, size, modification time and inode, and decodes it again only when one changes.
 
 ### One read
 
@@ -1285,7 +1289,7 @@ The bridge reads the database in one read transaction, decodes the transcripts, 
 {"revision": "…"}
 ```
 
-The `revision` is a hash of the rows the library serves, the folders, and for every served recording's audio file its size and modification time, or that it is missing or not yet settled, or that the bridge couldn't read it and will read it again. It is the value the library serves in `revision`. It changes when a recording is added, changed, moved or deleted, when a folder changes, and when an audio file arrives, settles, goes or is replaced, which is how a transcript that Voice Memos adds later shows. It changes again when the 60 seconds before a file that couldn't be read is read again have passed.
+The `revision` is a hash of the rows the library serves, the folders, and for every served recording's audio file its size and modification time, or that it is missing or not yet settled, or that the bridge couldn't read it and will read it again. It is the value the library serves in `revision`. It changes when a recording is added, changed, favorited or unfavorited, moved or deleted, when a folder changes, and when an audio file arrives, settles, goes or is replaced, which is how a transcript that Voice Memos adds later shows. It changes again when the 60 seconds before a file that couldn't be read is read again have passed.
 
 The bridge reads it without decoding any transcript: it reads the database and looks at the file system once for each served recording. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
 

@@ -17,6 +17,7 @@ struct VoiceMemosScan {
         let path: String?
         let recorded: Double?
         let duration: Double?
+        let favorite: Bool
         let title: String
         let fingerprint: [String]
     }
@@ -37,7 +38,7 @@ struct VoiceMemosScan {
     static let folderTable = "ZFOLDER"
     static let untitledFolder = "Untitled Folder"
     // Bumped when a change to the bridge changes what it serves for an unchanged store.
-    static let format = 1
+    static let format = 2
 
     static func read(_ database: ReadOnlyDatabase) throws -> VoiceMemosScan {
         let tables = Set(
@@ -64,13 +65,15 @@ struct VoiceMemosScan {
 
         // Without either asset column the audio is known by its path alone.
         let assets = ["ZAUDIOFUTURE", "ZVERSIONEDAUDIOFUTURE"].filter(recordingColumns.contains)
+        // Without `ZSHAREDFLAGS`, no recording is a favorite.
+        let flags = recordingColumns.contains("ZSHAREDFLAGS") ? "r.ZSHAREDFLAGS" : "NULL"
         let hasAsset = assets.isEmpty ? "0" : assets.map { "r.\($0) IS NOT NULL" }.joined(separator: " OR ")
 
         let (folders, folderIDs) = try readFolders(database, entity: folderEntity)
         let recordings = try database.rows(
             """
             SELECT r.Z_PK, r.Z_OPT, r.ZUNIQUEID, r.ZFOLDER, r.ZPATH, r.ZDATE, r.ZDURATION, r.ZENCRYPTEDTITLE,
-                r.ZCUSTOMLABEL, r.ZEVICTIONDATE FROM \(recordingTable) r
+                r.ZCUSTOMLABEL, r.ZEVICTIONDATE, \(flags) FROM \(recordingTable) r
             WHERE r.Z_ENT = ? AND r.ZUNIQUEID IS NOT NULL AND r.ZUNIQUEID != '' AND r.ZEVICTIONDATE IS NULL
                 AND (COALESCE(r.ZPATH, '') != '' OR \(hasAsset))
             ORDER BY r.Z_PK
@@ -81,12 +84,15 @@ struct VoiceMemosScan {
             let path = row[4].text.flatMap { $0.isEmpty ? nil : $0 }
             let title = [row[7].text, row[8].text].lazy.compactMap { $0 }.first { !$0.isEmpty } ?? ""
             let folderKey = row[3].integer
+            let favorite = (row[10].integer ?? 0) & 1 != 0
             return Recording(
                 key: key, version: version, id: id.uppercased(), folderKey: folderKey, path: path,
-                recorded: number(row[5]), duration: number(row[6]), title: title,
+                recorded: number(row[5]), duration: number(row[6]), favorite: favorite,
+                title: title,
                 fingerprint: [
                     String(key), String(version), id, String(folderKey ?? -1), path ?? "-", title,
                     number(row[5]).map { String($0) } ?? "-", number(row[6]).map { String($0) } ?? "-",
+                    String(favorite),
                 ])
         }
         let hash = Canonical.hash([

@@ -21,7 +21,7 @@ final class VoiceMemosFixture: @unchecked Sendable {
 
     var database: URL { root.appending(path: "CloudRecordings.db", directoryHint: .notDirectory) }
 
-    init(in temporary: TemporaryFolder, assetColumns: Bool = true) throws {
+    init(in temporary: TemporaryFolder, assetColumns: Bool = true, flagsColumn: Bool = true) throws {
         root = try temporary.folder("Recordings-\(UUID().uuidString)")
         guard sqlite3_open(database.path, &writer) == SQLITE_OK else { throw Failure.sql("open") }
         try execute("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
@@ -32,7 +32,7 @@ final class VoiceMemosFixture: @unchecked Sendable {
                 (\(Self.recordingEntity), 'CloudRecording', 0, 0);
             CREATE TABLE ZFOLDER (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER,
                 ZCOUNTOFRECORDINGS INTEGER, ZRANK INTEGER, ZENCRYPTEDNAME VARCHAR, ZUUID VARCHAR);
-            CREATE TABLE ZCLOUDRECORDING (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZFLAGS INTEGER,
+            CREATE TABLE ZCLOUDRECORDING (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZFLAGS INTEGER\(flagsColumn ? ", ZSHAREDFLAGS INTEGER" : ""),
                 ZFOLDER INTEGER, ZDATE TIMESTAMP, ZEVICTIONDATE TIMESTAMP, ZDURATION FLOAT, ZCUSTOMLABEL VARCHAR,
                 ZENCRYPTEDTITLE VARCHAR, ZPATH VARCHAR, ZUNIQUEID VARCHAR\(assetColumns ? ", ZAUDIOFUTURE BLOB, ZVERSIONEDAUDIOFUTURE BLOB" : ""));
             """)
@@ -59,7 +59,7 @@ final class VoiceMemosFixture: @unchecked Sendable {
     func recording(
         key: Int64, id: String?, title: String? = "Title", label: String? = nil, folder: Int64? = nil,
         path: String? = nil, asset: Bool = false, evicted: Double? = nil, date: Double? = 787_000_000,
-        duration: Double? = 12.5
+        duration: Double? = 12.5, sharedFlags: Int64? = nil
     ) throws -> Int64 {
         try row(
             """
@@ -72,6 +72,10 @@ final class VoiceMemosFixture: @unchecked Sendable {
                 duration.map(Binding.real) ?? .null, label.map(Binding.text) ?? .null,
                 title.map(Binding.text) ?? .null, path.map(Binding.text) ?? .null, id.map(Binding.text) ?? .null,
             ])
+        if let sharedFlags {
+            try row(
+                "UPDATE ZCLOUDRECORDING SET ZSHAREDFLAGS = ? WHERE Z_PK = ?", [.integer(sharedFlags), .integer(key)])
+        }
         if asset { try row("UPDATE ZCLOUDRECORDING SET ZAUDIOFUTURE = x'01' WHERE Z_PK = ?", [.integer(key)]) }
         return key
     }

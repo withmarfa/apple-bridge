@@ -26,6 +26,8 @@ public struct VoiceMemosRecording: Sendable, Equatable, Codable {
     public let title: String
     public let recorded: String?
     public let duration: Double?
+    /// Whether the recording is in Voice Memos' Favorites.
+    public let favorite: Bool
     /// The ``VoiceMemosFolder/id`` of the recording's folder, or `nil`.
     public let folder: String?
     /// The transcript's text, `nil` unless ``transcriptState`` is `present`.
@@ -43,6 +45,7 @@ public struct VoiceMemosRecording: Sendable, Equatable, Codable {
         try container.encode(changed, forKey: .changed)
         try container.encode(duration, forKey: .duration)
         try container.encode(etag, forKey: .etag)
+        try container.encode(favorite, forKey: .favorite)
         try container.encode(folder, forKey: .folder)
         try container.encode(id, forKey: .id)
         try container.encode(locale, forKey: .locale)

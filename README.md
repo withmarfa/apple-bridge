@@ -19,7 +19,7 @@ The bridge is in early development and targets macOS 27 only.
 
 - Reminders: the bridge reads the whole library: accounts, lists with their sections, and every reminder with its fields. It writes reminders and lists: the basic fields through EventKit, and tags, the flag, subtasks, sections and restoring a deleted reminder through ReminderKit. It never writes to a shared list.
 - Notes: the bridge reads the whole library: accounts, folders, and every note as its title and Markdown text, with its tags, links, share state and the files of its attachments. It doesn't read a locked note's text. It writes notes through Notes' own writers: it creates notes, adds text, checklist items and tags, and pins them through a shortcut, and moves, deletes and restores them through AppleScript. It never writes to a shared or locked note.
-- Voice Memos: the bridge reads the whole library: folders, and every recording with its title, date, length and folder, and the transcript Voice Memos wrote into its audio file. It never writes to it.
+- Voice Memos: the bridge reads the whole library: folders, and every recording with its title, date, length, folder and whether it is a favorite, and the transcript Voice Memos wrote into its audio file. It never writes to it.
 - The development app is built and signed locally. It isn't notarized or released as an app.
 - The Marfa plugins that use the bridge aren't released yet.
 
