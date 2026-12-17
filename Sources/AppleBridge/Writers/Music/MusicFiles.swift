@@ -66,8 +66,9 @@ struct MusicJournaledChange: Sendable, Codable, Equatable {
     var made = false
     // The entries the last run of moves started from.
     var moving: [String]?
-    // The tries at finishing it that failed.
+    // The tries at finishing it that failed, at most one per `MusicWriteEngine.attemptSpacing`.
     var attempts = 0
+    var lastCountedFailure: Date?
 }
 
 protocol MusicChangeJournal: Sendable {

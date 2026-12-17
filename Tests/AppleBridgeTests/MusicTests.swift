@@ -1177,11 +1177,66 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         for attempt in 1...3 {
             bench.music.change { $0.failNext = (MusicScripts.addSongs, .timedOut) }
             #expect(engine.recover() == (attempt == 3), "attempt \(attempt)")
+            bench.clock.advance(MusicWriteEngine.attemptSpacing)
         }
 
         #expect(engine.dropped.value.map(\.reason.rawValue) == ["failed"])
         #expect(try MusicChangeFile(home: bench.home).pending() == nil)
         #expect(bench.music.entries(bench.mine)?.contains(d) == false)
+    }
+
+    @Test func failuresInQuickSuccessionCountAsOneTry() throws {
+        let bench = try MusicBench()
+        try bench.begin(MusicPendingChange(request: "r0", playlist: bench.mine, add: [bench.songs[3]]))
+        let engine = bench.engine()
+
+        for _ in 1...3 {
+            bench.music.change { $0.failNext = (MusicScripts.addSongs, .timedOut) }
+            #expect(!engine.recover())
+            bench.clock.advance(60)
+        }
+
+        #expect(try MusicChangeFile(home: bench.home).pending()?.attempts == 1)
+        #expect(engine.dropped.value.isEmpty)
+    }
+
+    @Test func aBusyOrStartingMusicCountsNoTry() throws {
+        let bench = try MusicBench()
+        try bench.begin(MusicPendingChange(request: "r0", playlist: bench.mine, add: [bench.songs[3]]))
+        let engine = bench.engine()
+
+        for _ in 1...3 {
+            bench.music.change { $0.scriptOutcome = .timedOut }
+            #expect(!engine.recover())
+            bench.music.change { music in
+                music.scriptOutcome = nil
+                music.running = false
+            }
+            #expect(!engine.recover())
+            bench.music.change { $0.running = true }
+            bench.clock.advance(MusicWriteEngine.attemptSpacing)
+        }
+
+        #expect(try MusicChangeFile(home: bench.home).pending()?.attempts == 0)
+        #expect(engine.dropped.value.isEmpty)
+    }
+
+    @Test func aPendingChangeIsKeptWhileTheLibraryHasShrunk() async throws {
+        let bench = try MusicBench()
+        let many = (0..<600).map { bench.music.song(0x20000 + $0, album: 7) }
+        let core = try bench.core()
+        #expect(await bench.send("/v1/music/revision", core).status == 200)
+        try bench.begin(MusicPendingChange(request: "r0", playlist: bench.mine, add: [bench.songs[3]]))
+        bench.music.change { music in
+            if let index = music.playlistIndex(bench.mine) { music.removePlaylist(index) }
+            for song in many + bench.songs.dropFirst() { music.removeFromLibrary(song) }
+        }
+        let engine = bench.engine()
+
+        #expect(!engine.recover())
+
+        #expect(engine.dropped.value.isEmpty)
+        #expect(try MusicChangeFile(home: bench.home).pending()?.change.request == "r0")
     }
 
     // MARK: Create, delete and restore

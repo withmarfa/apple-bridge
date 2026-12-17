@@ -113,8 +113,8 @@ struct MusicWriteEngine: Sendable {
         try ready()
         let id = journaled.change.playlist
         do throws(Stop) {
-            guard let state = try playlist(id, after: false) else { return drop(journaled, .deleted) }
             let catalog = try catalog()
+            guard let state = try playlist(id, after: false) else { return drop(journaled, .deleted) }
             _ = try writable(id, state, in: catalog, made: journaled.made)
             if case .some(.some(let folder)) = journaled.change.folder, folder != state.parent {
                 try folderExists(folder, in: catalog)
@@ -129,7 +129,11 @@ struct MusicWriteEngine: Sendable {
         } catch {
             // `apply` may have journaled progress since `journaled` was read.
             var failed = (try? pendingChange()) ?? journaled
-            failed.attempts += 1
+            let failedAt = now()
+            if failed.lastCountedFailure.map({ failedAt.timeIntervalSince($0) >= Self.attemptSpacing }) ?? true {
+                failed.attempts += 1
+                failed.lastCountedFailure = failedAt
+            }
             guard failed.attempts < Self.finishAttempts else { return drop(failed, .failed) }
             Log.music.error("A playlist change the bridge started earlier didn't finish; it stays to try again")
             do {
@@ -142,6 +146,8 @@ struct MusicWriteEngine: Sendable {
     }
 
     static let finishAttempts = 3
+    // Reads and writes both finish a change, so a slow Music would spend every try within minutes.
+    static let attemptSpacing: TimeInterval = 600
 
     private func pendingChange() throws(Stop) -> MusicJournaledChange? {
         do {
