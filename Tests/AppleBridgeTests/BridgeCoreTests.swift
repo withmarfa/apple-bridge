@@ -51,7 +51,8 @@ struct ErrorReply: Decodable, Equatable {
         clock: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: TimeInterval(now)) },
         defaultList: @escaping @Sendable () -> String? = { nil },
         timeZone: @escaping @Sendable () -> String = { "Europe/London" },
-        limits: LibraryService.Limits = LibraryService.Limits(), notes: NotesReader? = nil
+        limits: LibraryService.Limits = LibraryService.Limits(), notes: NotesReader? = nil,
+        voiceMemos: VoiceMemosReader? = nil
     ) -> BridgeCore {
         let messages = AvailabilityMessages(programName: "Test Bridge")
         // Without a Notes folder of its own, a core reads one that is not there, never this Mac's.
@@ -60,7 +61,11 @@ struct ErrorReply: Decodable, Equatable {
             ?? NotesReader(
                 folder: stores.appending(path: "No Notes", directoryHint: .isDirectory), messages: messages)
         return BridgeCore(
-            approvals: Approvals(home: home), reminders: .fixture(stores), notes: notes, messages: messages,
+            approvals: Approvals(home: home), reminders: .fixture(stores), notes: notes,
+            voiceMemos: voiceMemos
+                ?? VoiceMemosReader(
+                    folder: stores.appending(path: "No Voice Memos", directoryHint: .isDirectory), messages: messages),
+            messages: messages,
             nonces: nonces,
             now: clock, defaultRemindersList: defaultList, timeZone: timeZone, libraryLimits: limits)
     }

@@ -869,6 +869,9 @@ import Testing
         let remindersKey = try approvals.approve(.appleReminders)
         let core = BridgeCore(
             approvals: approvals, reminders: .fixture(try temporary.folder("Stores")), notes: fixture.reader(),
+            voiceMemos: VoiceMemosReader(
+                folder: temporary.url.appending(path: "No Voice Memos"),
+                messages: AvailabilityMessages(programName: "Test Bridge")),
             messages: AvailabilityMessages(programName: "Test Bridge"),
             notesWrites: door ? NotesWriteDoor(engine: engine(), queue: WriteQueue()) : nil,
             now: { Date(timeIntervalSince1970: TimeInterval(BridgeCoreTests.now)) })

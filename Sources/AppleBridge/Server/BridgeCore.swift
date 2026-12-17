@@ -17,6 +17,8 @@ enum Route: CaseIterable {
     case notesLibrary
     case notesRevision
     case notesFile
+    case voiceMemosLibrary
+    case voiceMemosRevision
 
     static let notesFilesPrefix = "/v1/notes/files/"
 
@@ -30,6 +32,8 @@ enum Route: CaseIterable {
         case .notesLibrary: "/v1/notes/library"
         case .notesRevision: "/v1/notes/revision"
         case .notesFile: Self.notesFilesPrefix + "{id}"
+        case .voiceMemosLibrary: "/v1/voice-memos/library"
+        case .voiceMemosRevision: "/v1/voice-memos/revision"
         }
     }
 
@@ -41,6 +45,7 @@ enum Route: CaseIterable {
         case .status: nil
         case .remindersLists, .remindersLibrary, .remindersRevision: .reminders
         case .notesAccounts, .notesLibrary, .notesRevision, .notesFile: .notes
+        case .voiceMemosLibrary, .voiceMemosRevision: .voiceMemos
         }
     }
 
@@ -65,16 +70,19 @@ final class BridgeCore: Sendable {
     let nonces: NonceCache
     let reminders: RemindersReader
     let notes: NotesReader
+    let voiceMemos: VoiceMemosReader
     let library: LibraryService
     let notesLibrary: NotesService
+    let voiceMemosLibrary: VoiceMemosService
     let writes: WriteDoor?
     let notesWrites: NotesWriteDoor?
     let messages: AvailabilityMessages
     let now: @Sendable () -> Date
 
     init(
-        approvals: Approvals, reminders: RemindersReader, notes: NotesReader, messages: AvailabilityMessages,
-        nonces: NonceCache = NonceCache(), writes: WriteDoor? = nil, notesWrites: NotesWriteDoor? = nil,
+        approvals: Approvals, reminders: RemindersReader, notes: NotesReader, voiceMemos: VoiceMemosReader,
+        messages: AvailabilityMessages, nonces: NonceCache = NonceCache(), writes: WriteDoor? = nil,
+        notesWrites: NotesWriteDoor? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         defaultRemindersList: @escaping @Sendable () -> String? = Access.defaultRemindersList,
         timeZone: @escaping @Sendable () -> String = Access.timeZone,
@@ -84,11 +92,13 @@ final class BridgeCore: Sendable {
         self.nonces = nonces
         self.reminders = reminders
         self.notes = notes
+        self.voiceMemos = voiceMemos
         self.writes = writes
         self.notesWrites = notesWrites
         self.library = LibraryService(
             reader: reminders, defaultList: defaultRemindersList, timeZone: timeZone, now: now, limits: libraryLimits)
         self.notesLibrary = NotesService(reader: notes, now: now, limits: libraryLimits)
+        self.voiceMemosLibrary = VoiceMemosService(reader: voiceMemos, now: now, limits: libraryLimits)
         self.messages = messages
         self.now = now
     }
@@ -161,6 +171,8 @@ final class BridgeCore: Sendable {
                 })
         case .notesAccounts, .notesLibrary, .notesRevision, .notesFile:
             return await answerNotes(route, path: path, target: target, caller: caller)
+        case .voiceMemosLibrary, .voiceMemosRevision:
+            return await answerVoiceMemos(route, target: target, caller: caller)
         }
     }
 
@@ -220,6 +232,29 @@ final class BridgeCore: Sendable {
         }
     }
 
+    private func answerVoiceMemos(_ route: Route, target: String, caller: Caller) async -> BridgeAnswer {
+        do throws(Unavailable) {
+            if route == .voiceMemosRevision {
+                return caller.sign(
+                    200, Answer.encode(LibraryRevision(revision: try await voiceMemosLibrary.revision())))
+            }
+            guard let token = Self.query("page", in: target) else {
+                return caller.sign(200, try await voiceMemosLibrary.firstPage(for: caller.plugin))
+            }
+            guard let page = voiceMemosLibrary.page(token, for: caller.plugin) else {
+                return caller.sign(
+                    409,
+                    Answer.errorBody(
+                        code: "snapshot_expired",
+                        message: "The bridge no longer holds that read of the library. Read it again from the start."))
+            }
+            return caller.sign(200, page)
+        } catch {
+            Log.voiceMemos.notice("Voice Memos unavailable: \(error.reason.rawValue, privacy: .public)")
+            return caller.sign(503, Answer.unavailableBody(error))
+        }
+    }
+
     private func answer(_ route: WriteRoute, method: String, body: Data, caller: Caller) async -> BridgeAnswer {
         guard method == WriteRoute.method else {
             return caller.sign(
@@ -233,7 +268,7 @@ final class BridgeCore: Sendable {
                     code: "wrong_app", message: "This plugin may reach \(caller.plugin.app.displayName) only."))
         }
         guard let writes else {
-            return caller.sign(503, Answer.unavailableBody(messages.notSupported(.reminders)))
+            return caller.sign(503, Answer.unavailableBody(messages.notWriting(.reminders)))
         }
         let answer = await writes.answer(route, body: body)
         return caller.sign(answer.status, Answer.encode(answer.body))
@@ -301,10 +336,18 @@ final class BridgeCore: Sendable {
                 capabilities: notesWrites.capabilities(installed: installed, automation: automation),
                 writeLimit: notesWrites.writeLimit(), shortcut: notesWrites.shortcut(installed: installed))
         case .voiceMemos:
-            let unavailable = messages.notSupported(app)
+            let failure: Unavailable?
+            do throws(Unavailable) {
+                _ = try await voiceMemosLibrary.revision()
+                failure = nil
+            } catch {
+                failure = error
+            }
+            let folderAccess: FolderAccess =
+                failure?.reason == .fullDiskAccess ? .denied : Access.folder(voiceMemos.folder)
             return AppStatus(
-                app: app, available: false, reason: unavailable.reason, message: unavailable.message,
-                permissions: .init(fullDiskAccess: .unknown, reminders: nil), capabilities: .none, writeLimit: nil)
+                app: app, available: failure == nil, reason: failure?.reason, message: failure?.message,
+                permissions: .init(fullDiskAccess: folderAccess, reminders: nil), capabilities: .none, writeLimit: nil)
         }
     }
 

@@ -77,10 +77,6 @@ public struct AvailabilityMessages: Sendable {
                 + "\(app.displayName), then try again.")
     }
 
-    func notSupported(_ app: BridgedApp) -> Unavailable {
-        Unavailable(.notSupported, message: "This version of the bridge can't read \(app.displayName) yet.")
-    }
-
     func notWriting(_ app: BridgedApp) -> Unavailable {
         Unavailable(.notSupported, message: "This bridge doesn't write to \(app.displayName).")
     }
