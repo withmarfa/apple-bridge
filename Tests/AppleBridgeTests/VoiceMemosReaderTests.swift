@@ -99,27 +99,36 @@ import Testing
         for (index, name) in names.enumerated() {
             try fixture.recording(key: Int64(index + 1), id: "R\(index + 1)", path: name)
         }
+        let truncated = Array(VoiceMemosFixture.movie(.m4a, transcript: words).prefix(40))
+        try fixture.recording(key: 10, id: "R10", path: "truncated.m4a")
+        try fixture.file("truncated.m4a", truncated)
+        try fixture.recording(key: 11, id: "R11", path: "mp3.m4a")
+        try fixture.file("mp3.m4a", Array("ID3".utf8) + [4, 0, 0, 0, 0, 0, 0x21] + [UInt8](repeating: 0xFF, count: 64))
+        try fixture.recording(key: 12, id: "R12", path: "future.m4a")
+        try fixture.audio("future.m4a", transcript: words, age: -3600)
         try fixture.audio("m4a.m4a", transcript: words)
         try fixture.audio("none.m4a")
         try fixture.audio("qta.qta", .qta, transcript: words)
         try fixture.audio("silent.m4a", transcript: VoiceMemosFixture.silent)
         try fixture.file("bad.m4a", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
         try fixture.file("empty.m4a", [])
-        try fixture.audio("new.m4a", transcript: words, age: 0.2)
+        let new = try fixture.audio("new.m4a", transcript: words, age: 0)
+        let modified = try #require(FileManager.default.attributesOfItem(atPath: new.path)[.modificationDate] as? Date)
         try fixture.audio("badjson.m4a", transcript: Data("not json".utf8))
         try fixture.audio("noneqta.qta", .qta)
 
-        let library = try await fixture.reader().library()
+        let library = try await fixture.reader(now: { modified.addingTimeInterval(1) }).library()
 
         func state(_ id: String) throws -> VoiceMemosTranscriptState { try recording(id, in: library).transcriptState }
         #expect(try state("R1") == .present && state("R3") == .present && state("R4") == .present)
-        #expect(try state("R2") == .none && state("R9") == .none)
-        #expect(try state("R5") == .unreadable && state("R8") == .unreadable)
+        #expect(try state("R12") == .present)
+        #expect(try state("R2") == .none && state("R9") == .none && state("R5") == .none && state("R11") == .none)
+        #expect(try state("R8") == .unreadable && state("R10") == .unreadable)
         #expect(try state("R6") == .unknown && state("R7") == .unknown)
         #expect(try recording("R1", in: library).transcript == "Spoken ")
         #expect(try recording("R3", in: library).locale == "fr-CA")
         #expect(try recording("R4", in: library).transcript == "" && recording("R4", in: library).locale == "en-US")
-        for id in ["R2", "R5", "R6", "R7", "R8", "R9"] {
+        for id in ["R2", "R5", "R6", "R7", "R8", "R9", "R10", "R11"] {
             let served = try recording(id, in: library)
             #expect(served.transcript == nil && served.locale == nil, "\(id)")
         }
@@ -205,6 +214,35 @@ import Testing
         #expect(try recording("AAAA", in: settled).transcriptState == .present)
         #expect(settled.revision != early.revision)
         #expect(try await reader.revision() == settled.revision)
+    }
+
+    @Test func aFileThatCannotBeReadIsUnknownAndReadAgainAfterAMinute() async throws {
+        try fixture.recording(key: 1, id: "AAAA", path: "a.m4a")
+        let url = try fixture.audio("a.m4a", transcript: VoiceMemosFixture.transcript(["Later"]))
+        let start = Date()
+        let clock = Mutex(start)
+        let decoded = Mutex(0)
+        var reader = fixture.reader(now: { clock.withLock { $0 } })
+        reader.afterDecode = { _ in decoded.withLock { $0 += 1 } }
+        #expect(chmod(url.path, 0o000) == 0)
+        defer { chmod(url.path, 0o600) }
+
+        let failed = try await reader.library()
+        #expect(try recording("AAAA", in: failed).transcriptState == .unknown)
+        #expect(try await reader.revision() == failed.revision)
+
+        #expect(chmod(url.path, 0o600) == 0)
+        clock.withLock { $0 = start.addingTimeInterval(30) }
+        let waiting = try await reader.library()
+        #expect(try recording("AAAA", in: waiting).transcriptState == .unknown)
+        #expect(waiting.revision == failed.revision && decoded.withLock { $0 } == 1)
+
+        clock.withLock { $0 = start.addingTimeInterval(61) }
+        let revision = try await reader.revision()
+        #expect(revision != failed.revision)
+        let retried = try await reader.library()
+        #expect(try recording("AAAA", in: retried).transcript == "Later ")
+        #expect(retried.revision == revision && decoded.withLock { $0 } == 2)
     }
 
     @Test func aFileThatChangesWhileItIsDecodedIsUnknownAndNothingOfItIsKept() async throws {
@@ -352,6 +390,21 @@ import Testing
     }
 
     // MARK: The re-read rule
+
+    @Test func aLockedDatabaseIsStoreBusyAndRetryable() async throws {
+        try fixture.recording(key: 1, id: "AAAA", path: "a.m4a")
+        try fixture.execute("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;")
+
+        let reader = fixture.reader(busyTimeout: .milliseconds(50))
+        do {
+            _ = try await reader.library()
+            Issue.record("a locked database was read")
+        } catch {
+            #expect(error.reason == .storeBusy && error.retry)
+        }
+        try fixture.execute("ROLLBACK;")
+        #expect(try await reader.library().recordings.count == 1)
+    }
 
     @Test func aDatabaseThatChangesWhileItIsReadIsReadAgainAndThenGivesUp() async throws {
         try fixture.recording(key: 1, id: "AAAA", title: "Before", path: "a.m4a")

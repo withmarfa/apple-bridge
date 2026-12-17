@@ -11,11 +11,11 @@ public struct VoiceMemosFolder: Sendable, Equatable, Codable {
 public enum VoiceMemosTranscriptState: String, Sendable, Codable {
     /// The audio file is on this Mac, settled, and holds a transcript.
     case present
-    /// The audio file is on this Mac, settled, and holds no transcript.
+    /// The audio file is on this Mac, settled, and holds no transcript, or is not a movie file.
     case none
-    /// The audio file is missing, empty or not settled, so whether a transcript exists is not known.
+    /// The audio file is missing, empty, not settled or not readable now, so whether a transcript exists is not known.
     case unknown
-    /// The audio file is settled but its header or transcript can't be decoded.
+    /// The audio file is settled and starts as a movie, but its header or transcript can't be decoded.
     case unreadable
 }
 

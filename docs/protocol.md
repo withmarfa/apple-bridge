@@ -1250,9 +1250,9 @@ The built-in folders (Favorites, Recently Deleted and Captured on Watch) aren't 
 `transcriptState` is:
 
 - `present`: the audio file is on this Mac, settled, and holds a transcript.
-- `none`: the audio file is on this Mac, settled, and holds no transcript. Voice Memos may still write one later.
-- `unknown`: the audio file is missing, empty or not settled, so whether a transcript exists isn't known. A file is settled once its modification time is more than 3 seconds ago. A file that changed while the bridge decoded it is `unknown` too.
-- `unreadable`: the audio file is settled, but its header or its transcript can't be decoded.
+- `none`: the audio file is on this Mac, settled, and holds no transcript. Voice Memos may still write one later. A file that doesn't start as an MPEG-4 or QuickTime movie, such as an MP3 stored with an `.m4a` name, can't hold Apple's transcript and is `none`.
+- `unknown`: the audio file is missing, empty or not settled, so whether a transcript exists isn't known. A file is unsettled while its modification time is within 3 seconds of now, either side. Any other file is settled, including one dated further ahead. A file that changed while the bridge decoded it is `unknown` too, and so is one the bridge couldn't read, such as with a permission refusal or a read error, which says nothing of its content. The bridge reads that file again once 60 seconds have passed.
+- `unreadable`: the audio file is settled and starts as an MPEG-4 or QuickTime movie, but its header or its transcript can't be decoded.
 
 ### What isn't served
 
@@ -1285,7 +1285,7 @@ The bridge reads the database in one read transaction, decodes the transcripts, 
 {"revision": "…"}
 ```
 
-The `revision` is a hash of the rows the library serves, the folders, and for every served recording's audio file its size and modification time, or that it is missing or not yet settled. It is the value the library serves in `revision`. It changes when a recording is added, changed, moved or deleted, when a folder changes, and when an audio file arrives, settles, goes or is replaced, which is how a transcript that Voice Memos adds later shows.
+The `revision` is a hash of the rows the library serves, the folders, and for every served recording's audio file its size and modification time, or that it is missing or not yet settled, or that the bridge couldn't read it and will read it again. It is the value the library serves in `revision`. It changes when a recording is added, changed, moved or deleted, when a folder changes, and when an audio file arrives, settles, goes or is replaced, which is how a transcript that Voice Memos adds later shows. It changes again when the 60 seconds before a file that couldn't be read is read again have passed.
 
 The bridge reads it without decoding any transcript: it reads the database and looks at the file system once for each served recording. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
 

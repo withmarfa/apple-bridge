@@ -15,6 +15,7 @@ public struct VoiceMemosReader: Sendable {
 
     static let databaseName = "CloudRecordings.db"
     static let attempts = 3
+    static let retryAfter: TimeInterval = 60
 
     /// The `Recordings` folder, which holds `CloudRecordings.db` and the audio files.
     public let folder: URL
@@ -48,7 +49,8 @@ public struct VoiceMemosReader: Sendable {
     /// read without decoding any transcript.
     public func revision() async throws(Unavailable) -> String {
         let scan = try await scan()
-        return await observe(scan).revision
+        let observed = await observe(scan)
+        return revision(of: observed, scan: scan)
     }
 
     /// The whole library: folders, and every recording with the transcript in its audio file.
@@ -59,12 +61,13 @@ public struct VoiceMemosReader: Sendable {
             let before = try await scan()
             let observed = await observe(before)
             let recordings = await decoded(observed, scan: before)
+            let revision = revision(of: observed, scan: before)
             afterRead()
             if try await scan().hash == before.hash {
                 decodes.keep(Set(observed.entries.compactMap { $0.identity.map(Self.key) }))
                 return VoiceMemosLibrary(
                     folders: before.folders.map { VoiceMemosFolder(id: $0.id, name: $0.name) }, recordings: recordings,
-                    revision: observed.revision)
+                    revision: revision)
             }
         }
         Log.voiceMemos.notice("Voice Memos kept changing while the library was read")
@@ -82,7 +85,6 @@ public struct VoiceMemosReader: Sendable {
 
     struct Observed {
         let entries: [Entry]
-        let revision: String
     }
 
     // The served recordings, sorted by id, each with the state of its file now.
@@ -96,18 +98,23 @@ public struct VoiceMemosReader: Sendable {
                 let identity = url.flatMap(NotesFiles.Identity.init)
                 let entry = Entry(
                     recording: recording, url: url, identity: identity,
-                    settled: identity.map { clock.timeIntervalSince($0.modifiedDate) > settle } ?? false)
+                    settled: identity.map { abs(clock.timeIntervalSince($0.modifiedDate)) > settle } ?? false)
                 if let held = chosen[recording.id], !Self.prefers(entry, over: held) { continue }
                 chosen[recording.id] = entry
             }
-            let entries = chosen.values.sorted { $0.recording.id < $1.recording.id }
-            let revision = Canonical.hash([
-                "files": entries.map { [$0.recording.id, Self.token($0)] },
-                "folders": scan.folders.map(\.fingerprint), "format": VoiceMemosScan.format,
-                "recordings": entries.map(\.recording.fingerprint),
-            ])
-            return Observed(entries: entries, revision: revision)
+            return Observed(entries: chosen.values.sorted { $0.recording.id < $1.recording.id })
         }
+    }
+
+    // A file that failed to read counts in the revision until its retry time passes, so the revision moves
+    // when the bridge will read the file again.
+    private func revision(of observed: Observed, scan: VoiceMemosScan) -> String {
+        let failing = decodes.failing(at: now())
+        return Canonical.hash([
+            "files": observed.entries.map { [$0.recording.id, Self.token($0, failing: failing)] },
+            "folders": scan.folders.map(\.fingerprint), "format": VoiceMemosScan.format,
+            "recordings": observed.entries.map(\.recording.fingerprint),
+        ])
     }
 
     // A duplicate id is served once: the row with a settled file, then the highest `Z_PK`.
@@ -116,9 +123,11 @@ public struct VoiceMemosReader: Sendable {
         return entry.recording.key > held.recording.key
     }
 
-    private static func token(_ entry: Entry) -> String {
+    private static func token(_ entry: Entry, failing: Set<String>) -> String {
         guard let identity = entry.identity else { return "-" }
-        return entry.settled ? "\(identity.size)|\(identity.modified)" : "u"
+        guard entry.settled else { return "u" }
+        let token = "\(identity.size)|\(identity.modified)"
+        return failing.contains(key(identity)) ? "f|" + token : token
     }
 
     static func key(_ identity: NotesFiles.Identity) -> String {
@@ -168,17 +177,23 @@ public struct VoiceMemosReader: Sendable {
         let key = Self.key(identity)
         var result = decodes.value(for: key)
         if result == nil {
+            if decodes.failing(at: now()).contains(key) { return (.unknown, nil, nil) }
             let fresh = VoiceMemosTranscripts.decode(url)
             afterDecode(entry.recording.id)
             // A file that changed while it was decoded has not settled, and nothing of the decode is kept.
             guard NotesFiles.Identity(url) == identity else { return (.unknown, nil, nil) }
-            if fresh != .failed { decodes.store(fresh, for: key) }
+            if fresh == .failed {
+                decodes.fail(key, until: now().addingTimeInterval(Self.retryAfter))
+            } else {
+                decodes.store(fresh, for: key)
+            }
             result = fresh
         }
         switch result {
         case .present(let text, let locale): return (.present, text, locale)
         case .noTranscript: return (.none, nil, nil)
-        case .unreadable, .failed, nil: return (.unreadable, nil, nil)
+        case .unreadable: return (.unreadable, nil, nil)
+        case .failed, nil: return (.unknown, nil, nil)
         }
     }
 
@@ -228,9 +243,21 @@ public struct VoiceMemosReader: Sendable {
 }
 
 // What decoding each audio file found, kept against the file's path, size, modification time and inode,
-// so an unchanged file is decoded once.
+// so an unchanged file is decoded once, and the files that could not be read until when they are tried again.
 final class VoiceMemosDecodes: Sendable {
     private let known = Mutex<[String: VoiceMemosTranscripts.Decoded]>([:])
+    private let failed = Mutex<[String: Date]>([:])
+
+    func fail(_ key: String, until retry: Date) {
+        failed.withLock { $0[key] = retry }
+    }
+
+    func failing(at moment: Date) -> Set<String> {
+        failed.withLock { failed in
+            failed = failed.filter { $0.value > moment }
+            return Set(failed.keys)
+        }
+    }
 
     func value(for key: String) -> VoiceMemosTranscripts.Decoded? {
         known.withLock { $0[key] }
@@ -242,5 +269,6 @@ final class VoiceMemosDecodes: Sendable {
 
     func keep(_ keys: Set<String>) {
         known.withLock { known in known = known.filter { keys.contains($0.key) } }
+        failed.withLock { failed in failed = failed.filter { keys.contains($0.key) } }
     }
 }
