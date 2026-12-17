@@ -1679,7 +1679,7 @@ A library of about 15,000 songs and 4,000 albums is about 11 MB in three pages. 
 
 The `revision` is a hash of the `account` and every item the library serves. It is the value the library serves in `revision`. It changes when anything the library serves changes, including new artwork, which changes an album's `artwork`, except a song's `playCount`, `lastPlayed`, `skipCount` and `lastSkipped`: a play or a skip doesn't change it, so playing music doesn't start a client's read. Every library read serves those fields as Music holds them then, so a client that reads on a schedule gets them at its next read.
 
-Computing it reads the whole library, about 3 seconds for 15,000 songs, and hashes artwork as a library read does, so the bridge keeps the last one and answers it at once until something may have changed: iTunesLibrary announces a change to the library, the bridge writes to Music, or 15 minutes have passed. A change that Music doesn't announce shows within those 15 minutes. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
+Computing it reads the whole library, about 3 seconds for 15,000 songs, and hashes artwork as a library read does, so the bridge keeps the last one and answers it at once until something may have changed: iTunesLibrary announces a change to the library, the bridge writes to Music, or 15 minutes have passed. A change that Music doesn't announce shows within those 15 minutes, except artwork that changes with no new modification date, which shows within 24 reads. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
 
 ## Music artwork
 

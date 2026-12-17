@@ -5,7 +5,7 @@ import Synchronization
 // Serves the Music library in pages of one snapshot, and its revision from the last read until the library
 // changes.
 final class MusicService: Sendable {
-    // A change that posts no notification shows in the revision within this.
+    // A change that posts no notification shows in the revision within this, apart from artwork `artworkSample` covers.
     static let fullPass: TimeInterval = 15 * 60
 
     private struct Snapshot {
