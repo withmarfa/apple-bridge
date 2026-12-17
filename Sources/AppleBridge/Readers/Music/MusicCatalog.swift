@@ -75,7 +75,7 @@ struct MusicCatalog: Sendable, Equatable {
 }
 
 // Reads iTunesLibrary, which Apple's library agent serves with Music closed. Keeps only the items whose artwork a
-// read is told to keep.
+// read is told to keep, and the library they load it through.
 final class SystemMusicCatalog: Sendable {
     static let shared = SystemMusicCatalog()
     // Private on ITLibPlaylist: a playlist published to Apple Music has one, checked on macOS 27 only.
@@ -98,8 +98,10 @@ final class SystemMusicCatalog: Sendable {
         }
     }
 
-    // ITLibMediaItem isn't Sendable; every use of one is under this lock.
+    // ITLibrary and ITLibMediaItem aren't Sendable; every use of one is under this lock.
     private final class Items: @unchecked Sendable {
+        // An item loads no artwork once its library is released (macOS 27, `.lazyLoadData`).
+        var library: ITLibrary?
         var artwork: [String: ITLibMediaItem] = [:]
     }
 
@@ -154,7 +156,12 @@ final class SystemMusicCatalog: Sendable {
                         published: Self.published(
                             readable ? playlist.value(forKey: "globalID") : nil, readable: readable)))
             }
-            if keepingArtwork { held.withLock { $0.artwork = artwork } }
+            if keepingArtwork {
+                held.withLock {
+                    $0.library = library
+                    $0.artwork = artwork
+                }
+            }
             return MusicCatalog(items: items, library: libraryIDs, playlists: playlists)
         }
     }
