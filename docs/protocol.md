@@ -1664,7 +1664,7 @@ Every `id` is Music's persistent ID for the item: 16 uppercase hexadecimal digit
 
 The first request reads the library and keeps it as a snapshot for 120 seconds, one for each plugin. The bridge fills each page in order with folders, then playlists, then albums, then songs, up to 4 MiB of items, or one item that is larger than that, so a kind can start on one page and end on another. A request with a `page` from `next` answers that page of the snapshot, and one for a snapshot the bridge no longer holds, or a `page` it never gave, is `409 snapshot_expired`. The `account` and the `revision` come on every page.
 
-A library of about 15,000 songs and 4,000 albums is about 11 MB in three pages. On an M4 Mac mini, the first read after the bridge starts takes about 7 seconds, since it hashes about 490 MB of artwork, and later reads take about 3.5 seconds. The later pages answer at once from the snapshot.
+A library of about 15,000 songs and 4,000 albums is about 11 MB in three pages. On an M4 Mac mini, the first read after the bridge starts takes about 7 seconds, since it hashes about 490 MB of artwork, and later reads take about 3.5 seconds, except that a read more than 15 minutes after the artwork was last hashed hashes all of it again. The later pages answer at once from the snapshot.
 
 ## Music revision
 
@@ -1676,7 +1676,7 @@ A library of about 15,000 songs and 4,000 albums is about 11 MB in three pages. 
 
 The `revision` is a hash of the `account` and every item the library serves. It is the value the library serves in `revision`. It changes when anything the library serves changes, including a play, which changes a song's `playCount` and `lastPlayed`, and new artwork, which changes an album's `artwork`.
 
-Computing it reads the whole library, about 3 seconds for 15,000 songs, and hashes the artwork of each song whose modification date has changed, so the bridge keeps the last one and answers it at once until something may have changed: iTunesLibrary announces a change to the library, the bridge writes to Music, or 15 minutes have passed. A change that Music doesn't announce shows within those 15 minutes. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
+Computing it reads the whole library, about 3 seconds for 15,000 songs, and hashes the artwork of each song whose modification date has changed, and all artwork again once 15 minutes have passed, so the bridge keeps the last one and answers it at once until something may have changed: iTunesLibrary announces a change to the library, the bridge writes to Music, or 15 minutes have passed. A change that Music doesn't announce shows within those 15 minutes. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
 
 ## Music artwork
 
@@ -1703,7 +1703,7 @@ A `playlist` in an answer is a playlist exactly as `GET /v1/music/library` serve
 - **Read-only playlists are never written:** a Smart Playlist, an Apple Music playlist, a folder, a playlist that is or may be published to Apple Music, and one that holds an item other than a song or a music video. See `readOnly` in [Music playlist fields](#music-playlist-fields). The bridge checks this against Music as it is when the write runs, not against the snapshot.
 - **A song is added only from the library.** A song that is only in a playlist is refused with `song_not_in_library`. The bridge adds no song to the library and deletes none from it.
 - **Every write is read back twice,** at once and again 3 seconds later, since Music can undo a change a moment after it shows it (Music 1.7). `applied` is `true` only when both reads show the whole write.
-- **A change that was cut short is finished first.** Before it changes a playlist, the bridge records the change in `music-journal.json`, and clears it once Music holds the change. If the bridge stops in between, as when the Mac restarts, it finishes the change when it starts again, before any other Music write. Until then, every Music read and write is `503 unavailable` with the reason `music_writing`.
+- **A change that was cut short is finished first.** Before it changes a playlist, the bridge records the change in `music-journal.json`, and clears it once Music holds the change. If the bridge stops in between, as when the Mac restarts, it finishes the change when it starts again, before any other Music write. Until then, every Music read is `503 unavailable` with the reason `music_writing`, and a Music write first finishes the change.
 
 ### The order of the Music checks
 
