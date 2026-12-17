@@ -4,6 +4,7 @@ enum JournalKind: String, Sendable, Codable {
     case reminder
     case list
     case note
+    case playlist
 }
 
 struct JournalEntry: Sendable, Equatable {

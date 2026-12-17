@@ -22,7 +22,8 @@ final class BridgeModel {
     private(set) var notesDescription = "Checking…"
     private(set) var approvedPlugins: [BridgePlugin] = []
     private(set) var opensAtLogin = false
-    private(set) var notesControl: NotesAutomation = .unknown
+    private(set) var notesControl: AutomationAccess = .unknown
+    private(set) var musicControl: AutomationAccess = .unknown
     private(set) var shortcutInstalled: Bool?
     private(set) var shortcutProblem: String?
 
@@ -74,8 +75,12 @@ final class BridgeModel {
         }
     }
 
-    var notesControlDescription: String {
-        switch notesControl {
+    var notesControlDescription: String { Self.describe(notesControl) }
+
+    var musicControlDescription: String { Self.describe(musicControl) }
+
+    private static func describe(_ control: AutomationAccess) -> String {
+        switch control {
         case .granted: "On"
         case .denied: "Off"
         case .notDetermined: "Not Requested"
@@ -138,6 +143,12 @@ final class BridgeModel {
         }
     }
 
+    func allowControlOfMusic() {
+        Task {
+            musicControl = await Task.detached { MusicAccess.system.control(ask: true) }.value
+        }
+    }
+
     // Shortcuts refuses a shortcut that holds an action it doesn't offer, so the bridge checks its unsigned copy
     // first and opens the signed one, which Shortcuts offers to add.
     func addNotesShortcut() {
@@ -189,7 +200,8 @@ final class BridgeModel {
         serverState = .starting
         let server = BridgeServer(
             configuration: BridgeConfiguration(
-                home: home, port: port, programName: programName, notesWriting: .system),
+                home: home, port: port, programName: programName, notesWriting: .system,
+                musicAccess: .system),
             onStateChange: { [weak self] state in
                 Task { @MainActor in self?.serverState = state }
             })
@@ -208,13 +220,14 @@ final class BridgeModel {
         let checksShortcut = refreshes % 6 == 0
         refreshes += 1
         Task {
-            let (control, installed) = await Task.detached {
+            let (control, music, installed) = await Task.detached {
                 (
-                    NotesWriting.system.control(ask: false),
+                    NotesWriting.system.control(ask: false), MusicAccess.system.control(ask: false),
                     checksShortcut ? NotesWriting.system.shortcutInstalled() : nil
                 )
             }.value
             notesControl = control
+            musicControl = music
             if checksShortcut { shortcutInstalled = installed }
         }
         if checkingStoresOnChange, previous != (fullDiskAccess, remindersAccess, notesAccess) { checkStores() }

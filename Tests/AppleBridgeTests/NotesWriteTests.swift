@@ -658,7 +658,7 @@ import Testing
             ])
     }
 
-    @Test func aMoveWithoutControlOfNotesAnswersNotesAutomation() async throws {
+    @Test func aMoveWithoutControlOfNotesAnswersAutomationAccess() async throws {
         try fake.note("NOTE-1", title: "Plan", in: workKey)
         fake.automation = .denied
         let answer = await perform(

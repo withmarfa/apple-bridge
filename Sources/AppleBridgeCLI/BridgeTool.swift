@@ -21,11 +21,15 @@ struct BridgeTool: Sendable {
                              Let the plugin write only these lists.
           limit apple-notes --folders <id>...
                              Let the plugin write only these folders.
+          limit apple-music --playlists <id>...
+                             Let the plugin write only these playlists.
           limit <plugin> --clear
-                             Let the plugin write every list or folder that isn't shared.
+                             Let the plugin write every list, folder or playlist it may change.
           limit <plugin>     Show the plugin's write limit.
           test reminders     Run the running bridge's self-test of every Reminders write.
           test notes         Run the running bridge's self-test of every Notes write.
+          test music         Run the running bridge's self-test of every Music write.
+          accept music       Serve the Music library at its size now, after songs were removed on purpose.
           serve              Run the bridge in this terminal until it is stopped.
 
         Plugins: \(BridgePlugin.allCases.map(\.rawValue).joined(separator: ", "))
@@ -56,6 +60,8 @@ struct BridgeTool: Sendable {
         case ("limit", 1...): return limit(operands)
         case ("test", 1) where operands[0] == "reminders": return await selfTest(.reminders)
         case ("test", 1) where operands[0] == "notes": return await selfTest(.notes)
+        case ("test", 1) where operands[0] == "music": return await selfTest(.music)
+        case ("accept", 1) where operands[0] == "music": return acceptMusic()
         case ("help", 0), ("--help", 0), ("-h", 0):
             output(Self.usage)
             return .success
@@ -117,6 +123,17 @@ struct BridgeTool: Sendable {
             output("\(plugin.rawValue)\t\(plugin.app.displayName)\t\(state)\n")
         }
         return .success
+    }
+
+    private func acceptMusic() -> Exit {
+        do {
+            try MusicBaseline.forget(in: home)
+            errors("The bridge serves the Music library at the size its next read finds.\n")
+            return .success
+        } catch {
+            errors("apple-bridge: \(error)\n")
+            return .failure
+        }
     }
 
     private func showPort() -> Exit {
@@ -206,9 +223,17 @@ struct BridgeTool: Sendable {
         }
         var line = "\(status.app.displayName) \(status.available ? "available" : "unavailable")"
         if let message = status.message { line += ". \(message)" }
-        line += "\n  Full Disk Access: \(status.permissions.fullDiskAccess.rawValue)"
-        if let reminders = status.permissions.reminders { line += "; Reminders access: \(reminders.rawValue)" }
-        if let automation = status.permissions.automation { line += "; control of Notes: \(automation.rawValue)" }
+        var permissions: [String] = []
+        if let folders = status.permissions.fullDiskAccess {
+            permissions.append("Full Disk Access: \(folders.rawValue)")
+        }
+        if let reminders = status.permissions.reminders {
+            permissions.append("Reminders access: \(reminders.rawValue)")
+        }
+        if let automation = status.permissions.automation {
+            permissions.append("control of \(status.app.displayName): \(automation.rawValue)")
+        }
+        line += "\n  " + permissions.joined(separator: "; ")
         if let shortcut = status.shortcut {
             line += "\n  Shortcut \"\(shortcut.name)\": \(shortcut.installed ? "added" : "not added")"
             if shortcut.installed { line += shortcut.hasRun ? ", has run" : ", hasn't run yet" }
@@ -218,7 +243,9 @@ struct BridgeTool: Sendable {
             line += "\n  Writes \(name): \(status.capabilities[name] == true ? "on" : "off")\(message)"
         }
         if let limit = status.writeLimit {
-            let held = limit.folders.map { "\($0.count) folders" } ?? limit.lists.map { "\($0.count) lists" } ?? "none"
+            let held =
+                limit.folders.map { "\($0.count) folders" } ?? limit.lists.map { "\($0.count) lists" }
+                ?? limit.playlists.map { "\($0.count) playlists" } ?? "none"
             let shown = limit.readable ? held : "can't be read, so every write is refused"
             line += "\n  Write limit: \(shown), \(limit.refused) refused"
         }
@@ -228,12 +255,18 @@ struct BridgeTool: Sendable {
 
     private func limit(_ operands: [String]) -> Exit {
         guard let plugin = plugin(named: operands[0]) else { return .usage }
-        let (option, noun, form): (String, String, String)
+        let (option, noun, form, open): (String, String, String, String)
         switch plugin.app {
-        case .reminders: (option, noun, form) = ("--lists", "lists", "an uppercase UUID")
-        case .notes: (option, noun, form) = ("--folders", "folders", "an identifier")
+        case .reminders: (option, noun, form, open) = ("--lists", "lists", "an uppercase UUID", "that isn't shared")
+        case .notes: (option, noun, form, open) = ("--folders", "folders", "an identifier", "that isn't shared")
+        case .music:
+            (option, noun, form, open) = (
+                "--playlists", "playlists", "a persistent ID of 16 hexadecimal digits", "that isn't read only"
+            )
         case .voiceMemos:
-            errors("apple-bridge: only apple-reminders and apple-notes write, so only they take a write limit.\n")
+            errors(
+                "apple-bridge: only apple-reminders, apple-notes and apple-music write, so only they take a write "
+                    + "limit.\n")
             return .usage
         }
         let limits = WriteLimits(home: home)
@@ -245,11 +278,11 @@ struct BridgeTool: Sendable {
                     output(held.sorted().joined(separator: "\n") + (held.isEmpty ? "" : "\n"))
                     errors("\(plugin.rawValue) may write \(held.count) \(noun).\n")
                 } else {
-                    errors("\(plugin.rawValue) may write every one of its \(noun) that isn't shared.\n")
+                    errors("\(plugin.rawValue) may write every one of its \(noun) \(open).\n")
                 }
             case "--clear" where options.count == 1:
                 try limits.set(nil, for: plugin)
-                errors("\(plugin.rawValue) may now write every one of its \(noun) that isn't shared.\n")
+                errors("\(plugin.rawValue) may now write every one of its \(noun) \(open).\n")
             case option where options.count > 1:
                 let held = Array(options.dropFirst())
                 guard held.allSatisfy({ WriteLimits.isIdentifier($0, for: plugin) }) else {
@@ -277,8 +310,13 @@ struct BridgeTool: Sendable {
             errors("apple-bridge: \(error)\n")
             return .failure
         }
-        let minutes = app == .notes ? 5 : 3
+        let minutes = app == .reminders ? 3 : 5
         switch app {
+        case .music:
+            errors(
+                "Asked the running bridge for its self-test of Music. It makes a playlist and a folder whose names "
+                    + "start with \"Apple Bridge self-test\", changes only them, and deletes them after. It changes "
+                    + "one song's rating and sets it back.\n")
         case .notes:
             errors(
                 "Asked the running bridge for its self-test of Notes. It makes two folders whose names start with "
@@ -321,7 +359,8 @@ struct BridgeTool: Sendable {
         let errors = self.errors
         let server = BridgeServer(
             configuration: BridgeConfiguration(
-                home: home, port: port, programName: "the app that runs apple-bridge", notesWriting: .system),
+                home: home, port: port, programName: "the app that runs apple-bridge", notesWriting: .system,
+                musicAccess: .system),
             onStateChange: { state in
                 switch state {
                 case .running(let port): errors("Serving on 127.0.0.1:\(port). Press Control-C to stop.\n")

@@ -44,7 +44,10 @@ targets:
         INFOPLIST_KEY_NSRemindersFullAccessUsageDescription: >-
           Apple Bridge reads your reminders for the Marfa plugins you approve.
         INFOPLIST_KEY_NSAppleEventsUsageDescription: >-
-          Apple Bridge moves, deletes, and restores notes for the Marfa plugins you approve.
+          Apple Bridge moves, deletes, and restores notes, and changes playlists and songs in Music, for the Marfa
+          plugins you approve.
+        INFOPLIST_KEY_NSAppleMusicUsageDescription: >-
+          Apple Bridge reads your music library for the Marfa plugins you approve.
   apple-bridge:
     type: tool
     platform: macOS

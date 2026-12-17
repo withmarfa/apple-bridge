@@ -3,8 +3,8 @@ import Testing
 
 @testable import AppleBridge
 
-// Reads this Mac's own Reminders store and Voice Memos library, so it runs only when asked and only from a
-// terminal that has Full Disk Access. It prints counts and kinds, never a name.
+// Reads this Mac's own Reminders store, Voice Memos library and Music library, so it runs only when asked and only
+// from a terminal that has Full Disk Access and may control Music. It prints counts and kinds, never a name.
 //
 //     APPLE_BRIDGE_REAL_STORE=1 swift test --filter RealStoreTests
 //
@@ -155,6 +155,85 @@ struct RealStoreTests {
             "Real Voice Memos:",
             counts.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
         Self.compare(counts, among: ["recordings", "folders"])
+    }
+
+    @Test func theMusicReaderReadsTheRealLibrary() async throws {
+        let messages = AvailabilityMessages(programName: "the test runner")
+        let reader = MusicReader(access: .system, messages: messages)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let (library, catalog) = try reader.library(artwork: { _ in nil })
+        let read = clock.now - start
+
+        let temporary = try TemporaryFolder()
+        let service = MusicService(
+            reader: reader, pending: MemoryChangeJournal(),
+            baseline: MusicBaselineFile(home: BridgeHome(folder: try temporary.folder("Home"))), now: { Date() })
+        let pagesStart = clock.now
+        let first = try await service.firstPage(for: .appleMusic)
+        var sizes: [Int] = []
+        var artwork: [(album: String, size: Int64, sha256: String)] = []
+        var page: Data? = first
+        while let body = page {
+            sizes.append(body.count)
+            let answer = try JSONDecoder().decode(JSONValue.self, from: body).object
+            for album in answer?["albums"]?.array ?? [] {
+                guard let fields = album.object, let picture = fields["artwork"]?.object,
+                    case .integer(let size) = picture["size"], let sha256 = picture["sha256"]?.string,
+                    let id = fields["id"]?.string
+                else { continue }
+                artwork.append((id, size, sha256))
+            }
+            page = answer?["next"]?.string.flatMap { service.page($0, for: .appleMusic) }
+        }
+        let paged = clock.now - pagesStart
+        let cachedStart = clock.now
+        let revision = try await service.revision()
+        let cached = clock.now - cachedStart
+        service.libraryChanged()
+        let fullStart = clock.now
+        #expect(try await service.revision() == revision)
+        let full = clock.now - fullStart
+        // The largest artwork, read back in ranges as a plugin reads it, matches its size and hash.
+        let largest = try #require(artwork.max { $0.size < $1.size })
+        var bytes = Data()
+        while case .bytes(let range) = try await service.artwork(
+            album: largest.album, offset: Int64(bytes.count), length: NotesFiles.maximumRange), !range.isEmpty
+        {
+            bytes.append(range)
+        }
+        #expect(Int64(bytes.count) == largest.size && BridgeSignature.sha256Hex(bytes) == largest.sha256)
+
+        let playlists = Set(library.playlists.map(\.id))
+        #expect(library.songs.allSatisfy { !$0.id.isEmpty })
+        let songs = Set(library.songs.map(\.id))
+        #expect(library.playlists.allSatisfy { $0.entries.allSatisfy(songs.contains) })
+        #expect(library.folders.allSatisfy { folder in !playlists.contains(folder.id) })
+        #expect(MusicBaseline.songs(in: catalog) == MusicBaseline(library).songs, "a write counts as a read does")
+        let counts: [String: Int] = [
+            "songs": library.songs.count,
+            "librarySongs": library.songs.filter(\.inLibrary).count,
+            "albums": library.albums.count,
+            "playlists": library.playlists.count,
+            "writable": library.playlists.filter { $0.readOnly == nil }.count,
+            "smart": library.playlists.filter { $0.kind == "smart" }.count,
+            "appleMusic": library.playlists.filter { $0.kind == "apple_music" }.count,
+            "published": library.playlists.filter { $0.published == true }.count,
+            "folders": library.folders.count,
+            "catalogItems": catalog.items.count,
+            "pages": sizes.count,
+            "albumsWithArtwork": artwork.count,
+            "artworkBytes": Int(artwork.reduce(0) { $0 + $1.size }),
+            "largestArtwork": Int(largest.size),
+        ]
+        print(
+            "Real Music:", counts.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
+        print(
+            "Real Music timings: read without artwork \(read), every page with artwork hashed \(paged),",
+            "cached revision \(cached),",
+            "full revision with artwork hashes kept \(full);",
+            "page bytes \(sizes)")
+        Self.compare(counts, among: ["songs", "albums", "playlists", "folders"])
     }
 
     // Checks the counts `APPLE_BRIDGE_REAL_STORE_EXPECT` names among those this test prints.
