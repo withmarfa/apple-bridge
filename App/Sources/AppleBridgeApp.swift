@@ -67,6 +67,18 @@ struct BridgeMenu: View {
         }
 
         Divider()
+        Section("Music") {
+            switch bridge.musicControl {
+            case .granted:
+                Text("Control of Music: \(bridge.musicControlDescription)")
+            case .denied:
+                Button("Control of Music: \(bridge.musicControlDescription)") { bridge.openPrivacyPane(.automation) }
+            case .notDetermined, .unknown:
+                Button("Allow Control of Music…") { bridge.allowControlOfMusic() }
+            }
+        }
+
+        Divider()
         Section("Approved Plugins") {
             if bridge.approvedPlugins.isEmpty {
                 Text("None")

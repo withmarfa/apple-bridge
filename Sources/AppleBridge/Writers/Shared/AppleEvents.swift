@@ -1,0 +1,121 @@
+import AppKit
+import CoreServices
+import Foundation
+import Synchronization
+
+/// Whether the bridge may send Apple events to an app.
+public enum AutomationAccess: String, Sendable, Codable {
+    case granted
+    case denied
+    case notDetermined
+    /// The app isn't running, so macOS can't tell.
+    case unknown
+}
+
+enum ScriptOutcome: Sendable, Equatable {
+    case finished(String)
+    // The script's error number, when it gave one, such as -1743 when macOS refuses the Apple event.
+    case failed(Int?)
+    case timedOut
+}
+
+// Scripts, apps and their Automation permission on this Mac.
+enum AppleEvents {
+    static let notPermitted = -1743
+    static let timedOut = -1712
+    static let noSuchObject = -1728
+
+    // A script's values always come as arguments, never inside its source.
+    static func runScript(
+        source: String, arguments: [String], timeout: Duration, javaScript: Bool = false
+    ) -> ScriptOutcome {
+        let language = javaScript ? ["-l", "JavaScript"] : []
+        let result = run("/usr/bin/osascript", language + ["-"] + arguments, input: Data(source.utf8), timeout: timeout)
+        guard let status = result.status else { return .timedOut }
+        guard status == 0 else { return .failed(errorNumber(in: result.errors)) }
+        return .finished(result.output.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    static func isRunning(_ bundleIdentifier: String) -> Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty
+    }
+
+    static func launch(_ bundleIdentifier: String) {
+        _ = run("/usr/bin/open", ["-g", "-j", "-b", bundleIdentifier], input: nil, timeout: .seconds(10))
+    }
+
+    // With `ask`, macOS shows its Automation prompt and this waits for the answer.
+    static func automation(of bundleIdentifier: String, ask: Bool) -> AutomationAccess {
+        let target = NSAppleEventDescriptor(bundleIdentifier: bundleIdentifier)
+        let status = withExtendedLifetime(target) { () -> OSStatus in
+            guard let descriptor = target.aeDesc else { return OSStatus(procNotFound) }
+            return AEDeterminePermissionToAutomateTarget(
+                descriptor, AEEventClass(typeWildCard), AEEventID(typeWildCard), ask)
+        }
+        switch status {
+        case noErr: return .granted
+        case OSStatus(errAEEventNotPermitted): return .denied
+        case OSStatus(errAEEventWouldRequireUserConsent): return .notDetermined
+        default: return .unknown
+        }
+    }
+
+    static func errorNumber(in errors: String) -> Int? {
+        guard let close = errors.lastIndex(of: ")"), let open = errors[..<close].lastIndex(of: "(") else {
+            return nil
+        }
+        return Int(errors[errors.index(after: open)..<close])
+    }
+
+    struct Result {
+        // `nil` when the program didn't finish in time and was stopped.
+        let status: Int32?
+        let output: String
+        let errors: String
+    }
+
+    static func run(_ path: String, _ arguments: [String], input: Data?, timeout: Duration) -> Result {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        let output = Pipe()
+        let errors = Pipe()
+        let feed = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        process.standardInput = input == nil ? FileHandle.nullDevice : feed
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        do {
+            try process.run()
+        } catch {
+            Log.writes.error("The bridge couldn't start \(path, privacy: .public)")
+            return Result(status: -1, output: "", errors: "")
+        }
+        if let input {
+            try? feed.fileHandleForWriting.write(contentsOf: input)
+            try? feed.fileHandleForWriting.close()
+        }
+        let collected = Mutex((Data(), Data()))
+        let reading = DispatchGroup()
+        for (index, pipe) in [output, errors].enumerated() {
+            reading.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                collected.withLock { if index == 0 { $0.0 = data } else { $0.1 = data } }
+                reading.leave()
+            }
+        }
+        guard finished.wait(timeout: .now() + timeout / .seconds(1)) == .success else {
+            process.terminate()
+            finished.wait()
+            reading.wait()
+            return Result(status: nil, output: "", errors: "")
+        }
+        reading.wait()
+        let (out, err) = collected.withLock { $0 }
+        return Result(
+            status: process.terminationStatus, output: String(decoding: out, as: UTF8.self),
+            errors: String(decoding: err, as: UTF8.self))
+    }
+}

@@ -76,13 +76,14 @@ final class BridgeCore: Sendable {
     let voiceMemosLibrary: VoiceMemosService
     let writes: WriteDoor?
     let notesWrites: NotesWriteDoor?
+    let music: MusicDoor?
     let messages: AvailabilityMessages
     let now: @Sendable () -> Date
 
     init(
         approvals: Approvals, reminders: RemindersReader, notes: NotesReader, voiceMemos: VoiceMemosReader,
         messages: AvailabilityMessages, nonces: NonceCache = NonceCache(), writes: WriteDoor? = nil,
-        notesWrites: NotesWriteDoor? = nil,
+        notesWrites: NotesWriteDoor? = nil, music: MusicDoor? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         defaultRemindersList: @escaping @Sendable () -> String? = Access.defaultRemindersList,
         timeZone: @escaping @Sendable () -> String = Access.timeZone,
@@ -95,6 +96,7 @@ final class BridgeCore: Sendable {
         self.voiceMemos = voiceMemos
         self.writes = writes
         self.notesWrites = notesWrites
+        self.music = music
         self.library = LibraryService(
             reader: reminders, defaultList: defaultRemindersList, timeZone: timeZone, now: now, limits: libraryLimits)
         self.notesLibrary = NotesService(reader: notes, now: now, limits: libraryLimits)
@@ -127,6 +129,18 @@ final class BridgeCore: Sendable {
         }
         if let write = NotesWriteRoute.matching(path: path) {
             return await answer(write, method: method, body: body, caller: caller)
+        }
+        if let route = MusicRoute.matching(path: path) {
+            guard caller.plugin.app == .music else {
+                Log.auth.notice("Refused \(caller.plugin.rawValue, privacy: .public) on another app's route")
+                return caller.sign(
+                    403,
+                    Answer.errorBody(
+                        code: "wrong_app", message: "This plugin may reach \(caller.plugin.app.displayName) only."))
+            }
+            guard let music else { return caller.sign(503, Answer.unavailableBody(messages.notWriting(.music))) }
+            let reply = await music.answer(route, method: method, target: target, body: body, plugin: caller.plugin)
+            return caller.sign(reply.status, reply.body, contentType: reply.contentType)
         }
         guard let route = Route.matching(path: path) else {
             return caller.sign(404, Answer.errorBody(code: "not_found", message: "The bridge has no such route."))
@@ -348,6 +362,30 @@ final class BridgeCore: Sendable {
             return AppStatus(
                 app: app, available: failure == nil, reason: failure?.reason, message: failure?.message,
                 permissions: .init(fullDiskAccess: folderAccess, reminders: nil), capabilities: .none, writeLimit: nil)
+        case .music:
+            guard let music else {
+                let unavailable = messages.notWriting(.music)
+                return AppStatus(
+                    app: app, available: false, reason: unavailable.reason, message: unavailable.message,
+                    permissions: .init(fullDiskAccess: nil, reminders: nil), capabilities: .none, writeLimit: nil)
+            }
+            let failure: Unavailable?
+            do throws(Unavailable) {
+                _ = try await music.revision()
+                failure = nil
+            } catch {
+                failure = error
+            }
+            let access = music.access
+            let automation = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: access.isRunning() ? access.automation(false) : .unknown)
+                }
+            }
+            return AppStatus(
+                app: app, available: failure == nil, reason: failure?.reason, message: failure?.message,
+                permissions: .init(fullDiskAccess: nil, reminders: nil, automation: automation),
+                capabilities: music.capabilities(automation: automation), writeLimit: music.writeLimit())
         }
     }
 
@@ -374,7 +412,7 @@ final class BridgeCore: Sendable {
         return Int64(text)
     }
 
-    private static func query(_ name: String, in target: String) -> String? {
+    static func query(_ name: String, in target: String) -> String? {
         guard let start = target.firstIndex(of: "?") else { return nil }
         for item in target[target.index(after: start)...].split(separator: "&") {
             let parts = item.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)

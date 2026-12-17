@@ -48,10 +48,11 @@ struct Hello: Codable, Equatable {
 /// What the bridge can tell a plugin about its app, from `GET /v1/status`.
 public struct AppStatus: Sendable, Equatable, Codable {
     public struct Permissions: Sendable, Equatable, Codable {
-        public let fullDiskAccess: FolderAccess
+        /// `nil` for Music, which the bridge reads without Full Disk Access.
+        public let fullDiskAccess: FolderAccess?
         public let reminders: RemindersAuthorization?
-        /// For Notes, whether the bridge may control Notes with Apple events, which a move, a delete and a restore need.
-        public var automation: NotesAutomation? = nil
+        /// For Notes and Music, whether the bridge may control the app with Apple events.
+        public var automation: AutomationAccess? = nil
 
         public func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
@@ -64,11 +65,14 @@ public struct AppStatus: Sendable, Equatable, Codable {
     /// The owner's limit on the lists or folders a plugin may write.
     public struct WriteLimit: Sendable, Equatable, Codable {
         /// For Reminders, the identifier of each list the plugin may write, sorted, or `nil` when no limit is set,
-        /// it can't be read, or the app is Notes.
+        /// it can't be read, or the app isn't Reminders.
         public var lists: [String]? = nil
         /// For Notes, the identifier of each folder the plugin may write, sorted, or `nil` when no limit is set, it
-        /// can't be read, or the app is Reminders.
+        /// can't be read, or the app isn't Notes.
         public var folders: [String]? = nil
+        /// For Music, the persistent ID of each playlist the plugin may write, sorted, or `nil` when no limit is set,
+        /// it can't be read, or the app isn't Music.
+        public var playlists: [String]? = nil
         /// Whether the bridge can read the limit.
         ///
         /// While it can't, it refuses every write.
@@ -80,6 +84,7 @@ public struct AppStatus: Sendable, Equatable, Codable {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(folders, forKey: .folders)
             try container.encode(lists, forKey: .lists)
+            try container.encode(playlists, forKey: .playlists)
             try container.encode(readable, forKey: .readable)
             try container.encode(refused, forKey: .refused)
         }

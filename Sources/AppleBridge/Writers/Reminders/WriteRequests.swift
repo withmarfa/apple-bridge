@@ -276,6 +276,14 @@ struct RequestFields {
         }
     }
 
+    mutating func integer(_ name: String) throws(InvalidRequest) -> Int? {
+        switch remaining.removeValue(forKey: name) {
+        case nil: return nil
+        case .integer(let number)?: return Int(clamping: number)
+        default: throw InvalidRequest("\(name) must be a whole number.")
+        }
+    }
+
     mutating func clearableString(_ name: String) throws(InvalidRequest) -> Edit<String> {
         switch remaining.removeValue(forKey: name) {
         case nil: return .keep

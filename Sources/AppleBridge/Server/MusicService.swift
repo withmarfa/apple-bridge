@@ -1,0 +1,217 @@
+import CryptoKit
+import Foundation
+import Synchronization
+
+// Serves the Music library in pages of one snapshot, and its revision from the last read until the library
+// changes.
+final class MusicService: Sendable {
+    static let maximumArtwork = 8 * 1024 * 1024
+    // A change that posts no notification shows in the revision within this.
+    static let fullPass: TimeInterval = 15 * 60
+
+    private struct Snapshot {
+        let id: String
+        let made: Date
+        let pages: [Data]
+    }
+
+    private struct State {
+        var snapshots: [BridgePlugin: Snapshot] = [:]
+        var revision: String?
+        var computed = Date.distantPast
+        // Counts the changes Music announced, so a read that overlapped one doesn't count as current.
+        var changes = 0
+        var computedAt = -1
+        var artwork: [String: String] = [:]
+    }
+
+    private struct Encoded {
+        let revision: String
+        let sections: [(name: String, items: [Data])]
+    }
+
+    let reader: MusicReader
+    let pending: any MusicChangeJournal
+    let now: @Sendable () -> Date
+    let limits: LibraryService.Limits
+    private let state = Mutex(State())
+    private let reads = DispatchQueue(label: "so.marfa.apple-bridge.music-reads", qos: .userInitiated)
+
+    init(
+        reader: MusicReader, pending: any MusicChangeJournal, now: @escaping @Sendable () -> Date,
+        limits: LibraryService.Limits = .init()
+    ) {
+        self.reader = reader
+        self.pending = pending
+        self.now = now
+        self.limits = limits
+    }
+
+    var messages: AvailabilityMessages { reader.messages }
+
+    func libraryChanged() {
+        state.withLock { $0.changes += 1 }
+    }
+
+    func revision() async throws(Unavailable) -> String {
+        if let cached { return cached }
+        return try await onQueue { () throws(Unavailable) in
+            if let cached = self.cached { return cached }
+            return try self.read().encoded.revision
+        }
+    }
+
+    private var cached: String? {
+        state.withLock { state in
+            guard state.computedAt == state.changes, now().timeIntervalSince(state.computed) < Self.fullPass else {
+                return nil
+            }
+            return state.revision
+        }
+    }
+
+    func firstPage(for plugin: BridgePlugin) async throws(Unavailable) -> Data {
+        let (library, encoded) = try await onQueue { () throws(Unavailable) in try self.read() }
+        let id = BridgeSignature.makeNonce()
+        let snapshot = Snapshot(id: id, made: now(), pages: pages(of: library, encoded, snapshot: id))
+        state.withLock { $0.snapshots[plugin] = snapshot }
+        // Frees the snapshot once it has expired even when no request follows.
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + limits.snapshotLifetime + 1) { [weak self] in
+            self?.dropExpired()
+        }
+        Log.music.info(
+            "Read the library: \(library.songs.count) songs, \(library.playlists.count) playlists in \(snapshot.pages.count) pages"
+        )
+        return snapshot.pages[0]
+    }
+
+    func page(_ token: String, for plugin: BridgePlugin) -> Data? {
+        dropExpired()
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2, let index = Int(parts[1]), String(index) == parts[1] else { return nil }
+        return state.withLock { state in
+            guard let snapshot = state.snapshots[plugin], snapshot.id == parts[0],
+                snapshot.pages.indices.contains(index)
+            else { return nil }
+            return snapshot.pages[index]
+        }
+    }
+
+    // `nil` when the album has no artwork, or none small enough to serve.
+    func artwork(album: String) async throws(Unavailable) -> Data? {
+        var song = state.withLock { $0.computedAt >= 0 ? $0.artwork[album] : nil }
+        if state.withLock({ $0.computedAt < 0 }) {
+            _ = try await onQueue { () throws(Unavailable) in try self.read() }
+            song = state.withLock { $0.artwork[album] }
+        }
+        guard let song, let data = reader.access.artwork(song), data.count <= Self.maximumArtwork else { return nil }
+        return data
+    }
+
+    private func read() throws(Unavailable) -> (library: MusicLibrary, encoded: Encoded) {
+        let changes = state.withLock { $0.changes }
+        let waiting: Bool
+        do {
+            waiting = try pending.pending() != nil
+        } catch {
+            throw messages.writeFailed("The bridge can't read its record of Music changes (music-journal.json).")
+        }
+        if waiting { throw messages.musicWriting() }
+        let (library, _) = try reader.library()
+        let encoded = Self.encode(library)
+        let artwork = Dictionary(
+            library.albums.compactMap { album in album.artwork.map { (album.id, $0) } },
+            uniquingKeysWith: { first, _ in first })
+        let made = now()
+        state.withLock { state in
+            state.revision = encoded.revision
+            state.computed = made
+            state.computedAt = changes
+            state.artwork = artwork
+        }
+        return (library, encoded)
+    }
+
+    private static func encode(_ library: MusicLibrary) -> Encoded {
+        let encoder = Answer.encoder()
+        func encode(_ value: some Encodable) -> Data { (try? encoder.encode(value)) ?? Data("null".utf8) }
+        let sections: [(name: String, items: [Data])] = [
+            ("folders", library.folders.map(encode)), ("playlists", library.playlists.map(encode)),
+            ("albums", library.albums.map(encode)), ("songs", library.songs.map(encode)),
+        ]
+        var hash = SHA256()
+        hash.update(data: Data(library.account.utf8))
+        for section in sections {
+            hash.update(data: Data("\n\(section.name)".utf8))
+            for item in section.items {
+                hash.update(data: Data("\n".utf8))
+                hash.update(data: item)
+            }
+        }
+        return Encoded(revision: Base64URL.encode(Array(hash.finalize())), sections: sections)
+    }
+
+    private func dropExpired() {
+        let now = now()
+        state.withLock { state in
+            state.snapshots = state.snapshots.filter { now.timeIntervalSince($0.value.made) <= limits.snapshotLifetime }
+        }
+    }
+
+    // Each page is the whole answer with a slice of each kind, filled in order: folders, playlists, albums, songs.
+    private func pages(of library: MusicLibrary, _ encoded: Encoded, snapshot id: String) -> [Data] {
+        var slices: [[String: [Data]]] = [[:]]
+        var size = 0
+        for section in encoded.sections {
+            for item in section.items {
+                if size > 0, size + item.count > limits.pageBytes {
+                    slices.append([:])
+                    size = 0
+                }
+                slices[slices.count - 1][section.name, default: []].append(item)
+                size += item.count + 1
+            }
+        }
+        let encoder = Answer.encoder()
+        func encode(_ value: some Encodable) -> Data { (try? encoder.encode(value)) ?? Data("null".utf8) }
+        let comma = Data(",".utf8)
+        return slices.enumerated().map { index, slice in
+            func array(_ name: String) -> Data {
+                Data("[".utf8) + Data(slice[name, default: []].joined(separator: comma)) + Data("]".utf8)
+            }
+            var page = Data(#"{"account":"#.utf8)
+            page.append(encode(library.account))
+            page.append(Data(#","albums":"#.utf8))
+            page.append(array("albums"))
+            page.append(Data(#","folders":"#.utf8))
+            page.append(array("folders"))
+            page.append(Data(#","next":"#.utf8))
+            page.append(encode(index + 1 < slices.count ? "\(id).\(index + 1)" : String?.none))
+            page.append(Data(#","playlists":"#.utf8))
+            page.append(array("playlists"))
+            page.append(Data(#","revision":"#.utf8))
+            page.append(encode(encoded.revision))
+            page.append(Data(#","songs":"#.utf8))
+            page.append(array("songs"))
+            page.append(Data("}".utf8))
+            return page
+        }
+    }
+
+    // Scripts and iTunesLibrary block, so a read runs off the cooperative pool, one at a time.
+    private func onQueue<Value: Sendable>(
+        _ body: @escaping @Sendable () throws(Unavailable) -> Value
+    ) async throws(Unavailable) -> Value {
+        let result = await withCheckedContinuation {
+            (continuation: CheckedContinuation<Result<Value, Unavailable>, Never>) in
+            reads.async {
+                do throws(Unavailable) {
+                    continuation.resume(returning: .success(try body()))
+                } catch {
+                    continuation.resume(returning: .failure(error))
+                }
+            }
+        }
+        return try result.get()
+    }
+}

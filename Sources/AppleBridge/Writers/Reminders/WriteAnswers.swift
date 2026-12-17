@@ -36,6 +36,15 @@ enum Refusal: String, Sendable, Equatable {
     case invalidText = "invalid_text"
     case invalidItem = "invalid_item"
     case tagNotAlone = "tag_not_alone"
+    case readOnlyPlaylist = "read_only_playlist"
+    case songNotFound = "song_not_found"
+    case songNotInLibrary = "song_not_in_library"
+    case duplicateSongs = "duplicate_songs"
+    case orderMismatch = "order_mismatch"
+    case tooManyChanges = "too_many_changes"
+    case invalidName = "invalid_name"
+    case invalidDescription = "invalid_description"
+    case invalidRating = "invalid_rating"
 }
 
 enum WritePart: String, Sendable, Equatable, CaseIterable {
@@ -142,6 +151,10 @@ struct WriteAnswer: Sendable, Equatable {
             ]))
     }
 
+    static func conflict(_ message: String, _ field: String, _ value: JSONValue) -> WriteAnswer {
+        WriteAnswer(status: 409, body: .object(["error": "conflict", "message": .string(message), field: value]))
+    }
+
     static func unavailable(_ unavailable: Unavailable) -> WriteAnswer {
         WriteAnswer(
             status: 503,
@@ -168,6 +181,22 @@ struct WriteAnswer: Sendable, Equatable {
         body["id"] = .string(id)
         return WriteAnswer(status: 504, body: .object(body))
     }
+
+    static let musicOutcomeUnknown = WriteAnswer(status: 504, body: .object(musicOutcomeUnknownBody))
+
+    // After a create: `id` is the persistent ID of the playlist Music made.
+    static func musicOutcomeUnknown(id: String) -> WriteAnswer {
+        var body = musicOutcomeUnknownBody
+        body["id"] = .string(id)
+        return WriteAnswer(status: 504, body: .object(body))
+    }
+
+    private static let musicOutcomeUnknownBody: [String: JSONValue] = [
+        "error": "outcome_unknown",
+        "message": .string(
+            "The bridge can't tell whether the write was applied: it didn't finish in time, or Music didn't show it "
+                + "in time. Read the library again before sending it again."),
+    ]
 
     private static let notesOutcomeUnknownBody: [String: JSONValue] = [
         "error": "outcome_unknown",
@@ -259,7 +288,7 @@ extension AvailabilityMessages {
                 + "written. Try again in a few seconds.")
     }
 
-    func notesAutomation(_ state: NotesAutomation) -> Unavailable {
+    func notesAutomation(_ state: AutomationAccess) -> Unavailable {
         let how =
             state == .denied
             ? "Turn on Notes under \(programName) in System Settings > Privacy & Security > Automation."

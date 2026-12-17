@@ -25,13 +25,17 @@ public struct BridgeConfiguration: Sendable {
     public var storeBusyTimeout: Duration = .seconds(2)
     /// How the bridge reaches Notes to write to it; `nil` turns Notes writes off.
     public var notesWriting: NotesWriting?
+    /// How the bridge reaches Music; `nil` turns the Music routes off.
+    public var musicAccess: MusicAccess?
 
     public init(
         home: BridgeHome, port: Int, programName: String, remindersStores: URL = RemindersReader.defaultStoresFolder,
         notesFolder: URL = NotesReader.defaultFolder,
-        voiceMemosFolder: URL = VoiceMemosReader.defaultFolder, notesWriting: NotesWriting? = nil
+        voiceMemosFolder: URL = VoiceMemosReader.defaultFolder, notesWriting: NotesWriting? = nil,
+        musicAccess: MusicAccess? = nil
     ) {
         self.notesWriting = notesWriting
+        self.musicAccess = musicAccess
         self.home = home
         self.port = port
         self.programName = programName
@@ -85,11 +89,25 @@ public final class BridgeServer: Sendable {
                     record: NotesShortcutFile(home: configuration.home)),
                 queue: WriteQueue(label: "so.marfa.apple-bridge.notes-writes"))
         }
+        let music = configuration.musicAccess.map { access in
+            let reader = MusicReader(access: access, messages: messages)
+            let changes = MusicChangeFile(home: configuration.home)
+            let service = MusicService(reader: reader, pending: changes, now: { Date() })
+            return MusicDoor(
+                service: service,
+                engine: MusicWriteEngine(
+                    reader: reader,
+                    limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleMusic),
+                    journal: WriteJournal(home: configuration.home), changes: changes,
+                    deleted: MusicDeletedFile(home: configuration.home), changed: { service.libraryChanged() }),
+                queue: WriteQueue(
+                    label: "so.marfa.apple-bridge.music-writes", deadline: BridgeProtocol.musicWriteDeadline))
+        }
         self.core = BridgeCore(
             approvals: Approvals(home: configuration.home), reminders: reader, notes: notes,
             voiceMemos: voiceMemos, messages: messages,
             writes: WriteDoor(engine: engine, gate: gate, queue: WriteQueue()),
-            notesWrites: notesWrites)
+            notesWrites: notesWrites, music: music)
     }
 
     public var state: State { stateBox.withLock { $0 } }
@@ -140,6 +158,7 @@ public final class BridgeServer: Sendable {
                         switch app {
                         case .reminders: await core.writes?.selfTest(request: request)
                         case .notes: await core.notesWrites?.selfTest(request: request)
+                        case .music: await core.music?.selfTest(request: request)
                         case .voiceMemos: nil
                         }
                     let report =
@@ -173,6 +192,26 @@ public final class BridgeServer: Sendable {
             }
         }
         defer { notesOpen.cancel() }
+        let stopObserving = core.music.map { music in
+            music.recover()
+            return music.access.observe { music.service.libraryChanged() }
+        }
+        defer { stopObserving?() }
+        let musicOpen = Task { [approvals = core.approvals, music = core.music] in
+            guard let music else { return }
+            while !Task.isCancelled {
+                if case .success(let approved) = approvals.current(), approved[.appleMusic] != nil {
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global(qos: .utility).async {
+                            music.keepMusicRunning()
+                            continuation.resume()
+                        }
+                    }
+                }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        defer { musicOpen.cancel() }
         do {
             try await withTaskCancellationHandler {
                 try await group.run()

@@ -8,5 +8,6 @@ enum Log {
     static let reminders = Logger(subsystem: subsystem, category: "reminders")
     static let notes = Logger(subsystem: subsystem, category: "notes")
     static let voiceMemos = Logger(subsystem: subsystem, category: "voice-memos")
+    static let music = Logger(subsystem: subsystem, category: "music")
     static let writes = Logger(subsystem: subsystem, category: "writes")
 }

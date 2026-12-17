@@ -1,8 +1,8 @@
 import Foundation
 
-/// The lists or folders each plugin may write, kept in `limits.json`.
+/// The lists, folders or playlists each plugin may write, kept in `limits.json`.
 ///
-/// A plugin with no entry may write every list or folder that is not shared. A file that is not valid makes every
+/// A plugin with no entry may write every list, folder or playlist that is not shared. A file that is not valid makes every
 /// write refused; it is never read as "no limit".
 public struct WriteLimits: Sendable {
     public let home: BridgeHome
@@ -12,12 +12,16 @@ public struct WriteLimits: Sendable {
     }
 
     /// Whether `text` is an identifier `plugin` can be limited to: for Reminders, a list's uppercase UUID; for Notes,
-    /// a folder's identifier as the library serves it.
+    /// a folder's identifier as the library serves it; for Music, a playlist's persistent ID.
     public static func isIdentifier(_ text: String, for plugin: BridgePlugin) -> Bool {
-        plugin == .appleNotes ? NotesIdentifier.isValid(text) : Identifier.isValid(text)
+        switch plugin {
+        case .appleNotes: NotesIdentifier.isValid(text)
+        case .appleMusic: MusicCatalog.isIdentifier(text)
+        default: Identifier.isValid(text)
+        }
     }
 
-    /// The identifiers of the lists or folders `plugin` may write, or `nil` when the owner set no limit.
+    /// The identifiers of the lists, folders or playlists `plugin` may write, or `nil` when the owner set no limit.
     public func lists(for plugin: BridgePlugin) throws -> Set<String>? {
         try load()[plugin]
     }

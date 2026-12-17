@@ -32,7 +32,7 @@ final class NotesWriteDoor: Sendable {
     }
 
     // `write` covers every change through the shortcut; `move` covers move, delete and restore.
-    func capabilities(installed: Set<String>?, automation: NotesAutomation) -> Capabilities {
+    func capabilities(installed: Set<String>?, automation: AutomationAccess) -> Capabilities {
         var capabilities = Capabilities.none
         let limitOff =
             limitIsReadable

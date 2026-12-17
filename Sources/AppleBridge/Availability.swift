@@ -17,6 +17,11 @@ public struct Unavailable: Error, Sendable, Equatable {
         case notesStarting = "notes_starting"
         case notesAutomation = "notes_automation"
         case noteSettling = "note_settling"
+        case musicSignedOut = "music_signed_out"
+        case musicStarting = "music_starting"
+        case musicAutomation = "music_automation"
+        case musicBusy = "music_busy"
+        case musicWriting = "music_writing"
     }
 
     public let reason: Reason
@@ -25,7 +30,9 @@ public struct Unavailable: Error, Sendable, Equatable {
     /// Whether the same request may succeed soon with nothing changed.
     public var retry: Bool {
         switch reason {
-        case .storeBusy, .writeFailed, .writeBusy, .notesStarting, .noteSettling: true
+        case .storeBusy, .writeFailed, .writeBusy, .notesStarting, .noteSettling, .musicStarting, .musicBusy,
+            .musicWriting:
+            true
         default: false
         }
     }
@@ -78,7 +85,10 @@ public struct AvailabilityMessages: Sendable {
     }
 
     func notWriting(_ app: BridgedApp) -> Unavailable {
-        Unavailable(.notSupported, message: "This bridge doesn't write to \(app.displayName).")
+        Unavailable(
+            .notSupported,
+            message: app == .music
+                ? "This bridge doesn't serve Music." : "This bridge doesn't write to \(app.displayName).")
     }
 
     static let systemVersion: String = {

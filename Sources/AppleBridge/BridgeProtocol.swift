@@ -9,4 +9,6 @@ public enum BridgeProtocol {
     public static let maximumRequestBody = 64 * 1024
     /// How long a write may take before the bridge answers that its outcome is unknown.
     public static let writeDeadline: Duration = .seconds(10)
+    /// The write deadline for Music, where reordering a long playlist takes many seconds.
+    public static let musicWriteDeadline: Duration = .seconds(60)
 }
