@@ -116,12 +116,14 @@ struct MusicWriteEngine: Sendable {
         try ready()
         do throws(Stop) {
             if let state = try playlist(change.playlist, after: false) {
+                _ = try writable(change.playlist, state, in: catalog())
                 _ = try apply(change, to: state)
             }
         } catch  where error.answer.status == 503 {
             throw error
         } catch {
-            // Music refused the change again: the read shows what it holds, so the bridge stops trying.
+            // The playlist may no longer be writable, or Music refused the change again: the read shows what it
+            // holds, so the bridge stops trying.
             Log.music.error("A playlist change the bridge started earlier couldn't be finished")
         }
         endChange()

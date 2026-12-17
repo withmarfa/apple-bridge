@@ -1,0 +1,889 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import AppleBridge
+
+private struct MusicPage: Decodable {
+    let account: String
+    let folders: [MusicFolder]
+    let playlists: [MusicPlaylist]
+    let albums: [MusicAlbum]
+    let songs: [MusicSong]
+    let next: String?
+    let revision: String
+}
+
+private final class Clock: Sendable {
+    private let time = Mutex(Date(timeIntervalSince1970: TimeInterval(BridgeCoreTests.now)))
+
+    var now: Date { time.withLock { $0 } }
+
+    func advance(_ seconds: TimeInterval) {
+        time.withLock { $0.addTimeInterval(seconds) }
+    }
+}
+
+// A library of five songs, an album of three, two of the person's playlists (one in a folder, holding a song outside
+// the library and an item that isn't music), a Smart Playlist and an Apple Music playlist.
+private struct MusicBench {
+    let temporary: TemporaryFolder
+    let home: BridgeHome
+    let music = FakeMusic()
+    let clock = Clock()
+    let musicKey: BridgeKey
+    let notesKey: BridgeKey
+    let messages = AvailabilityMessages(programName: "Test Bridge")
+
+    let songs: [String]
+    let outside: String
+    let foreign: String
+    let mine: String
+    let other: String
+    let smart: String
+    let apple: String
+    let folder: String
+
+    init() throws {
+        temporary = try TemporaryFolder()
+        home = BridgeHome(folder: try temporary.folder("Home"))
+        let approvals = Approvals(home: home)
+        musicKey = try approvals.approve(.appleMusic)
+        notesKey = try approvals.approve(.appleNotes)
+        songs = [
+            music.song(1, album: 1, track: 2, artwork: true), music.song(2, album: 1, track: 1),
+            music.song(3, album: 1, track: 3), music.song(4, album: 2), music.song(5, album: 3),
+        ]
+        outside = music.song(6, album: 4, inLibrary: false)
+        foreign = music.song(7, album: 5, inLibrary: false)
+        let podcast = music.song(8, album: 6, kind: nil)
+        folder = music.folder(1)
+        mine = music.playlist(1, entries: [songs[0], songs[1], songs[2]])
+        other = music.playlist(2, entries: [songs[3], outside, podcast], parent: folder)
+        smart = music.playlist(3, entries: [songs[4]], smart: true)
+        apple = music.playlist(4, entries: [foreign], className: "subscriptionPlaylist")
+        music.playlist(5, entries: [songs[0]], special: true)
+    }
+
+    func engine(limit: (any WriteLimit)? = nil, changes: (any MusicChangeJournal)? = nil) -> MusicWriteEngine {
+        MusicWriteEngine(
+            reader: MusicReader(access: music.access, messages: messages),
+            limit: limit ?? PluginWriteLimit(limits: WriteLimits(home: home), plugin: .appleMusic),
+            journal: WriteJournal(home: home), changes: changes ?? MusicChangeFile(home: home),
+            deleted: MusicDeletedFile(home: home, now: { [clock] in clock.now }), now: { [clock] in clock.now },
+            pause: { [clock] in clock.advance($0) })
+    }
+
+    func service(limits: LibraryService.Limits = .init()) -> MusicService {
+        MusicService(
+            reader: MusicReader(access: music.access, messages: messages), pending: MusicChangeFile(home: home),
+            now: { [clock] in clock.now }, limits: limits)
+    }
+
+    func core(limits: LibraryService.Limits = .init()) throws -> BridgeCore {
+        let service = service(limits: limits)
+        var engine = engine()
+        engine.changed = { service.libraryChanged() }
+        return BridgeCore(
+            approvals: Approvals(home: home), reminders: .fixture(try temporary.folder("Stores")),
+            notes: NotesReader(folder: try temporary.folder("No Notes"), messages: messages),
+            voiceMemos: VoiceMemosReader(folder: try temporary.folder("No Voice Memos"), messages: messages),
+            messages: messages,
+            music: MusicDoor(
+                service: service, engine: engine,
+                queue: WriteQueue(label: "test.music", deadline: BridgeProtocol.musicWriteDeadline)),
+            now: { [clock] in clock.now })
+    }
+
+    func send(
+        _ target: String, _ core: BridgeCore, method: String = "GET", body: JSONValue? = nil,
+        plugin: BridgePlugin = .appleMusic
+    ) async -> BridgeAnswer {
+        let key = plugin == .appleMusic ? musicKey : notesKey
+        let data = body.map { (try? Answer.encoder().encode($0)) ?? Data() } ?? Data()
+        let signed = Signed(
+            plugin: plugin.rawValue, key: key, method: method, target: target,
+            timestamp: Int64(clock.now.timeIntervalSince1970), body: data)
+        return await core.answer(method: method, target: target, authorization: [signed.authorization], body: data)
+    }
+
+    func everyPage(_ core: BridgeCore) async throws -> [MusicPage] {
+        var answer = await send("/v1/music/library", core)
+        var pages: [MusicPage] = []
+        while true {
+            try #require(answer.status == 200, "\(String(decoding: answer.body, as: UTF8.self))")
+            pages.append(try JSONDecoder().decode(MusicPage.self, from: answer.body))
+            guard let next = pages[pages.count - 1].next else { return pages }
+            try #require(pages.count < 50)
+            answer = await send("/v1/music/library?page=\(next)", core)
+        }
+    }
+
+    func playlist(_ id: String, _ core: BridgeCore) async throws -> MusicPlaylist {
+        try #require(try await everyPage(core).flatMap(\.playlists).first { $0.id == id })
+    }
+
+    func song(_ id: String, _ core: BridgeCore) async throws -> MusicSong {
+        try #require(try await everyPage(core).flatMap(\.songs).first { $0.id == id })
+    }
+}
+
+private func body(_ answer: BridgeAnswer) -> [String: JSONValue] {
+    (try? JSONDecoder().decode(JSONValue.self, from: answer.body))?.object ?? [:]
+}
+
+private func refusal(_ answer: BridgeAnswer) -> String? {
+    body(answer)["code"]?.string
+}
+
+private func error(_ answer: BridgeAnswer) -> ErrorReply? {
+    try? JSONDecoder().decode(ErrorReply.self, from: answer.body)
+}
+
+@Suite struct MusicLibraryTests {
+    @Test func theLibraryHoldsThePersonsPlaylistsAndTheirSongs() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+
+        let pages = try await bench.everyPage(core)
+
+        #expect(pages.count == 1)
+        let page = pages[0]
+        #expect(page.account == MusicAccess.accountKey("1234567890") && !page.account.contains("1234567890"))
+        #expect(page.folders.map(\.id) == [bench.folder])
+        let playlists = Dictionary(uniqueKeysWithValues: page.playlists.map { ($0.id, $0) })
+        #expect(Set(playlists.keys) == [bench.mine, bench.other, bench.smart, bench.apple])
+        #expect(playlists[bench.mine]?.entries == Array(bench.songs.prefix(3)))
+        #expect(playlists[bench.mine]?.readOnly == nil && playlists[bench.mine]?.kind == "playlist")
+        #expect(playlists[bench.other]?.folder == bench.folder && playlists[bench.other]?.readOnly == "unknown")
+        #expect(playlists[bench.smart]?.readOnly == "smart" && playlists[bench.smart]?.kind == "smart")
+        #expect(playlists[bench.apple]?.readOnly == "apple_music" && playlists[bench.apple]?.entries == [])
+        // A song only in the person's own playlist is served; one only in an Apple Music playlist isn't.
+        #expect(Set(page.songs.map(\.id)) == Set(bench.songs + [bench.outside]))
+        let outside = try #require(page.songs.first { $0.id == bench.outside })
+        #expect(!outside.inLibrary && outside.favorite == nil && outside.rating == nil)
+        #expect(page.albums.map(\.id).count == 4)
+        let album = try #require(page.albums.first { $0.title == "Album 1" })
+        #expect(album.artwork == bench.songs[0])
+        let json = String(decoding: await bench.send("/v1/music/library", core).body, as: UTF8.self)
+        #expect(json.hasPrefix(#"{"account":"#) && json.contains(#""next":null"#))
+    }
+
+    @Test func aPlaylistKeepsASongItHoldsTwice() async throws {
+        let bench = try MusicBench()
+        let twice = bench.music.playlist(9, entries: [bench.songs[0], bench.songs[1], bench.songs[0]])
+
+        let playlist = try await bench.playlist(twice, try bench.core())
+
+        #expect(playlist.entries == [bench.songs[0], bench.songs[1], bench.songs[0]])
+    }
+
+    @Test func aPublishedPlaylistOrAnUnknownOneIsReadOnly() async throws {
+        let bench = try MusicBench()
+        let published = bench.music.playlist(9, entries: [bench.songs[0]], published: .yes)
+        #expect(try await bench.playlist(published, try bench.core()).readOnly == "published")
+
+        bench.music.change { $0.readsPublished = false }
+
+        #expect(try await bench.playlist(bench.mine, try bench.core()).readOnly == "unknown")
+    }
+
+    @Test func theLibraryIsServedInPagesOfOneSnapshot() async throws {
+        let bench = try MusicBench()
+        for number in 10..<60 { bench.music.song(number, album: number) }
+        let core = try bench.core(limits: LibraryService.Limits(pageBytes: 2048))
+
+        let pages = try await bench.everyPage(core)
+
+        #expect(pages.count > 3)
+        #expect(Set(pages.map(\.revision)).count == 1)
+        #expect(pages.flatMap(\.songs).count == 55 + 1)
+        #expect(Set(pages.flatMap(\.songs).map(\.id)).count == 56)
+        #expect(pages.flatMap(\.playlists).count == 4)
+        #expect(pages.dropLast().allSatisfy { $0.next != nil })
+    }
+
+    @Test func anExpiredSnapshotIsRefused() async throws {
+        let bench = try MusicBench()
+        for number in 10..<60 { bench.music.song(number, album: number) }
+        let core = try bench.core(limits: LibraryService.Limits(pageBytes: 2048))
+        let first = try JSONDecoder().decode(
+            MusicPage.self, from: await bench.send("/v1/music/library", core).body)
+        let next = try #require(first.next)
+
+        bench.clock.advance(121)
+        let answer = await bench.send("/v1/music/library?page=\(next)", core)
+
+        #expect(answer.status == 409 && error(answer)?.error == "snapshot_expired")
+    }
+
+    @Test func theRevisionIsKeptUntilMusicAnnouncesAChange() async throws {
+        let bench = try MusicBench()
+        let service = bench.service()
+        let first = try await service.revision()
+        bench.music.clearCalls()
+
+        #expect(try await service.revision() == first)
+        #expect(bench.music.calls.isEmpty)
+
+        bench.music.song(40)
+        #expect(try await service.revision() == first, "a change Music didn't announce waits for the full pass")
+        service.libraryChanged()
+        let changed = try await service.revision()
+        #expect(changed != first)
+        #expect(bench.music.calls.count == 1)
+    }
+
+    @Test func aFullPassReadsTheLibraryAgain() async throws {
+        let bench = try MusicBench()
+        let service = bench.service()
+        let first = try await service.revision()
+        bench.music.song(40)
+
+        bench.clock.advance(MusicService.fullPass + 1)
+
+        #expect(try await service.revision() != first)
+    }
+
+    @Test func theRevisionFollowsTheBridgesOwnWrites() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let before = body(await bench.send("/v1/music/revision", core))["revision"]
+        let playlist = try await bench.playlist(bench.mine, core)
+
+        _ = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(playlist.etag), "name": "Renamed"])
+
+        let after = body(await bench.send("/v1/music/revision", core))["revision"]
+        #expect(before != nil && after != nil && before != after)
+    }
+
+    @Test func artworkIsServedForAnAlbum() async throws {
+        let bench = try MusicBench()
+        let picture = Data([1, 2, 3, 4])
+        bench.music.change { $0.artwork[bench.songs[0]] = picture }
+        let core = try bench.core()
+        let album = try #require(try await bench.everyPage(core)[0].albums.first { $0.artwork != nil })
+
+        let answer = await bench.send("/v1/music/artwork/\(album.id)", core)
+
+        #expect(answer.status == 200 && answer.body == picture && answer.contentType == "application/octet-stream")
+        let none = try #require(try await bench.everyPage(core)[0].albums.first { $0.artwork == nil })
+        #expect(await bench.send("/v1/music/artwork/\(none.id)", core).status == 404)
+        #expect(await bench.send("/v1/music/artwork/not-an-id", core).status == 404)
+    }
+
+    @Test func artworkLargerThanTheBridgeServesIsNotFound() async throws {
+        let bench = try MusicBench()
+        bench.music.change { $0.artwork[bench.songs[0]] = Data(count: MusicService.maximumArtwork + 1) }
+        let core = try bench.core()
+        let album = try #require(try await bench.everyPage(core)[0].albums.first { $0.artwork != nil })
+
+        #expect(await bench.send("/v1/music/artwork/\(album.id)", core).status == 404)
+    }
+
+    @Test func aMusicThatIsSignedOutIsUnavailableNotEmpty() async throws {
+        let bench = try MusicBench()
+        bench.music.change { $0.account = nil }
+
+        let answer = await bench.send("/v1/music/library", try bench.core())
+
+        #expect(answer.status == 503 && error(answer)?.reason == "music_signed_out")
+    }
+
+    @Test func aClosedMusicIsOpenedAndTheCallerToldToRetry() async throws {
+        let bench = try MusicBench()
+        bench.music.change { $0.running = false }
+
+        let answer = await bench.send("/v1/music/library", try bench.core())
+
+        #expect(answer.status == 503 && error(answer)?.reason == "music_starting")
+        #expect(body(answer)["retry"] == true)
+        #expect(bench.music.launches == 1)
+        #expect(bench.music.calls.isEmpty)
+    }
+
+    @Test func refusedAutomationIsUnavailableAndSendsNoScript() async throws {
+        let bench = try MusicBench()
+        bench.music.change { $0.automation = .notDetermined }
+
+        let answer = await bench.send("/v1/music/library", try bench.core())
+
+        #expect(answer.status == 503 && error(answer)?.reason == "music_automation")
+        #expect(bench.music.calls.isEmpty)
+    }
+
+    @Test func aScriptThatTimesOutIsBusy() async throws {
+        let bench = try MusicBench()
+        bench.music.change { $0.scriptOutcome = .timedOut }
+
+        let answer = await bench.send("/v1/music/library", try bench.core())
+
+        #expect(answer.status == 503 && error(answer)?.reason == "music_busy" && body(answer)["retry"] == true)
+    }
+
+    @Test func aLibraryStillLoadingIsUnavailable() async throws {
+        let bench = try MusicBench()
+        bench.music.change { $0.catalogReadable = false }
+
+        let answer = await bench.send("/v1/music/library", try bench.core())
+
+        #expect(answer.status == 503 && error(answer)?.reason == "store_busy")
+    }
+
+    @Test func anotherAppsPluginIsRefused() async throws {
+        let bench = try MusicBench()
+
+        let answer = await bench.send("/v1/music/library", try bench.core(), plugin: .appleNotes)
+
+        #expect(answer.status == 403 && error(answer)?.error == "wrong_app")
+    }
+
+    @Test func statusReportsMusicsPermissionAndCapabilities() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+
+        let status = try JSONDecoder().decode(
+            AppStatus.self, from: await bench.send("/v1/status", core).body)
+
+        #expect(status.app == .music && status.available)
+        #expect(status.permissions.automation == .granted && status.permissions.fullDiskAccess == nil)
+        #expect(status.capabilities == ["published": true, "write": true])
+        #expect(status.writeLimit?.readable == true && status.writeLimit?.playlists == nil)
+
+        bench.music.change {
+            $0.automation = .denied
+            $0.readsPublished = false
+        }
+        let refused = try JSONDecoder().decode(
+            AppStatus.self, from: await bench.send("/v1/status", core).body)
+        #expect(refused.capabilities == ["published": false, "write": false])
+        #expect(refused.permissions.automation == .denied)
+    }
+}
+
+@Suite struct MusicWriteTests {
+    // MARK: Playlist changes
+
+    @Test func aChangeAddsRemovesReordersAndRenames() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+        let (a, b, c, d) = (bench.songs[0], bench.songs[1], bench.songs[2], bench.songs[3])
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: [
+                "request": "r1", "etag": .string(before.etag), "name": "New name", "description": "Words",
+                "folder": .string(bench.folder), "remove": [.string(b)], "add": [.string(d)],
+                "order": [.string(d), .string(c), .string(a)],
+            ])
+
+        #expect(answer.status == 200, "\(String(decoding: answer.body, as: UTF8.self))")
+        #expect(body(answer)["applied"] == true && body(answer)["notAdded"] == [])
+        let held = try #require(bench.music.playlistNamed(bench.mine))
+        #expect(held.entries == [d, c, a] && held.name == "New name" && held.description == "Words")
+        #expect(held.parent == bench.folder)
+        let served = try await bench.playlist(bench.mine, core)
+        #expect(body(answer)["playlist"]?.object?["etag"]?.string == served.etag)
+        #expect(served.entries == [d, c, a])
+    }
+
+    @Test func aChangeToTheTopOfTheLibraryLeavesTheFolder() async throws {
+        let bench = try MusicBench()
+        bench.music.change { music in
+            if let index = music.playlistIndex(bench.mine) { music.setParent(index, bench.folder) }
+        }
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+        #expect(before.folder == bench.folder)
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "folder": .null])
+
+        #expect(answer.status == 200 && body(answer)["applied"] == true)
+        #expect(bench.music.playlistNamed(bench.mine)?.parent == nil)
+    }
+
+    @Test func removingASongRemovesEveryCopy() async throws {
+        let bench = try MusicBench()
+        let (a, b) = (bench.songs[0], bench.songs[1])
+        let twice = bench.music.playlist(9, entries: [a, b, a, b, a])
+        let core = try bench.core()
+        let before = try await bench.playlist(twice, core)
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(twice)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "remove": [.string(a)]])
+
+        #expect(answer.status == 200 && body(answer)["applied"] == true)
+        #expect(bench.music.entries(twice) == [b, b])
+    }
+
+    @Test func aPlaylistWithASongTwiceIsNotReordered() async throws {
+        let bench = try MusicBench()
+        let (a, b) = (bench.songs[0], bench.songs[1])
+        let twice = bench.music.playlist(9, entries: [a, b, a])
+        let core = try bench.core()
+        let before = try await bench.playlist(twice, core)
+        bench.music.clearCalls()
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(twice)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "order": [.string(b), .string(a)]])
+
+        #expect(answer.status == 422 && refusal(answer) == "duplicate_songs")
+        #expect(bench.music.writeCalls.isEmpty)
+        #expect(bench.music.entries(twice) == [a, b, a])
+    }
+
+    @Test func anOrderThatLeavesOutASongIsRefused() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+        bench.music.clearCalls()
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "order": [.string(bench.songs[0])]])
+
+        #expect(answer.status == 422 && refusal(answer) == "order_mismatch")
+        #expect(bench.music.writeCalls.isEmpty)
+    }
+
+    @Test func aStaleEtagIsAConflictAndWritesNothing() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+        bench.music.change { music in
+            if let index = music.playlistIndex(bench.mine) { music.setName(index, "Changed in Music") }
+        }
+        bench.music.clearCalls()
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "add": [.string(bench.songs[4])]])
+
+        #expect(answer.status == 409 && error(answer)?.error == "conflict")
+        #expect(body(answer)["playlist"]?.object?["name"] == "Changed in Music")
+        #expect(bench.music.writeCalls.isEmpty)
+    }
+
+    @Test func aChangeThatChangesNothingWritesNothing() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+        bench.music.clearCalls()
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: [
+                "request": "r1", "etag": .string(before.etag), "name": .string(before.name),
+                "add": [.string(bench.songs[0])], "order": .array(before.entries.map(JSONValue.string)),
+            ])
+
+        #expect(answer.status == 200 && body(answer)["applied"] == true)
+        #expect(bench.music.writeCalls.isEmpty)
+    }
+
+    @Test func readOnlyPlaylistsAreRefusedAndNeverWritten() async throws {
+        let bench = try MusicBench()
+        let published = bench.music.playlist(9, entries: [bench.songs[0]], published: .yes)
+        let core = try bench.core()
+        let pages = try await bench.everyPage(core)
+        let etags = Dictionary(uniqueKeysWithValues: pages.flatMap(\.playlists).map { ($0.id, $0.etag) })
+        bench.music.clearCalls()
+
+        for id in [bench.smart, bench.apple, published, bench.other] {
+            let answer = await bench.send(
+                "/v1/music/playlists/\(id)/change", core, method: "POST",
+                body: ["request": .string("r-\(id)"), "etag": .string(etags[id] ?? ""), "name": "x"])
+            #expect(answer.status == 422 && refusal(answer) == "read_only_playlist", "\(id)")
+            let deleted = await bench.send(
+                "/v1/music/playlists/\(id)/delete", core, method: "POST",
+                body: ["request": .string("d-\(id)"), "etag": .string(etags[id] ?? "")])
+            #expect(deleted.status == 422 && refusal(deleted) == "read_only_playlist", "\(id)")
+        }
+        let folder = await bench.send(
+            "/v1/music/playlists/\(bench.folder)/change", core, method: "POST",
+            body: ["request": "r-folder", "etag": "x", "name": "x"])
+        #expect(folder.status == 422 && refusal(folder) == "read_only_playlist")
+        #expect(bench.music.writeCalls.isEmpty)
+    }
+
+    @Test func everyPlaylistIsReadOnlyWhenMacOSCantTellPublishedOnesApart() async throws {
+        let bench = try MusicBench()
+        bench.music.change { $0.readsPublished = false }
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+        bench.music.clearCalls()
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "name": "x"])
+
+        #expect(answer.status == 422 && refusal(answer) == "read_only_playlist")
+        #expect(bench.music.writeCalls.isEmpty)
+    }
+
+    @Test func aPlaylistOutsideTheLimitIsRefused() async throws {
+        let bench = try MusicBench()
+        try WriteLimits(home: bench.home).set([FakeMusic.id(0xBEEF)], for: .appleMusic)
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "name": "x"])
+
+        #expect(answer.status == 422 && refusal(answer) == "outside_limit")
+        #expect(bench.music.writeCalls.isEmpty)
+    }
+
+    @Test func onlySongsInTheLibraryAreAdded() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+
+        let outside = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "add": [.string(bench.outside)]])
+        let unknown = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r2", "etag": .string(before.etag), "add": [.string(FakeMusic.id(0xDEAD))]])
+
+        #expect(outside.status == 422 && refusal(outside) == "song_not_in_library")
+        #expect(unknown.status == 422 && refusal(unknown) == "song_not_found")
+        #expect(bench.music.writeCalls.isEmpty)
+    }
+
+    @Test func aChangeTooLargeForTheDeadlineIsRefused() async throws {
+        let bench = try MusicBench()
+        let many = (0..<(MusicWriteEngine.maximumEvents + 1)).map { bench.music.song(0x10000 + $0, album: 9) }
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+        bench.music.clearCalls()
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "add": .array(many.map(JSONValue.string))])
+
+        #expect(answer.status == 422 && refusal(answer) == "too_many_changes")
+        #expect(bench.music.writeCalls.isEmpty)
+    }
+
+    @Test func badRequestsAreRefused() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let etag = try await bench.playlist(bench.mine, core).etag
+        let target = "/v1/music/playlists/\(bench.mine)/change"
+        let a = JSONValue.string(bench.songs[0])
+
+        let cases: [(JSONValue, String)] = [
+            (["request": "r1", "etag": .string(etag), "add": [a, a]], "invalid_request"),
+            (["request": "r2", "etag": .string(etag), "add": [a], "remove": [a]], "invalid_request"),
+            (["request": "r3", "etag": .string(etag), "add": ["lowercase0000000"]], "invalid_request"),
+            (["request": "r4", "etag": .string(etag), "name": ""], "invalid_name"),
+            (["request": "r5", "etag": .string(etag), "name": "Two\nlines"], "invalid_name"),
+            (["request": "r6", "etag": .string(etag), "folder": .string(FakeMusic.id(0xDEAD))], "folder_not_found"),
+            (["request": "r7", "etag": .string(etag), "colour": "red"], "invalid_request"),
+        ]
+        for (request, expected) in cases {
+            let answer = await bench.send(target, core, method: "POST", body: request)
+            #expect(answer.status == 422 && refusal(answer) == expected, "\(request)")
+        }
+        #expect(await bench.send(target, core).status == 405)
+        #expect(await bench.send("/v1/music/playlists/\(bench.mine)/rename", core, method: "POST").status == 404)
+        #expect(bench.music.writeCalls.isEmpty)
+    }
+
+    @Test func movesKeepTheLongestStartAlreadyInOrder() {
+        #expect(MusicWriteEngine.moves(from: ["a", "b", "c"], to: ["a", "b", "c"]) == [])
+        #expect(MusicWriteEngine.moves(from: ["a", "b", "c"], to: ["a", "c", "b"]) == [2])
+        #expect(MusicWriteEngine.moves(from: ["a", "b", "c", "d"], to: ["d", "c", "b", "a"]) == [3, 2, 1])
+        #expect(MusicWriteEngine.moves(from: ["b", "a", "c"], to: ["a", "b", "c"]) == [1, 2])
+        for _ in 0..<200 {
+            let order = ["a", "b", "c", "d", "e", "f"].shuffled()
+            let entries = order.shuffled()
+            var list = entries
+            for position in MusicWriteEngine.moves(from: entries, to: order) {
+                list.append(list.remove(at: position - 1))
+            }
+            #expect(list == order, "\(entries) to \(order)")
+        }
+    }
+
+    @Test func musicUndoingAChangeIsReportedNotApplied() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+        bench.music.change { music in
+            music.afterWrite = {
+                if let index = music.playlistIndex(bench.mine) { music.setName(index, before.name) }
+            }
+        }
+
+        let answer = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: ["request": "r1", "etag": .string(before.etag), "name": "Renamed"])
+
+        #expect(answer.status == 200 && body(answer)["applied"] == false)
+        #expect(body(answer)["playlist"]?.object?["name"]?.string == before.name)
+    }
+
+    // MARK: An unfinished change
+
+    @Test func aChangeWhoseAnswerIsLostIsFinishedBeforeAnythingElse() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+        let (a, b, c, e) = (bench.songs[0], bench.songs[1], bench.songs[2], bench.songs[4])
+        bench.music.change { $0.failNext = (MusicScripts.addSongs, .timedOut) }
+
+        let lost = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/change", core, method: "POST",
+            body: [
+                "request": "r1", "etag": .string(before.etag), "remove": [.string(a)], "add": [.string(e)],
+                "order": [.string(e), .string(c), .string(b)],
+            ])
+        #expect(lost.status == 504 && error(lost)?.error == "outcome_unknown")
+        #expect(bench.music.entries(bench.mine) == [b, c])
+        #expect(try MusicChangeFile(home: bench.home).pending()?.request == "r1")
+        #expect(
+            try FileManager.default.attributesOfItem(atPath: bench.home.musicJournalFile.path)[.posixPermissions]
+                as? Int == 0o600)
+
+        let writing = await bench.send("/v1/music/revision", core)
+        #expect(writing.status == 503 && error(writing)?.reason == "music_writing" && body(writing)["retry"] == true)
+
+        // The read that found the change starts finishing it on the write queue.
+        for _ in 0..<400 where (try? MusicChangeFile(home: bench.home).pending()) != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(try MusicChangeFile(home: bench.home).pending() == nil)
+        #expect(bench.music.entries(bench.mine) == [e, c, b])
+        #expect(await bench.send("/v1/music/revision", core).status == 200)
+    }
+
+    @Test func aPendingChangeIsFinishedByTheNextWrite() async throws {
+        let bench = try MusicBench()
+        let (a, d) = (bench.songs[0], bench.songs[3])
+        try MusicChangeFile(home: bench.home).begin(
+            MusicPendingChange(request: "r0", playlist: bench.mine, add: [d]))
+        let engine = bench.engine()
+
+        let answer = engine.perform(
+            .changeSong(
+                request: "s1", id: a, etag: MusicSong.etag(favorite: false, disliked: false, rating: nil),
+                favorite: true, disliked: nil, rating: nil))
+
+        #expect(answer.status == 200)
+        #expect(bench.music.entries(bench.mine)?.last == d)
+        #expect(try MusicChangeFile(home: bench.home).pending() == nil)
+    }
+
+    @Test func aPendingChangeToAPlaylistNowReadOnlyIsDropped() throws {
+        let bench = try MusicBench()
+        try MusicChangeFile(home: bench.home).begin(
+            MusicPendingChange(request: "r0", playlist: bench.smart, add: [bench.songs[3]]))
+        let engine = bench.engine()
+        bench.music.clearCalls()
+
+        #expect(engine.recover())
+
+        #expect(bench.music.writeCalls.isEmpty)
+        #expect(try MusicChangeFile(home: bench.home).pending() == nil)
+    }
+
+    @Test func aPendingChangeWaitsWhileMusicIsClosed() throws {
+        let bench = try MusicBench()
+        try MusicChangeFile(home: bench.home).begin(
+            MusicPendingChange(request: "r0", playlist: bench.mine, add: [bench.songs[3]]))
+        bench.music.change { $0.running = false }
+
+        #expect(!bench.engine().recover())
+
+        #expect(try MusicChangeFile(home: bench.home).pending()?.request == "r0")
+    }
+
+    // MARK: Create, delete and restore
+
+    @Test func aCreateMakesThePlaylistOnceAndJoinsTheLimit() async throws {
+        let bench = try MusicBench()
+        try WriteLimits(home: bench.home).set([bench.mine], for: .appleMusic)
+        let core = try bench.core()
+        let request: JSONValue = [
+            "request": "c1", "name": "Made in Marfa", "description": "Words", "folder": .string(bench.folder),
+            "songs": [.string(bench.songs[1]), .string(bench.songs[0])],
+        ]
+
+        let made = await bench.send("/v1/music/playlists", core, method: "POST", body: request)
+        let again = await bench.send("/v1/music/playlists", core, method: "POST", body: request)
+
+        #expect(made.status == 200 && body(made)["made"] == "new" && body(made)["applied"] == true)
+        let id = try #require(body(made)["id"]?.string)
+        #expect(body(again)["made"] == "earlier" && body(again)["id"]?.string == id)
+        #expect(bench.music.writeCalls.filter { $0.script == MusicScripts.make }.count == 1)
+        let held = try #require(bench.music.playlistNamed(id))
+        #expect(held.entries == [bench.songs[1], bench.songs[0]] && held.parent == bench.folder)
+        #expect(held.description == "Words")
+        #expect(try WriteLimits(home: bench.home).lists(for: .appleMusic) == [bench.mine, id])
+        let served = try await bench.playlist(id, core)
+        #expect(served.readOnly == nil && served.published == false)
+    }
+
+    @Test func aCreateWhoseAnswerIsLostIsNotMadeAgain() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        bench.music.change { $0.failNext = (MusicScripts.make, .timedOut) }
+        let request: JSONValue = ["request": "c1", "name": "Made in Marfa"]
+
+        let lost = await bench.send("/v1/music/playlists", core, method: "POST", body: request)
+        let retried = await bench.send("/v1/music/playlists", core, method: "POST", body: request)
+
+        #expect(lost.status == 504 && retried.status == 504)
+        #expect(bench.music.writeCalls.filter { $0.script == MusicScripts.make }.count == 1)
+    }
+
+    @Test func aDeleteKeepsACopyThatARestoreMakesAgain() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let (a, b, c) = (bench.songs[0], bench.songs[1], bench.songs[2])
+        let before = try await bench.playlist(bench.mine, core)
+
+        let deleted = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/delete", core, method: "POST",
+            body: ["request": "d1", "etag": .string(before.etag)])
+        #expect(deleted.status == 200 && body(deleted)["deleted"] == true && body(deleted)["applied"] == true)
+        #expect(bench.music.playlistNamed(bench.mine) == nil)
+        #expect(
+            try FileManager.default.attributesOfItem(atPath: bench.home.musicDeletedFile.path)[.posixPermissions]
+                as? Int == 0o600)
+        let again = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/delete", core, method: "POST",
+            body: ["request": "d1", "etag": .string(before.etag)])
+        #expect(again.status == 200 && body(again)["deleted"] == true)
+
+        bench.music.change { music in music.removeFromLibrary(c) }
+        let restored = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/restore", core, method: "POST", body: ["request": "x1"])
+
+        #expect(restored.status == 200, "\(String(decoding: restored.body, as: UTF8.self))")
+        let id = try #require(body(restored)["id"]?.string)
+        #expect(id != bench.mine && body(restored)["made"] == "new")
+        #expect(body(restored)["notAdded"] == [.string(c)])
+        #expect(bench.music.playlistNamed(id)?.entries == [a, b])
+        #expect(bench.music.playlistNamed(id)?.name == before.name)
+
+        let twice = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/restore", core, method: "POST", body: ["request": "x1"])
+        #expect(body(twice)["id"]?.string == id)
+        let none = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/restore", core, method: "POST", body: ["request": "x2"])
+        #expect(none.status == 404)
+    }
+
+    @Test func aDeletedCopyIsKeptThirtyDays() throws {
+        let bench = try MusicBench()
+        let store = MusicDeletedFile(home: bench.home, now: { [clock = bench.clock] in clock.now })
+        try store.keep(
+            MusicDeletedPlaylist(
+                id: bench.mine, name: "x", description: "", folder: nil, entries: [], deleted: bench.clock.now))
+
+        bench.clock.advance(29 * 24 * 60 * 60)
+        #expect(try store.copy(of: bench.mine) != nil)
+        bench.clock.advance(2 * 24 * 60 * 60)
+        #expect(try store.copy(of: bench.mine) == nil)
+    }
+
+    // MARK: Songs
+
+    @Test func aSongIsLovedRatedAndAnsweredAsMusicHoldsIt() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let a = bench.songs[0]
+        bench.music.change { $0.setSong(a, disliked: true) }
+        let before = try await bench.song(a, core)
+        #expect(before.disliked == true && before.rating == nil)
+
+        let answer = await bench.send(
+            "/v1/music/songs/\(a)/change", core, method: "POST",
+            body: ["request": "s1", "etag": .string(before.etag), "favorite": true, "rating": 80])
+
+        #expect(answer.status == 200 && body(answer)["applied"] == true)
+        let song = try #require(body(answer)["song"]?.object)
+        #expect(song["favorite"] == true && song["disliked"] == false && song["rating"] == 80)
+        let calls = bench.music.writeCalls.filter { $0.script == MusicScripts.changeSong }
+        #expect(calls.map(\.arguments) == [[a, "favorited", "true", "rating", "80"]])
+        let after = try await bench.song(a, core)
+        #expect(after.etag == song["etag"]?.string && after.favorite == true && after.rating == 80)
+    }
+
+    @Test func aSongChangeChecksItsEtagAndValues() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let a = bench.songs[0]
+        let etag = try await bench.song(a, core).etag
+        let target = "/v1/music/songs/\(a)/change"
+
+        let stale = await bench.send(
+            target, core, method: "POST", body: ["request": "s1", "etag": "stale", "favorite": true])
+        let rating = await bench.send(
+            target, core, method: "POST", body: ["request": "s2", "etag": .string(etag), "rating": 50])
+        let both = await bench.send(
+            target, core, method: "POST",
+            body: ["request": "s3", "etag": .string(etag), "favorite": true, "disliked": true])
+        let outside = await bench.send(
+            "/v1/music/songs/\(bench.outside)/change", core, method: "POST",
+            body: ["request": "s4", "etag": .string(etag), "favorite": true])
+
+        #expect(stale.status == 409 && error(stale)?.error == "conflict")
+        #expect(rating.status == 422 && refusal(rating) == "invalid_rating")
+        #expect(both.status == 422 && refusal(both) == "invalid_request")
+        #expect(outside.status == 422 && refusal(outside) == "song_not_in_library")
+        #expect(bench.music.writeCalls.isEmpty)
+    }
+
+    @Test func aRatingOfZeroClearsIt() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let a = bench.songs[0]
+        bench.music.change { $0.setSong(a, rating: 60) }
+        let before = try await bench.song(a, core)
+        #expect(before.rating == 60)
+
+        let answer = await bench.send(
+            "/v1/music/songs/\(a)/change", core, method: "POST",
+            body: ["request": "s1", "etag": .string(before.etag), "rating": 0])
+
+        #expect(answer.status == 200 && body(answer)["applied"] == true)
+        #expect(body(answer)["song"]?.object?["rating"] == .null)
+    }
+
+    // MARK: Self-test
+
+    @Test func theSelfTestPassesAndLeavesNothingBehind() throws {
+        let bench = try MusicBench()
+        let before = bench.music.locked { bench.music.playlists.map(\.id) }
+        let rating = bench.music.locked { bench.music.songs[bench.songs[0]]?.rating }
+        var test = MusicSelfTest(engine: bench.engine())
+
+        let report = test.run(request: "t1")
+
+        #expect(report.passed, "\(report.checks.filter { !$0.passed }.map { "\($0.name) \($0.detail)" })")
+        #expect(report.checks.count > 10)
+        #expect(bench.music.locked { bench.music.playlists.map(\.id) } == before)
+        #expect(bench.music.locked { bench.music.songs[bench.songs[0]]?.rating } == rating)
+        #expect(!FileManager.default.fileExists(atPath: bench.home.musicDeletedFile.path))
+        #expect(!FileManager.default.fileExists(atPath: bench.home.musicJournalFile.path))
+        // Every write went to a playlist or folder the test made, or to the one song it set back.
+        let writes = bench.music.writeCalls.filter {
+            $0.script != MusicScripts.make && $0.script != MusicScripts.makeFolder
+        }
+        #expect(!writes.isEmpty && writes.allSatisfy { !before.contains($0.arguments[0]) })
+        #expect(
+            writes.filter { $0.script == MusicScripts.changeSong }.allSatisfy { $0.arguments[0] == bench.songs[0] })
+    }
+}
