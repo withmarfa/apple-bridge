@@ -1,13 +1,13 @@
 import Foundation
 
 // Every value reaches a script as an argument, never inside its source. Reads are JavaScript, so they answer JSON;
-// writes are AppleScript, the language the moves below were proved in (Music 13.7).
+// writes are AppleScript, the language the moves below were proved in (Music 1.7).
 enum MusicScripts {
     static let readTimeout: Duration = .seconds(30)
     // Inside the Music write deadline, with room for the reads around a write.
     static let writeTimeout: Duration = .seconds(50)
 
-    // A column of an empty playlist or library fails with -1728 instead of answering an empty list (Music 13.7).
+    // A column of an empty playlist or library fails with -1728 instead of answering an empty list (Music 1.7).
     private static let column = """
         function column(read) {
           try { return read(); } catch (error) { if (error.errorNumber === -1728) { return []; } throw error; }
@@ -119,7 +119,6 @@ enum MusicScripts {
             end run
             """)
 
-    // An empty folder moves the playlist to the top of the library.
     static let moveToFolder = MusicScript(
         source: """
             on run argv
@@ -143,7 +142,7 @@ enum MusicScripts {
             end run
             """)
 
-    // Music appends a duplicated track whatever location it's given (Music 13.7). Answers the songs it didn't find.
+    // Music appends a duplicated track whatever location it's given (Music 1.7). Answers the songs it didn't find.
     static let addSongs = MusicScript(
         source: """
             on run argv
@@ -165,7 +164,7 @@ enum MusicScripts {
             end run
             """)
 
-    // Moving an entry to the end is the one move Music takes inside a playlist (Music 13.7).
+    // Moving an entry to the end is the one move Music takes inside a playlist (Music 1.7).
     static let moveToEnd = MusicScript(
         source: """
             on run argv

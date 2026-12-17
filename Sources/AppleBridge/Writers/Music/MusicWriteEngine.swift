@@ -46,7 +46,7 @@ struct MusicWriteEngine: Sendable {
     static let maximumName = 255
     static let maximumDescription = 4096
     static let ratings: Set<Int> = [0, 20, 40, 60, 80, 100]
-    // Music can undo a change silently a moment after it shows (Music 13.7), so every write is read back twice.
+    // Music can undo a change silently a moment after it shows (Music 1.7), so every write is read back twice.
     static let readBackAfter: TimeInterval = 3
 
     var messages: AvailabilityMessages { reader.messages }
@@ -175,7 +175,7 @@ struct MusicWriteEngine: Sendable {
         if let description = change.description { try check(description: description) }
         switch change.folder {
         case .some(.some(let folder)): try folderExists(folder, in: catalog)
-        // Music 13.7 on macOS 27 answers `move` to its source without moving the playlist.
+        // Music 1.7 on macOS 27 answers `move` to its source without moving the playlist.
         case .some(.none) where served.folder != nil:
             throw .refused(
                 .cannotLeaveFolder,
