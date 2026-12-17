@@ -368,7 +368,8 @@ final class BridgeCore: Sendable {
             return AppStatus(
                 app: app, available: failure == nil, reason: failure?.reason, message: failure?.message,
                 permissions: .init(fullDiskAccess: nil, reminders: nil, automation: automation),
-                capabilities: music.capabilities(automation: automation), writeLimit: music.writeLimit())
+                capabilities: music.capabilities(automation: automation), writeLimit: music.writeLimit(),
+                droppedChanges: music.engine.dropped.value)
         }
     }
 

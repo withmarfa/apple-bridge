@@ -99,6 +99,25 @@ public struct AppStatus: Sendable, Equatable, Codable {
         public let hasRun: Bool
     }
 
+    /// A change to a Music playlist that the bridge started, didn't finish and then dropped.
+    public struct DroppedChange: Sendable, Equatable, Codable {
+        public enum Reason: String, Sendable, Codable {
+            /// The playlist no longer exists.
+            case deleted
+            /// The playlist became read-only or left the owner's limit.
+            case refused
+            /// The playlist changed in Music meanwhile, so finishing would overwrite that edit.
+            case changedInMusic = "changed_in_music"
+        }
+
+        /// The `request` of the write that started the change.
+        public let request: String
+        public let playlist: String
+        public let reason: Reason
+        /// When the bridge dropped it, as an ISO 8601 instant.
+        public let dropped: String
+    }
+
     public let app: BridgedApp
     public let available: Bool
     public let reason: Unavailable.Reason?
@@ -111,10 +130,13 @@ public struct AppStatus: Sendable, Equatable, Codable {
     public let writeLimit: WriteLimit?
     /// For Notes, the shortcut it writes through; `nil` for other apps.
     public let shortcut: Shortcut?
+    /// For Music, the unfinished changes the bridge dropped since it started; `nil` for other apps.
+    public let droppedChanges: [DroppedChange]?
 
     init(
         app: BridgedApp, available: Bool, reason: Unavailable.Reason?, message: String?, permissions: Permissions,
-        capabilities: Capabilities, writeLimit: WriteLimit?, shortcut: Shortcut? = nil
+        capabilities: Capabilities, writeLimit: WriteLimit?, shortcut: Shortcut? = nil,
+        droppedChanges: [DroppedChange]? = nil
     ) {
         self.app = app
         self.available = available
@@ -126,6 +148,7 @@ public struct AppStatus: Sendable, Equatable, Codable {
         self.capabilityMessages = capabilities.off
         self.writeLimit = writeLimit
         self.shortcut = shortcut
+        self.droppedChanges = droppedChanges
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -137,6 +160,7 @@ public struct AppStatus: Sendable, Equatable, Codable {
         try container.encode(permissions, forKey: .permissions)
         try container.encode(capabilities, forKey: .capabilities)
         try container.encode(capabilityMessages, forKey: .capabilityMessages)
+        try container.encode(droppedChanges, forKey: .droppedChanges)
         try container.encode(writeLimit, forKey: .writeLimit)
         try container.encode(shortcut, forKey: .shortcut)
     }

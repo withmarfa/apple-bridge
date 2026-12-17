@@ -22,6 +22,7 @@ public struct Unavailable: Error, Sendable, Equatable {
         case musicAutomation = "music_automation"
         case musicBusy = "music_busy"
         case musicWriting = "music_writing"
+        case musicLibraryShrank = "music_library_shrank"
     }
 
     public let reason: Reason

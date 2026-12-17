@@ -12,9 +12,11 @@ struct MusicScript: Sendable, Equatable {
 ///
 /// ``system`` is the real Mac. A bridge configured without it serves no Music routes.
 public struct MusicAccess: Sendable {
-    // `nil` when iTunesLibrary can't open the library.
-    var catalog: @Sendable () -> MusicCatalog?
+    // `nil` when iTunesLibrary can't open the library. With `keepingArtwork`, `artwork` loads from this read until
+    // `keepArtwork` narrows it.
+    var catalog: @Sendable (_ keepingArtwork: Bool) -> MusicCatalog?
     var artwork: @Sendable (_ song: String) -> Data?
+    var keepArtwork: @Sendable (_ songs: Set<String>) -> Void
     // Whether iTunesLibrary tells a playlist published to Apple Music apart on this macOS.
     var readsPublished: @Sendable () -> Bool
     var runScript: @Sendable (_ script: MusicScript, _ arguments: [String], _ timeout: Duration) -> ScriptOutcome
@@ -30,9 +32,10 @@ public struct MusicAccess: Sendable {
 
     /// The iTunesLibrary framework, Apple events and Music on this Mac.
     public static let system = MusicAccess(
-        catalog: { SystemMusicCatalog.shared.read() },
+        catalog: { SystemMusicCatalog.shared.read(keepingArtwork: $0) },
         artwork: { SystemMusicCatalog.shared.artwork(song: $0) },
-        readsPublished: { ITLibPlaylist.instancesRespond(to: SystemMusicCatalog.globalID) },
+        keepArtwork: { SystemMusicCatalog.shared.keepArtwork(of: $0) },
+        readsPublished: { SystemMusicCatalog.readsPublished },
         runScript: { script, arguments, timeout in
             AppleEvents.runScript(
                 source: script.source, arguments: arguments, timeout: timeout, javaScript: script.javaScript)

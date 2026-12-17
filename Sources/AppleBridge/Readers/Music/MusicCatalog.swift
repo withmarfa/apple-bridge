@@ -49,7 +49,7 @@ struct MusicCatalog: Sendable, Equatable {
         enum Published: Sendable, Equatable {
             case yes
             case no
-            // iTunesLibrary has no `globalID` on this macOS.
+            // The bridge can't tell on this macOS, or `globalID` held something other than an identifier.
             case unknown
         }
 
@@ -74,77 +74,96 @@ struct MusicCatalog: Sendable, Equatable {
     }
 }
 
-// Reads iTunesLibrary, which Apple's library agent serves with Music closed, and keeps the last read for artwork.
+// Reads iTunesLibrary, which Apple's library agent serves with Music closed. Keeps only the items whose artwork a
+// read is told to keep.
 final class SystemMusicCatalog: Sendable {
     static let shared = SystemMusicCatalog()
-    // Private on ITLibPlaylist: a playlist published to Apple Music has one (macOS 27). Checked before every use.
+    // Private on ITLibPlaylist: a playlist published to Apple Music has one, checked on macOS 27 only.
     static let globalID = NSSelectorFromString("globalID")
+    static let readsPublished = readsPublished(
+        major: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+        responds: ITLibPlaylist.instancesRespond(to: globalID))
 
-    // ITLibrary isn't Sendable; every use of it is under this lock.
-    private final class Held: @unchecked Sendable {
-        var library: ITLibrary?
+    static func readsPublished(major: Int, responds: Bool) -> Bool {
+        major == 27 && responds
+    }
+
+    // `value` is the playlist's `globalID`: a playlist with none, or an empty one, isn't published.
+    static func published(_ value: Any?, readable: Bool) -> MusicCatalog.Playlist.Published {
+        guard readable else { return .unknown }
+        switch value {
+        case nil: return .no
+        case let id as String: return id.isEmpty ? .no : .yes
+        default: return .unknown
+        }
+    }
+
+    // ITLibMediaItem isn't Sendable; every use of one is under this lock.
+    private final class Items: @unchecked Sendable {
         var artwork: [String: ITLibMediaItem] = [:]
     }
 
-    private let held = Mutex(Held())
+    private let held = Mutex(Items())
 
-    func read() -> MusicCatalog? {
-        let library: ITLibrary
-        do {
-            library = try ITLibrary(apiVersion: "1.1", options: .lazyLoadData)
-        } catch {
-            Log.music.error("iTunesLibrary couldn't open the library")
-            return nil
-        }
-        var items: [MusicCatalog.Item] = []
-        var artwork: [String: ITLibMediaItem] = [:]
-        for item in library.allMediaItems {
-            let album = item.album
-            let entry = MusicCatalog.Item(
-                id: MusicCatalog.identifier(item.persistentID),
-                kind: item.mediaKind == .kindSong ? .song : item.mediaKind == .kindMusicVideo ? .musicVideo : nil,
-                title: item.title, artist: item.artist?.name, albumArtist: album.albumArtist,
-                album: MusicCatalog.identifier(album.persistentID), albumTitle: album.title,
-                albumTrackCount: album.trackCount, albumDiscCount: album.discCount, compilation: album.isCompilation,
-                composer: item.composer.isEmpty ? nil : item.composer, genre: item.genre.isEmpty ? nil : item.genre,
-                milliseconds: item.totalTime, trackNumber: item.trackNumber, discNumber: album.discNumber,
-                year: item.year, released: item.releaseDate, added: item.addedDate, lastPlayed: item.lastPlayedDate,
-                playCount: item.playCount, skipCount: item.skipCount, lastSkipped: item.skipDate,
-                modified: item.modifiedDate, hasArtwork: item.hasArtworkAvailable)
-            items.append(entry)
-            if entry.hasArtwork, entry.kind != nil { artwork[entry.id] = item }
-        }
-        var playlists: [MusicCatalog.Playlist] = []
-        var libraryIDs: Set<String> = []
-        for playlist in library.allPlaylists {
-            let entries = playlist.items.map { MusicCatalog.identifier($0.persistentID) }
-            if playlist.isPrimary { libraryIDs.formUnion(entries) }
-            let kind: MusicCatalog.Playlist.Kind =
-                if playlist.isPrimary || playlist.distinguishedKind != .kindNone { .apple } else {
-                    switch playlist.kind {
-                    case .folder: .folder
-                    case .regular: .regular
-                    default: .smart
+    func read(keepingArtwork: Bool) -> MusicCatalog? {
+        autoreleasepool {
+            let library: ITLibrary
+            do {
+                library = try ITLibrary(apiVersion: "1.1", options: .lazyLoadData)
+            } catch {
+                Log.music.error("iTunesLibrary couldn't open the library")
+                return nil
+            }
+            var items: [MusicCatalog.Item] = []
+            var artwork: [String: ITLibMediaItem] = [:]
+            for item in library.allMediaItems {
+                let album = item.album
+                let entry = MusicCatalog.Item(
+                    id: MusicCatalog.identifier(item.persistentID),
+                    kind: item.mediaKind == .kindSong ? .song : item.mediaKind == .kindMusicVideo ? .musicVideo : nil,
+                    title: item.title, artist: item.artist?.name, albumArtist: album.albumArtist,
+                    album: MusicCatalog.identifier(album.persistentID), albumTitle: album.title,
+                    albumTrackCount: album.trackCount, albumDiscCount: album.discCount,
+                    compilation: album.isCompilation, composer: item.composer.isEmpty ? nil : item.composer,
+                    genre: item.genre.isEmpty ? nil : item.genre, milliseconds: item.totalTime,
+                    trackNumber: item.trackNumber, discNumber: album.discNumber, year: item.year,
+                    released: item.releaseDate, added: item.addedDate, lastPlayed: item.lastPlayedDate,
+                    playCount: item.playCount, skipCount: item.skipCount, lastSkipped: item.skipDate,
+                    modified: item.modifiedDate, hasArtwork: item.hasArtworkAvailable)
+                items.append(entry)
+                if keepingArtwork, entry.hasArtwork, entry.kind != nil { artwork[entry.id] = item }
+            }
+            var playlists: [MusicCatalog.Playlist] = []
+            var libraryIDs: Set<String> = []
+            for playlist in library.allPlaylists {
+                let entries = playlist.items.map { MusicCatalog.identifier($0.persistentID) }
+                if playlist.isPrimary { libraryIDs.formUnion(entries) }
+                let kind: MusicCatalog.Playlist.Kind =
+                    if playlist.isPrimary || playlist.distinguishedKind != .kindNone { .apple } else {
+                        switch playlist.kind {
+                        case .folder: .folder
+                        case .regular: .regular
+                        default: .smart
+                        }
                     }
-                }
-            let published: MusicCatalog.Playlist.Published =
-                playlist.responds(to: Self.globalID)
-                ? ((playlist.value(forKey: "globalID") as? String).map { $0.isEmpty ? .no : .yes } ?? .no) : .unknown
-            playlists.append(
-                MusicCatalog.Playlist(
-                    id: MusicCatalog.identifier(playlist.persistentID), name: playlist.name, kind: kind,
-                    parent: playlist.parentID.map(MusicCatalog.identifier), entries: entries, published: published))
+                let readable = Self.readsPublished && playlist.responds(to: Self.globalID)
+                playlists.append(
+                    MusicCatalog.Playlist(
+                        id: MusicCatalog.identifier(playlist.persistentID), name: playlist.name, kind: kind,
+                        parent: playlist.parentID.map(MusicCatalog.identifier), entries: entries,
+                        published: Self.published(
+                            readable ? playlist.value(forKey: "globalID") : nil, readable: readable)))
+            }
+            if keepingArtwork { held.withLock { $0.artwork = artwork } }
+            return MusicCatalog(items: items, library: libraryIDs, playlists: playlists)
         }
-        held.withLock {
-            $0.library = library
-            $0.artwork = artwork
-        }
-        return MusicCatalog(items: items, library: libraryIDs, playlists: playlists)
     }
 
-    // Reads the library first when nothing was read yet.
+    func keepArtwork(of songs: Set<String>) {
+        held.withLock { $0.artwork = $0.artwork.filter { songs.contains($0.key) } }
+    }
+
     func artwork(song: String) -> Data? {
-        if held.withLock({ $0.library == nil }) { _ = read() }
-        return held.withLock { held in autoreleasepool { held.artwork[song]?.artwork?.imageData } }
+        held.withLock { held in autoreleasepool { held.artwork[song]?.artwork?.imageData } }
     }
 }

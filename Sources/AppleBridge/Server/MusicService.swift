@@ -22,12 +22,12 @@ final class MusicService: Sendable {
         var changes = 0
         var computedAt = -1
         var artwork: [String: String] = [:]
+        var passes = 0
     }
 
     private struct Described {
         let modified: Date?
         let description: NotesFiles.Description
-        let made: Date
     }
 
     private struct Encoded {
@@ -35,8 +35,12 @@ final class MusicService: Sendable {
         let sections: [(name: String, items: [Data])]
     }
 
+    // Each read hashes again the artwork of one song in this many whose modification date didn't change.
+    static let artworkSample = 24
+
     let reader: MusicReader
     let pending: any MusicChangeJournal
+    let baseline: MusicBaselineFile
     let now: @Sendable () -> Date
     let limits: LibraryService.Limits
     private let state = Mutex(State())
@@ -45,11 +49,12 @@ final class MusicService: Sendable {
     private let reads = DispatchQueue(label: "so.marfa.apple-bridge.music-reads", qos: .userInitiated)
 
     init(
-        reader: MusicReader, pending: any MusicChangeJournal, now: @escaping @Sendable () -> Date,
-        limits: LibraryService.Limits = .init()
+        reader: MusicReader, pending: any MusicChangeJournal, baseline: MusicBaselineFile,
+        now: @escaping @Sendable () -> Date, limits: LibraryService.Limits = .init()
     ) {
         self.reader = reader
         self.pending = pending
+        self.baseline = baseline
         self.now = now
         self.limits = limits
     }
@@ -116,15 +121,36 @@ final class MusicService: Sendable {
         return .bytes(Data(data[start..<start + min(length, data.count - start)]))
     }
 
-    private func describe(_ song: MusicCatalog.Item) -> NotesFiles.Description? {
-        let now = now()
+    private func describe(_ song: MusicCatalog.Item, pass: Int) -> NotesFiles.Description? {
         let known = described.withLock { $0[song.id] }.flatMap { $0.modified == song.modified ? $0 : nil }
-        if let known, now.timeIntervalSince(known.made) < Self.fullPass { return known.description }
+        let share = UInt64(song.id, radix: 16).map { Int($0 % UInt64(Self.artworkSample)) }
+        if let known, share != pass % Self.artworkSample { return known.description }
         // iTunesLibrary now and then loads no image for a song whose image it loaded before (macOS 27).
         guard let data = reader.access.artwork(song.id) else { return known?.description }
         let description = NotesFiles.Description(size: Int64(data.count), sha256: BridgeSignature.sha256Hex(data))
-        described.withLock { $0[song.id] = Described(modified: song.modified, description: description, made: now) }
+        described.withLock { $0[song.id] = Described(modified: song.modified, description: description) }
         return description
+    }
+
+    private func checkSize(of library: MusicLibrary) throws(Unavailable) {
+        let now = MusicBaseline(library)
+        let before: MusicBaseline?
+        do {
+            before = try baseline.load()
+        } catch {
+            throw messages.writeFailed(
+                "The bridge can't read music-baseline.json. Run apple-bridge accept music to start it again.")
+        }
+        if let before, before.shrank(to: now) {
+            Log.music.error("Music holds far fewer songs than at the last read: \(now.songs) of \(before.songs)")
+            throw messages.musicLibraryShrank()
+        }
+        guard before != now else { return }
+        do {
+            try baseline.save(now)
+        } catch {
+            Log.music.error("The bridge couldn't keep the library's size (music-baseline.json)")
+        }
     }
 
     private func read() throws(Unavailable) -> (library: MusicLibrary, encoded: Encoded) {
@@ -136,12 +162,24 @@ final class MusicService: Sendable {
             throw messages.writeFailed("The bridge can't read its record of Music changes (music-journal.json).")
         }
         if waiting { throw messages.musicWriting() }
-        let (library, _) = try reader.library(artwork: describe)
+        let pass = state.withLock { state in
+            defer { state.passes += 1 }
+            return state.passes
+        }
+        let library: MusicLibrary
+        do throws(Unavailable) {
+            library = try reader.library(artwork: { self.describe($0, pass: pass) }).0
+            try checkSize(of: library)
+        } catch {
+            reader.access.keepArtwork(Set(state.withLock { $0.artwork.values }))
+            throw error
+        }
         let encoded = Self.encode(library)
         let artwork = Dictionary(
             library.albums.compactMap { album in album.artworkSong.map { (album.id, $0) } },
             uniquingKeysWith: { first, _ in first })
         let kept = Set(artwork.values)
+        reader.access.keepArtwork(kept)
         described.withLock { $0 = $0.filter { kept.contains($0.key) } }
         let made = now()
         state.withLock { state in
@@ -162,7 +200,8 @@ final class MusicService: Sendable {
         ]
         var hash = SHA256()
         hash.update(data: Data(library.account.utf8))
-        for section in sections {
+        let hashed = sections.dropLast() + [(name: "songs", items: library.songs.map { encode($0.withoutPlays) })]
+        for section in hashed {
             hash.update(data: Data("\n\(section.name)".utf8))
             for item in section.items {
                 hash.update(data: Data("\n".utf8))

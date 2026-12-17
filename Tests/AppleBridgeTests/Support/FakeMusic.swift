@@ -49,6 +49,12 @@ final class FakeMusic: @unchecked Sendable {
     var failNext: (script: MusicScript, outcome: ScriptOutcome)?
     // Runs after each write script, as Music undoing a change a moment later.
     var afterWrite: () -> Void = {}
+    // Runs before each write script, as an edit in Music landing between two of the bridge's steps.
+    var beforeWrite: (MusicScript) -> Void = { _ in }
+    // Playlists iTunesLibrary doesn't list yet.
+    var unlisted: Set<String> = []
+    // Whether iTunesLibrary lists a playlist as soon as Music makes it.
+    var listsNew = true
 
     private(set) var calls: [(script: MusicScript, arguments: [String])] = []
     private(set) var launches = 0
@@ -72,13 +78,14 @@ final class FakeMusic: @unchecked Sendable {
 
     var access: MusicAccess {
         MusicAccess(
-            catalog: { [self] in locked { catalog() } },
+            catalog: { [self] _ in locked { catalog() } },
             artwork: { [self] song in
                 locked {
                     artworkLoads += 1
                     return artwork[song]
                 }
             },
+            keepArtwork: { _ in },
             readsPublished: { [self] in locked { readsPublished } },
             runScript: { [self] script, arguments, _ in locked { run(script, arguments) } },
             isRunning: { [self] in locked { running } },
@@ -176,6 +183,25 @@ final class FakeMusic: @unchecked Sendable {
         playlists[index].parent = parent
     }
 
+    func removePlaylist(_ index: Int) {
+        playlists.remove(at: index)
+    }
+
+    func setEntries(_ index: Int, _ entries: [String]) {
+        playlists[index].entries = entries
+    }
+
+    func setCloudStatus(_ song: String, _ status: String) {
+        songs[song]?.cloudStatus = status
+    }
+
+    func setPlayed(_ song: String, count: Int, at date: Date) {
+        songs[song]?.item.playCount = count
+        songs[song]?.item.lastPlayed = date
+        songs[song]?.item.skipCount = count
+        songs[song]?.item.lastSkipped = date
+    }
+
     func removeFromLibrary(_ song: String) {
         songs[song]?.inLibrary = false
     }
@@ -203,7 +229,7 @@ final class FakeMusic: @unchecked Sendable {
         let library = Set(songs.values.filter(\.inLibrary).map(\.item.id))
         return MusicCatalog(
             items: songs.values.map(\.item).sorted { $0.id < $1.id }, library: library,
-            playlists: playlists.map { playlist in
+            playlists: playlists.filter { !unlisted.contains($0.id) }.map { playlist in
                 let kind: MusicCatalog.Playlist.Kind =
                     if playlist.special || playlist.className == "libraryPlaylist" {
                         .apple
@@ -228,6 +254,7 @@ final class FakeMusic: @unchecked Sendable {
         }
         guard running else { return .failed(-600) }
         guard automation == .granted else { return .failed(AppleEvents.notPermitted) }
+        if Self.writes.contains(script) { beforeWrite(script) }
         let answer = perform(script, arguments)
         if Self.writes.contains(script) { afterWrite() }
         if let failure = failAfterApplying, failure.script == script {
@@ -263,6 +290,7 @@ final class FakeMusic: @unchecked Sendable {
         case MusicScripts.make, MusicScripts.makeFolder:
             counter += 1
             let id = Self.id(0xD000 + counter)
+            if !listsNew { unlisted.insert(id) }
             playlists.append(
                 Playlist(
                     id: id, name: arguments[0],
@@ -288,12 +316,7 @@ final class FakeMusic: @unchecked Sendable {
             return .finished("")
         case MusicScripts.removeEntries:
             guard let index = playlistIndex(arguments[0]) else { return .failed(AppleEvents.noSuchObject) }
-            for position in arguments.dropFirst() {
-                guard let number = Int(position), playlists[index].entries.indices.contains(number - 1) else {
-                    return .failed(AppleEvents.noSuchObject)
-                }
-                playlists[index].entries.remove(at: number - 1)
-            }
+            for song in arguments.dropFirst() { playlists[index].entries.removeAll { $0 == song } }
             return .finished("")
         case MusicScripts.addSongs:
             guard let index = playlistIndex(arguments[0]) else { return .failed(AppleEvents.noSuchObject) }
@@ -308,10 +331,11 @@ final class FakeMusic: @unchecked Sendable {
             return .finished(missing.joined(separator: "\n"))
         case MusicScripts.moveToEnd:
             guard let index = playlistIndex(arguments[0]) else { return .failed(AppleEvents.noSuchObject) }
-            for position in arguments.dropFirst() {
-                guard let number = Int(position), playlists[index].entries.indices.contains(number - 1) else {
+            for pair in stride(from: 1, to: arguments.count - 1, by: 2) {
+                guard let number = Int(arguments[pair]), playlists[index].entries.indices.contains(number - 1) else {
                     return .failed(AppleEvents.noSuchObject)
                 }
+                guard playlists[index].entries[number - 1] == arguments[pair + 1] else { return .finished("changed") }
                 playlists[index].entries.append(playlists[index].entries.remove(at: number - 1))
             }
             return .finished("")

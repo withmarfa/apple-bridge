@@ -37,6 +37,7 @@ struct MusicWriteEngine: Sendable {
     let changes: any MusicChangeJournal
     let deleted: any MusicDeletedStore
     var outsideLimit = RefusalCount()
+    var dropped = MusicDroppedChanges()
     var now: @Sendable () -> Date = { Date() }
     var pause: @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     // Tells the library its revision may have moved.
@@ -103,30 +104,71 @@ struct MusicWriteEngine: Sendable {
         }
     }
 
+    // Keeps the change on any failure but a refusal, a deleted playlist or an edit made in Music meanwhile.
     private func finishPending() throws(Stop) {
-        let change: MusicPendingChange?
+        let journaled: MusicJournaledChange?
         do {
-            change = try changes.pending()
+            journaled = try changes.pending()
         } catch {
             throw .unavailable(
                 messages.writeFailed("The bridge can't read its record of Music changes (music-journal.json)."))
         }
-        guard let change else { return }
+        guard let journaled else { return }
         Log.music.notice("Finishing a playlist change the bridge started earlier")
         try ready()
+        let id = journaled.change.playlist
         do throws(Stop) {
-            if let state = try playlist(change.playlist, after: false) {
-                _ = try writable(change.playlist, state, in: catalog())
-                _ = try apply(change, to: state)
-            }
+            guard let state = try playlist(id, after: false) else { return drop(journaled, .deleted) }
+            _ = try writable(id, state, in: catalog(), made: journaled.made)
+            guard Self.isOnItsWay(state, journaled) else { return drop(journaled, .changedInMusic) }
+            _ = try apply(journaled, to: state)
+            endChange()
+        } catch  where error.answer.status == 422 {
+            drop(journaled, .refused)
         } catch  where error.answer.status == 503 {
             throw error
         } catch {
-            // The playlist may no longer be writable, or Music refused the change again: the read shows what it
-            // holds, so the bridge stops trying.
-            Log.music.error("A playlist change the bridge started earlier couldn't be finished")
+            Log.music.error("A playlist change the bridge started earlier didn't finish; it stays to try again")
+            throw .unavailable(messages.musicWriting())
         }
+    }
+
+    private func drop(_ journaled: MusicJournaledChange, _ reason: AppStatus.DroppedChange.Reason) {
+        Log.music.notice("Dropped a playlist change the bridge started earlier: \(reason.rawValue, privacy: .public)")
+        dropped.add(
+            AppStatus.DroppedChange(
+                request: journaled.change.request, playlist: journaled.change.playlist, reason: reason,
+                dropped: now().ISO8601Format()))
         endChange()
+    }
+
+    // Whether `state` is where the change started or a state its own steps pass through, so finishing it overwrites
+    // no edit made in Music meanwhile.
+    static func isOnItsWay(_ state: MusicPlaylistState, _ journaled: MusicJournaledChange) -> Bool {
+        let (change, start) = (journaled.change, journaled.start)
+        let folder: String? = if case .some(.some(let folder)) = change.folder { folder } else { start.parent }
+        guard state.name == start.name || state.name == change.name,
+            state.description == start.description || state.description == change.description,
+            state.parent == start.parent || state.parent == folder
+        else { return false }
+        var entries = start.entries
+        if state.entries == entries { return true }
+        for song in change.remove where entries.contains(song) {
+            entries.removeAll { $0 == song }
+            if state.entries == entries { return true }
+        }
+        let adding = change.add.filter { !entries.contains($0) }
+        if state.entries.starts(with: entries), isSubsequence(state.entries.dropFirst(entries.count), of: adding) {
+            return true
+        }
+        guard let order = change.order else { return false }
+        var moving = journaled.moving ?? entries + adding
+        if state.entries == moving { return true }
+        for move in moves(from: moving, to: order) {
+            moving.append(moving.remove(at: move.position - 1))
+            if state.entries == moving { return true }
+        }
+        return false
     }
 
     private func endChange() {
@@ -142,7 +184,11 @@ struct MusicWriteEngine: Sendable {
     private func create(
         request: String, name: String, description: String, folder: String?, songs: [String]
     ) throws(Stop) -> WriteAnswer {
-        if let answer = try earlier(request) { return answer }
+        if let answer = try earlier(
+            request, wanted: Expected(name: name, description: description, folder: folder, entries: songs))
+        {
+            return answer
+        }
         try ready()
         let catalog = try catalog()
         try check(name: name)
@@ -157,7 +203,7 @@ struct MusicWriteEngine: Sendable {
             entries: songs.filter { !notAdded.contains($0) })
         Log.music.info("Created a playlist")
         return try readBack(
-            id, expected: expected, catalog: catalog, fields: ["made": "new", "notAdded": ids(notAdded)])
+            id, expected: expected, catalog: catalog, made: true, fields: ["made": "new", "notAdded": ids(notAdded)])
     }
 
     private func change(_ change: MusicPendingChange, etag: String) throws(Stop) -> WriteAnswer {
@@ -214,13 +260,9 @@ struct MusicWriteEngine: Sendable {
         guard !expected.holds(state, folders: folders(catalog)) else {
             return .ok(["applied": true, "id": .string(change.playlist), "notAdded": [], "playlist": served.json])
         }
-        do {
-            try changes.begin(change)
-        } catch {
-            throw .unavailable(
-                messages.writeFailed("The bridge can't keep its record of Music changes (music-journal.json)."))
-        }
-        let notAdded = try apply(change, to: state)
+        let journaled = MusicJournaledChange(change: change, start: state)
+        try journal(journaled)
+        let notAdded = try apply(journaled, to: state)
         endChange()
         Log.music.info("Changed a playlist")
         return try readBack(
@@ -231,8 +273,27 @@ struct MusicWriteEngine: Sendable {
             catalog: catalog, fields: ["notAdded": ids(notAdded)])
     }
 
+    private static func isSubsequence(_ part: ArraySlice<String>, of whole: [String]) -> Bool {
+        var rest = whole[...]
+        for song in part {
+            guard let index = rest.firstIndex(of: song) else { return false }
+            rest = rest[(index + 1)...]
+        }
+        return true
+    }
+
+    private func journal(_ journaled: MusicJournaledChange) throws(Stop) {
+        do {
+            try changes.begin(journaled)
+        } catch {
+            throw .unavailable(
+                messages.writeFailed("The bridge can't keep its record of Music changes (music-journal.json)."))
+        }
+    }
+
     // Answers the songs Music didn't add. Safe to run again: each step moves Music toward the same playlist.
-    private func apply(_ change: MusicPendingChange, to state: MusicPlaylistState) throws(Stop) -> [String] {
+    private func apply(_ journaled: MusicJournaledChange, to state: MusicPlaylistState) throws(Stop) -> [String] {
+        let change = journaled.change
         let id = change.playlist
         if let name = change.name, name != state.name { _ = try run(MusicScripts.rename, [id, name]) }
         if let description = change.description, description != state.description {
@@ -241,9 +302,8 @@ struct MusicWriteEngine: Sendable {
         if case .some(.some(let folder)) = change.folder, folder != state.parent {
             _ = try run(MusicScripts.moveToFolder, [id, folder])
         }
-        let removing = Set(change.remove)
-        let positions = state.entries.indices.reversed().filter { removing.contains(state.entries[$0]) }
-        if !positions.isEmpty { _ = try run(MusicScripts.removeEntries, [id] + positions.map { String($0 + 1) }) }
+        let removing = change.remove.filter(state.entries.contains)
+        if !removing.isEmpty { _ = try run(MusicScripts.removeEntries, [id] + removing) }
         let present = Set(state.entries).subtracting(removing)
         let adding = change.add.filter { !present.contains($0) }
         var notAdded: [String] = []
@@ -258,24 +318,33 @@ struct MusicWriteEngine: Sendable {
             return notAdded
         }
         let moves = Self.moves(from: now.entries, to: order)
-        if !moves.isEmpty { _ = try run(MusicScripts.moveToEnd, [id] + moves.map(String.init)) }
+        guard !moves.isEmpty else { return notAdded }
+        var progress = journaled
+        progress.moving = now.entries
+        try journal(progress)
+        guard try run(MusicScripts.moveToEnd, [id] + moves.flatMap { [String($0.position), $0.song] }) != "changed"
+        else {
+            Log.music.error("Stopped reordering a playlist: it changed in Music while the bridge moved its songs")
+            throw Stop(.musicOutcomeUnknown)
+        }
         return notAdded
     }
 
-    // The 1-based positions to move to the end, one after another, to turn `entries` into `order`, two lists of
-    // the same distinct songs. The longest start of `order` already in order among `entries` stays.
-    static func moves(from entries: [String], to order: [String]) -> [Int] {
+    // The 1-based positions to move to the end, one after another, with the song each move takes, to turn
+    // `entries` into `order`, two lists of the same distinct songs. The longest start of `order` already in order
+    // among `entries` stays.
+    static func moves(from entries: [String], to order: [String]) -> [(position: Int, song: String)] {
         var staying = 0
         for song in entries where staying < order.count && song == order[staying] { staying += 1 }
         var list = entries
-        var positions: [Int] = []
+        var moves: [(position: Int, song: String)] = []
         for song in order[staying...] {
             guard let index = list.firstIndex(of: song) else { continue }
-            positions.append(index + 1)
+            moves.append((index + 1, song))
             list.remove(at: index)
             list.append(song)
         }
-        return positions
+        return moves
     }
 
     private func delete(_ id: String, etag: String) throws(Stop) -> WriteAnswer {
@@ -308,8 +377,6 @@ struct MusicWriteEngine: Sendable {
     }
 
     private func restore(_ id: String, request: String) throws(Stop) -> WriteAnswer {
-        if let answer = try earlier(request) { return answer }
-        try inLimit(id)
         let copy: MusicDeletedPlaylist?
         do {
             copy = try deleted.copy(of: id)
@@ -317,31 +384,47 @@ struct MusicWriteEngine: Sendable {
             throw .unavailable(messages.writeFailed("The bridge can't read its copies of deleted playlists."))
         }
         guard let copy else {
+            if let answer = try earlier(request, wanted: nil) { return answer }
             throw Stop(.notFound("The bridge keeps no copy of this playlist. It keeps one for 30 days after a delete."))
         }
+        if let answer = try earlier(
+            request,
+            wanted: Expected(name: copy.name, description: copy.description, folder: copy.folder, entries: copy.entries)
+        ) {
+            return answer
+        }
+        if let restored = copy.restoredAs {
+            throw Stop(.notFound("The bridge already restored this playlist, as \(restored)."))
+        }
+        try inLimit(id)
         try ready()
         let catalog = try catalog()
         let folder = copy.folder.flatMap { folders(catalog).contains($0) ? $0 : nil }
         let songs = copy.entries.filter { catalog.library.contains($0) }
         try fits(songs.count + 3)
         let (made, notAdded) = try make(
-            request: request, name: copy.name, description: copy.description, folder: folder, songs: songs)
-        do {
-            try deleted.remove(id)
-        } catch {
-            Log.music.error("The bridge couldn't drop the copy of a restored playlist")
-        }
+            request: request, name: copy.name, description: copy.description, folder: folder, songs: songs,
+            then: { made in
+                var restored = copy
+                restored.restoredAs = made
+                do {
+                    try deleted.keep(restored)
+                } catch {
+                    Log.music.error("The bridge couldn't mark the copy of a restored playlist")
+                }
+            })
         let missing = copy.entries.filter { !catalog.library.contains($0) } + notAdded
         let expected = Expected(
             name: copy.name, description: copy.description, folder: folder,
             entries: songs.filter { !notAdded.contains($0) })
         Log.music.info("Restored a playlist")
         return try readBack(
-            made, expected: expected, catalog: catalog, fields: ["made": "new", "notAdded": ids(missing)])
+            made, expected: expected, catalog: catalog, made: true, fields: ["made": "new", "notAdded": ids(missing)])
     }
 
-    // The answer to a create or restore whose request the bridge already made a playlist for.
-    private func earlier(_ request: String) throws(Stop) -> WriteAnswer? {
+    // The answer to a create or restore whose request the bridge already made a playlist for, from the playlist as
+    // Music holds it now compared with what the request asked for.
+    private func earlier(_ request: String, wanted: Expected?) throws(Stop) -> WriteAnswer? {
         let recorded: JournalEntry?
         do {
             recorded = try journal.entry(for: request, kind: .playlist)
@@ -355,8 +438,17 @@ struct MusicWriteEngine: Sendable {
                 return .ok(["id": .string(recorded.id), "made": "deleted", "playlist": .null])
             }
             let catalog = try catalog()
+            let present = Set(state.entries)
+            let folders = folders(catalog)
+            let expected = wanted.map {
+                Expected(
+                    name: $0.name, description: $0.description,
+                    folder: $0.folder.flatMap { folders.contains($0) ? $0 : nil },
+                    entries: $0.entries.filter(present.contains))
+            }
             return .ok([
-                "applied": true, "id": .string(recorded.id), "made": "earlier", "notAdded": [],
+                "applied": .bool(expected?.holds(state, folders: folders) == true), "id": .string(recorded.id),
+                "made": "earlier", "notAdded": ids(wanted?.entries.filter { !present.contains($0) } ?? []),
                 "playlist": served(recorded.id, state, in: catalog).json,
             ])
         }
@@ -364,8 +456,10 @@ struct MusicWriteEngine: Sendable {
         return nil
     }
 
+    // Makes the playlist, then journals the rest as a change, so a later write finishes what a timeout cut short.
     private func make(
-        request: String, name: String, description: String, folder: String?, songs: [String]
+        request: String, name: String, description: String, folder: String?, songs: [String],
+        then made: (String) -> Void = { _ in }
     ) throws(Stop) -> (id: String, notAdded: [String]) {
         do {
             try journal.record(request, kind: .playlist, identifier: "", at: now())
@@ -394,11 +488,17 @@ struct MusicWriteEngine: Sendable {
             Log.music.error("The bridge couldn't add a playlist it made to the owner's limit")
         }
         do throws(Stop) {
-            if !description.isEmpty { _ = try run(MusicScripts.describe, [id, description]) }
-            if let folder { _ = try run(MusicScripts.moveToFolder, [id, folder]) }
-            let notAdded =
-                songs.isEmpty
-                ? [] : try run(MusicScripts.addSongs, [id] + songs).split(whereSeparator: \.isNewline).map(String.init)
+            made(id)
+            let rest = MusicJournaledChange(
+                change: MusicPendingChange(
+                    request: request, playlist: id, description: description.isEmpty ? nil : description,
+                    folder: folder.map { .some($0) }, add: songs),
+                start: MusicPlaylistState(
+                    className: "userPlaylist", smart: false, name: name, description: "", parent: nil, entries: []),
+                made: true)
+            try journal(rest)
+            let notAdded = try apply(rest, to: rest.start)
+            endChange()
             return (id, notAdded)
         } catch {
             throw Stop(error.answer.status == 504 ? .musicOutcomeUnknown(id: id) : error.answer)
@@ -469,7 +569,7 @@ struct MusicWriteEngine: Sendable {
     }
 
     private func catalog() throws(Stop) -> MusicCatalog {
-        guard let catalog = access.catalog() else { throw .unavailable(messages.musicLoading()) }
+        guard let catalog = access.catalog(false) else { throw .unavailable(messages.musicLoading()) }
         return catalog
     }
 
@@ -477,12 +577,15 @@ struct MusicWriteEngine: Sendable {
         Set(catalog.playlists.filter { $0.kind == .folder }.map(\.id))
     }
 
-    // The playlist as the library serves it, checked against `globalID` in this read rather than the snapshot.
-    private func served(_ id: String, _ state: MusicPlaylistState, in catalog: MusicCatalog) -> MusicPlaylist {
+    // The playlist as the library serves it, checked against `globalID` in this read rather than the snapshot. One
+    // this read doesn't list is unknown, unless this write made it.
+    private func served(
+        _ id: String, _ state: MusicPlaylistState, in catalog: MusicCatalog, made: Bool = false
+    ) -> MusicPlaylist {
         let items = Dictionary(catalog.items.map { ($0.id, $0.kind) }, uniquingKeysWith: { first, _ in first })
         let known = catalog.playlists.first { $0.id == id }
         let published: MusicCatalog.Playlist.Published =
-            known?.published ?? (access.readsPublished() ? .no : .unknown)
+            known?.published ?? (made && access.readsPublished() ? .no : .unknown)
         return MusicLibrary.make(
             MusicCatalog.Playlist(
                 id: id, name: state.name, kind: known?.kind ?? .regular, parent: state.parent, entries: state.entries,
@@ -493,16 +596,16 @@ struct MusicWriteEngine: Sendable {
             served: nil)
     }
 
-    private func writable(_ id: String, _ state: MusicPlaylistState, in catalog: MusicCatalog) throws(Stop)
-        -> MusicPlaylist
-    {
+    private func writable(
+        _ id: String, _ state: MusicPlaylistState, in catalog: MusicCatalog, made: Bool = false
+    ) throws(Stop) -> MusicPlaylist {
         let kind = catalog.playlists.first { $0.id == id }?.kind
         guard kind != .apple, kind != .folder else {
             throw .refused(.readOnlyPlaylist, "Music keeps this playlist itself, so the bridge doesn't change it.")
         }
-        let served = served(id, state, in: catalog)
+        let served = served(id, state, in: catalog, made: made)
         switch served.readOnly {
-        case nil: break
+        case nil where kind != nil || made: break
         case "smart":
             throw .refused(.readOnlyPlaylist, "This is a Smart Playlist: Music chooses its songs by its rules.")
         case "apple_music":
@@ -628,7 +731,7 @@ struct MusicWriteEngine: Sendable {
 
     // Reads the playlist at once and again a moment later, and answers it as Music holds it then.
     private func readBack(
-        _ id: String, expected: Expected, catalog: MusicCatalog, fields: [String: JSONValue]
+        _ id: String, expected: Expected, catalog: MusicCatalog, made: Bool = false, fields: [String: JSONValue]
     ) throws(Stop) -> WriteAnswer {
         let folders = folders(catalog)
         let first = try playlist(id, after: true)
@@ -638,7 +741,7 @@ struct MusicWriteEngine: Sendable {
         answer["applied"] = .bool(
             first.map { expected.holds($0, folders: folders) } == true && expected.holds(after, folders: folders))
         answer["id"] = .string(id)
-        answer["playlist"] = served(id, after, in: catalog).json
+        answer["playlist"] = served(id, after, in: catalog, made: made).json
         return .ok(answer)
     }
 

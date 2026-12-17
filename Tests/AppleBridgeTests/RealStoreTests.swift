@@ -165,7 +165,10 @@ struct RealStoreTests {
         let (library, catalog) = try reader.library(artwork: { _ in nil })
         let read = clock.now - start
 
-        let service = MusicService(reader: reader, pending: MemoryChangeJournal(), now: { Date() })
+        let temporary = try TemporaryFolder()
+        let service = MusicService(
+            reader: reader, pending: MemoryChangeJournal(),
+            baseline: MusicBaselineFile(home: BridgeHome(folder: try temporary.folder("Home"))), now: { Date() })
         let pagesStart = clock.now
         let first = try await service.firstPage(for: .appleMusic)
         var sizes: [Int] = []

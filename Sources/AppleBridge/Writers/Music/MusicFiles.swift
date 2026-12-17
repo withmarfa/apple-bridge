@@ -58,24 +58,34 @@ struct MusicPendingChange: Sendable, Codable, Equatable {
     }
 }
 
+// An admitted change with the playlist as it was before the bridge wrote any of it.
+struct MusicJournaledChange: Sendable, Codable, Equatable {
+    let change: MusicPendingChange
+    let start: MusicPlaylistState
+    // The bridge made the playlist in this write, so iTunesLibrary may not list it yet.
+    var made = false
+    // The entries the last run of moves started from.
+    var moving: [String]?
+}
+
 protocol MusicChangeJournal: Sendable {
-    func pending() throws -> MusicPendingChange?
-    func begin(_ change: MusicPendingChange) throws
+    func pending() throws -> MusicJournaledChange?
+    func begin(_ change: MusicJournaledChange) throws
     func finish() throws
 }
 
 struct MusicChangeFile: MusicChangeJournal {
     let home: BridgeHome
 
-    func pending() throws -> MusicPendingChange? {
+    func pending() throws -> MusicJournaledChange? {
         guard let data = try readPrivateFile(home.musicJournalFile) else { return nil }
-        guard let change = try? JSONDecoder().decode(MusicPendingChange.self, from: data) else {
+        guard let change = try? JSONDecoder().decode(MusicJournaledChange.self, from: data) else {
             throw BridgeFileError.invalid(home.musicJournalFile.path, "not the JSON the bridge writes")
         }
         return change
     }
 
-    func begin(_ change: MusicPendingChange) throws {
+    func begin(_ change: MusicJournaledChange) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         try home.withLock { try home.writeAtomically(encoder.encode(change), to: home.musicJournalFile) }
@@ -91,10 +101,10 @@ struct MusicChangeFile: MusicChangeJournal {
 }
 
 final class MemoryChangeJournal: MusicChangeJournal {
-    private let change = Mutex<MusicPendingChange?>(nil)
+    private let change = Mutex<MusicJournaledChange?>(nil)
 
-    func pending() throws -> MusicPendingChange? { change.withLock { $0 } }
-    func begin(_ change: MusicPendingChange) throws { self.change.withLock { $0 = change } }
+    func pending() throws -> MusicJournaledChange? { change.withLock { $0 } }
+    func begin(_ change: MusicJournaledChange) throws { self.change.withLock { $0 = change } }
     func finish() throws { change.withLock { $0 = nil } }
 }
 
@@ -106,6 +116,8 @@ struct MusicDeletedPlaylist: Sendable, Codable, Equatable {
     let folder: String?
     let entries: [String]
     let deleted: Date
+    // The playlist a restore made from this copy.
+    var restoredAs: String?
 
     func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -115,6 +127,7 @@ struct MusicDeletedPlaylist: Sendable, Codable, Equatable {
         try container.encode(folder, forKey: .folder)
         try container.encode(entries, forKey: .entries)
         try container.encode(deleted, forKey: .deleted)
+        try container.encode(restoredAs, forKey: .restoredAs)
     }
 }
 
@@ -179,4 +192,72 @@ final class MemoryDeletedStore: MusicDeletedStore {
     func copy(of playlist: String) throws -> MusicDeletedPlaylist? { copies.withLock { $0[playlist] } }
     func keep(_ copy: MusicDeletedPlaylist) throws { copies.withLock { $0[copy.id] = copy } }
     func remove(_ playlist: String) throws { copies.withLock { _ = $0.removeValue(forKey: playlist) } }
+}
+
+// The unfinished changes the bridge dropped since it started, newest last.
+final class MusicDroppedChanges: Sendable {
+    static let kept = 20
+
+    private let changes = Mutex<[AppStatus.DroppedChange]>([])
+
+    var value: [AppStatus.DroppedChange] { changes.withLock { $0 } }
+
+    func add(_ change: AppStatus.DroppedChange) {
+        changes.withLock { $0 = Array(($0 + [change]).suffix(Self.kept)) }
+    }
+}
+
+/// The Music library's size when the bridge last served it.
+///
+/// A read that finds far fewer songs, as when Music is signed out of iCloud Music Library, is refused with
+/// `music_library_shrank` rather than served as a smaller library.
+public struct MusicBaseline: Sendable, Codable, Equatable {
+    var songs: Int
+    // Songs in the library that iCloud holds.
+    var cloud: Int
+
+    static let minimumDrop = 500
+    static let cloudStatuses: Set<String> = ["matched", "purchased", "subscription", "uploaded"]
+
+    init(songs: Int, cloud: Int) {
+        self.songs = songs
+        self.cloud = cloud
+    }
+
+    init(_ library: MusicLibrary) {
+        let held = library.songs.filter(\.inLibrary)
+        self.init(songs: held.count, cloud: held.count { $0.cloudStatus.map(Self.cloudStatuses.contains) == true })
+    }
+
+    func shrank(to now: MusicBaseline) -> Bool {
+        func fell(_ before: Int, _ after: Int) -> Bool { after * 2 < before && before - after >= Self.minimumDrop }
+        return fell(songs, now.songs) || fell(cloud, now.cloud)
+    }
+
+    /// Takes the library as the next read finds it as its size, after songs were removed on purpose.
+    public static func forget(in home: BridgeHome) throws {
+        try home.withLock {
+            guard unlink(home.musicBaselineFile.path) == 0 || errno == ENOENT else {
+                throw BridgeFileError.system("unlink", home.musicBaselineFile.path, errno)
+            }
+        }
+    }
+}
+
+struct MusicBaselineFile: Sendable {
+    let home: BridgeHome
+
+    func load() throws -> MusicBaseline? {
+        guard let data = try readPrivateFile(home.musicBaselineFile) else { return nil }
+        guard let baseline = try? JSONDecoder().decode(MusicBaseline.self, from: data) else {
+            throw BridgeFileError.invalid(home.musicBaselineFile.path, "not the JSON the bridge writes")
+        }
+        return baseline
+    }
+
+    func save(_ baseline: MusicBaseline) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try home.withLock { try home.writeAtomically(encoder.encode(baseline), to: home.musicBaselineFile) }
+    }
 }

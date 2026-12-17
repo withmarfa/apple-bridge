@@ -74,6 +74,19 @@ final class Captured: Sendable {
         #expect(after.output.contains("apple-notes\tNotes\tnot approved"))
     }
 
+    @Test func acceptMusicForgetsTheLibrarysSize() async throws {
+        let bridgeHome = BridgeHome(folder: home)
+        try MusicBaselineFile(home: bridgeHome).save(MusicBaseline(songs: 1000, cloud: 900))
+
+        let (exit, captured) = await run("accept", "music")
+
+        #expect(exit == .success && captured.output.isEmpty)
+        #expect(captured.errors.contains("next read"))
+        #expect(try MusicBaselineFile(home: bridgeHome).load() == nil)
+        #expect(await run("accept", "music").0 == .success, "nothing to forget")
+        #expect(await run("accept", "notes").0 == .usage)
+    }
+
     @Test func portShowsAndSets() async throws {
         let (_, standard) = await run("port")
         #expect(standard.output == "47219\n")

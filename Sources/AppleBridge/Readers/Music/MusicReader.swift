@@ -46,7 +46,7 @@ struct MusicReader: Sendable {
     ) throws(Unavailable) -> (MusicLibrary, MusicCatalog) {
         guard let account = access.account() else { throw messages.musicSignedOut() }
         guard let columns = MusicColumns.parse(try read(MusicScripts.columns)) else { throw messages.musicBusy() }
-        guard let catalog = access.catalog() else { throw messages.musicLoading() }
+        guard let catalog = access.catalog(true) else { throw messages.musicLoading() }
         return (
             try MusicLibrary.build(
                 catalog: catalog, columns: columns, account: account, messages: messages, artwork: artwork), catalog
@@ -83,6 +83,14 @@ extension AvailabilityMessages {
         Unavailable(
             .storeBusy,
             message: "Music is still loading its library, or its library couldn't be read. Try again in a moment.")
+    }
+
+    func musicLibraryShrank() -> Unavailable {
+        Unavailable(
+            .musicLibraryShrank,
+            message: "Music holds far fewer songs than when the bridge last read it, as when Music is signed out of "
+                + "iCloud Music Library, so the bridge serves nothing until it is back. If the songs were removed on "
+                + "purpose, run apple-bridge accept music.")
     }
 
     func musicWriting() -> Unavailable {

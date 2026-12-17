@@ -47,7 +47,7 @@ struct MusicSelfTest {
             record("The bridge may control Music", false, automation.rawValue)
             return nil
         }
-        guard let catalog = access.catalog() else {
+        guard let catalog = access.catalog(false) else {
             record("Read the library", false, "")
             return nil
         }
@@ -192,7 +192,7 @@ struct MusicSelfTest {
             left += 1
         }
         if let folder {
-            let fresh = access.catalog()
+            let fresh = access.catalog(false)
             let holds = fresh?.playlists.contains { $0.parent == folder } ?? true
             let named = fresh?.playlists.first { $0.id == folder }?.name.hasPrefix(ours) == true
             if holds || !named
@@ -219,7 +219,7 @@ struct MusicSelfTest {
     }
 
     private func otherPlaylist() -> String? {
-        access.catalog()?.playlists.first { $0.kind == .regular && !made.contains($0.id) }?.id
+        access.catalog(false)?.playlists.first { $0.kind == .regular && !made.contains($0.id) }?.id
     }
 
     private func wait(for limit: Duration, until done: () -> Bool) -> Bool {

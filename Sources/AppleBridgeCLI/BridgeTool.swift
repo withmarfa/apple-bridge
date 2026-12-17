@@ -29,6 +29,7 @@ struct BridgeTool: Sendable {
           test reminders     Run the running bridge's self-test of every Reminders write.
           test notes         Run the running bridge's self-test of every Notes write.
           test music         Run the running bridge's self-test of every Music write.
+          accept music       Serve the Music library at its size now, after songs were removed on purpose.
           serve              Run the bridge in this terminal until it is stopped.
 
         Plugins: \(BridgePlugin.allCases.map(\.rawValue).joined(separator: ", "))
@@ -60,6 +61,7 @@ struct BridgeTool: Sendable {
         case ("test", 1) where operands[0] == "reminders": return await selfTest(.reminders)
         case ("test", 1) where operands[0] == "notes": return await selfTest(.notes)
         case ("test", 1) where operands[0] == "music": return await selfTest(.music)
+        case ("accept", 1) where operands[0] == "music": return acceptMusic()
         case ("help", 0), ("--help", 0), ("-h", 0):
             output(Self.usage)
             return .success
@@ -121,6 +123,17 @@ struct BridgeTool: Sendable {
             output("\(plugin.rawValue)\t\(plugin.app.displayName)\t\(state)\n")
         }
         return .success
+    }
+
+    private func acceptMusic() -> Exit {
+        do {
+            try MusicBaseline.forget(in: home)
+            errors("The bridge serves the Music library at the size its next read finds.\n")
+            return .success
+        } catch {
+            errors("apple-bridge: \(error)\n")
+            return .failure
+        }
     }
 
     private func showPort() -> Exit {

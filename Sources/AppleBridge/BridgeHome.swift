@@ -32,6 +32,7 @@ public struct BridgeHome: Sendable, Equatable {
     var notesShortcutFile: URL { folder.appending(path: "notes-shortcut.json", directoryHint: .notDirectory) }
     var musicJournalFile: URL { folder.appending(path: "music-journal.json", directoryHint: .notDirectory) }
     var musicDeletedFile: URL { folder.appending(path: "music-deleted.json", directoryHint: .notDirectory) }
+    var musicBaselineFile: URL { folder.appending(path: "music-baseline.json", directoryHint: .notDirectory) }
     var lockFile: URL { folder.appending(path: ".lock", directoryHint: .notDirectory) }
 
     func prepare() throws {

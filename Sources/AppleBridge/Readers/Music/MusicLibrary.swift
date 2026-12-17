@@ -78,7 +78,7 @@ struct MusicColumns: Sendable, Equatable {
 }
 
 // One playlist as Music's scripting holds it now, for a write.
-struct MusicPlaylistState: Sendable, Equatable {
+struct MusicPlaylistState: Sendable, Equatable, Codable {
     var className: String
     var smart: Bool
     var name: String
@@ -188,10 +188,10 @@ struct MusicSong: Sendable, Equatable, Codable {
     let year: Int?
     let released: String?
     let added: String?
-    let lastPlayed: String?
-    let playCount: Int
-    let skipCount: Int
-    let lastSkipped: String?
+    var lastPlayed: String?
+    var playCount: Int
+    var skipCount: Int
+    var lastSkipped: String?
     let inLibrary: Bool
     let mediaKind: String
     let favorite: Bool?
@@ -227,6 +227,15 @@ struct MusicSong: Sendable, Equatable, Codable {
         try container.encode(title, forKey: .title)
         try container.encode(trackNumber, forKey: .trackNumber)
         try container.encode(year, forKey: .year)
+    }
+
+    var withoutPlays: MusicSong {
+        var song = self
+        song.lastPlayed = nil
+        song.playCount = 0
+        song.skipCount = 0
+        song.lastSkipped = nil
+        return song
     }
 
     static func etag(favorite: Bool?, disliked: Bool?, rating: Int?) -> String {

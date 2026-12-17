@@ -213,7 +213,7 @@ A `503` answer says why the bridge can't read the app or write to it, so a clien
 | `not_supported` | `false` | A write to an app the bridge isn't set up to write to, such as a Notes write when the bridge runs without Notes writes turned on, or any Music route when the bridge runs without Music. |
 | `reminders_access` | `false` | A write only. The bridge doesn't have full access to Reminders, which every write needs. Reads carry on without it. The owner allows it in Privacy & Security, or with **Request Reminders Access** in the bridge's menu. |
 | `sharing_unknown` | `false` | A write only. The bridge can't check, inside its own process, whether a list the write touches is shared, so it writes nothing. |
-| `write_failed` | `true` | A write only. Every save of the write returned an error, or the bridge couldn't read or keep its own records of writes before it saved. The message says which. For Notes, macOS refused to start the shortcut, or a script's checks, before it changed anything, found no note or folder with the identifier the bridge sent. For Music, Music refused to make a playlist, or the bridge can't read or keep `music-journal.json` or `music-deleted.json`; a Music read that can't read `music-journal.json` is `write_failed` too. Nothing was written. A write whose save returned is never `write_failed`: if the bridge can't show its result, the answer is [`504 outcome_unknown`](#outcome-unknown). |
+| `write_failed` | `true` | A write only. Every save of the write returned an error, or the bridge couldn't read or keep its own records of writes before it saved. The message says which. For Notes, macOS refused to start the shortcut, or a script's checks, before it changed anything, found no note or folder with the identifier the bridge sent. For Music, Music refused to make a playlist, or the bridge can't read or keep `music-journal.json` or `music-deleted.json`; a Music read that can't read `music-journal.json` or `music-baseline.json` is `write_failed` too. Nothing was written. A write whose save returned is never `write_failed`: if the bridge can't show its result, the answer is [`504 outcome_unknown`](#outcome-unknown). |
 | `write_busy` | `true` | A write only. Another write to the same app held the bridge for the whole write deadline, so this one never started. Nothing was written. |
 | `shortcut_missing` | `false` | A Notes write only. Shortcuts doesn't hold the shortcut "Apple Bridge Notes 1". The owner adds it with **Add Notes Shortcut** in the bridge's menu. Nothing was written. |
 | `notes_starting` | `true` | A Notes write only. Notes wasn't running, so the bridge opened it in the background. For a write through the shortcut, also when Notes has been running for less than 30 seconds, since Shortcuts may not find notes yet. Nothing was written. The same request succeeds once Notes has run for 30 seconds. |
@@ -223,7 +223,8 @@ A `503` answer says why the bridge can't read the app or write to it, so a clien
 | `music_starting` | `true` | Music wasn't running, or quit while the bridge asked it something, so the bridge opened it in the background; or Music is still opening and macOS can't yet say whether the bridge may control it. Nothing was written. |
 | `music_automation` | `false` | The bridge may not control Music with Apple events, which every Music read and write needs. The owner allows it with **Allow Control of Music** in the bridge's menu, or turns on Music under the bridge in Privacy & Security > Automation. Nothing was written. |
 | `music_busy` | `true` | Music didn't answer a script within its time limit, or answered one the bridge can't read. Nothing was written. |
-| `music_writing` | `true` | The bridge is finishing a playlist change it started and didn't finish, such as one a restart cut short. See [What every Music write has in common](#what-every-music-write-has-in-common). |
+| `music_writing` | `true` | The bridge is finishing a playlist change it started and didn't finish, such as one a restart cut short, or it tried and Music didn't finish it. See [What every Music write has in common](#what-every-music-write-has-in-common). |
+| `music_library_shrank` | `false` | Music holds fewer than half the songs it held at the bridge's last read, and at least 500 fewer, counting either every song in the library or those held in iCloud Music Library. This happens when Music is signed out of iCloud Music Library, so the bridge serves nothing that would look like the songs were removed. Once the songs are back, the same request succeeds. If they were removed on purpose, the owner runs `apple-bridge accept music`. |
 
 `message` names the program that holds the permissions, such as "Apple Bridge WithMarfa (Dev)". A client shows it to the owner as it is.
 
@@ -252,6 +253,7 @@ Any program can answer this route, so a client uses it only to tell whether some
   "available": false,
   "capabilities": {"flag": false, "restore": false, "sections": false, "subtasks": false, "tags": false, "write": false},
   "capabilityMessages": {"flag": "…", "restore": "…", "sections": "…", "subtasks": "…", "tags": "…", "write": "…"},
+  "droppedChanges": null,
   "message": "…",
   "permissions": {"automation": null, "fullDiskAccess": "denied", "reminders": "notDetermined"},
   "reason": "full_disk_access",
@@ -272,6 +274,7 @@ Any program can answer this route, so a client uses it only to tell whether some
 | `capabilities` | object | Features that can turn off on their own, each `true` while it works. For Reminders, the six in [Capabilities](#capabilities). For Notes, the two in [Notes capabilities](#notes-capabilities). For Music, the two in [Music capabilities](#music-capabilities). Empty for Voice Memos, for Notes when the bridge doesn't write to it, and for Music when the bridge doesn't serve it. |
 | `capabilityMessages` | object | For each capability that is `false`, a sentence for the owner that says why and what turns it on again. Empty when every capability is `true`. |
 | `writeLimit` | object or null | For Reminders, the owner's [write limit](#the-owners-write-limit): `lists` holds the `id` of each list the plugin may write, sorted, or `null` when no limit is set or it can't be read; `readable` is `false` when the bridge can't read the limit file, and then it refuses every write; and `refused` counts the writes refused as `outside_limit` since the bridge started. For Notes, the same, with `folders` in place of `lists` (see [The owner's Notes write limit](#the-owners-notes-write-limit)). For Music, the same, with `playlists` (see [The owner's Music write limit](#the-owners-music-write-limit)). The fields the app doesn't use are `null`. `null` for Voice Memos, for Notes when the bridge doesn't write to it, and for Music when the bridge doesn't serve it. |
+| `droppedChanges` | array or null | For Music, each playlist change cut short that the bridge dropped rather than finished since it started, at most the 20 newest. See [What every Music write has in common](#what-every-music-write-has-in-common). Each has `request`, the change's `request`; `playlist`, the playlist's `id`; `dropped`, when; and `reason`: `deleted`, Music no longer holds the playlist; `refused`, the playlist became read only or left the owner's write limit; or `changed_in_music`, the playlist changed in a way the change's own steps don't explain. `null` for other apps, and for Music when the bridge doesn't serve it. |
 | `shortcut` | object or null | For Notes, the shortcut the bridge writes through: `name`, `installed`, whether Shortcuts holds a shortcut of that name, and `hasRun`, whether a write through it has shown in Notes. `null` for other apps, and when the bridge doesn't write to Notes. |
 
 ## Reminders lists
@@ -1607,7 +1610,7 @@ Every `id` is Music's persistent ID for the item: 16 uppercase hexadecimal digit
 | `name` | string | The playlist's name. |
 | `description` | string | The playlist's description, or `""`. |
 | `kind` | string | `playlist`, `smart` for a Smart Playlist, or `apple_music` for an Apple Music playlist added to the library. |
-| `published` | boolean or null | `true` when the playlist is published to Apple Music, as a shared or collaborative playlist is: it has an identifier in Apple Music. `null` when the bridge can't tell on this macOS (see [Music capabilities](#music-capabilities)). |
+| `published` | boolean or null | `true` when the playlist is published to Apple Music, as a shared or collaborative playlist is: it has an identifier in Apple Music. `null` when the bridge can't tell: on a version of macOS other than 27 (see [Music capabilities](#music-capabilities)), when iTunesLibrary gives a value the bridge doesn't know, and for a playlist that Music's scripting lists and iTunesLibrary doesn't yet. A playlist made collaborative on another device is `false` until iCloud brings the change to this Mac, so the bridge may change it before then. |
 | `folder` | string or null | The `id` of the folder that holds it, or `null` at the top of the library. |
 | `entries` | array | The `id` of each song in the playlist, in Music's order, holding a song as many times as the playlist does. Only songs the library serves are listed. |
 | `readOnly` | string or null | Why the bridge won't change the playlist, or `null` when it may. See below. |
@@ -1664,7 +1667,7 @@ Every `id` is Music's persistent ID for the item: 16 uppercase hexadecimal digit
 
 The first request reads the library and keeps it as a snapshot for 120 seconds, one for each plugin. The bridge fills each page in order with folders, then playlists, then albums, then songs, up to 4 MiB of items, or one item that is larger than that, so a kind can start on one page and end on another. A request with a `page` from `next` answers that page of the snapshot, and one for a snapshot the bridge no longer holds, or a `page` it never gave, is `409 snapshot_expired`. The `account` and the `revision` come on every page.
 
-A library of about 15,000 songs and 4,000 albums is about 11 MB in three pages. On an M4 Mac mini, the first read after the bridge starts takes about 7 seconds, since it hashes about 490 MB of artwork, and later reads take about 3.5 seconds, except that a read more than 15 minutes after the artwork was last hashed hashes all of it again. The later pages answer at once from the snapshot.
+A library of about 15,000 songs and 4,000 albums is about 11 MB in three pages. On an M4 Mac mini, the first read after the bridge starts takes about 7 seconds, since it hashes about 490 MB of artwork, and later reads take about 3.5 seconds. A later read hashes again the artwork of each song whose modification date changed, and of one song in 24 besides, a different share each read, so artwork that changes with no new modification date shows within 24 reads. The later pages answer at once from the snapshot.
 
 ## Music revision
 
@@ -1674,9 +1677,9 @@ A library of about 15,000 songs and 4,000 albums is about 11 MB in three pages. 
 {"revision": "…"}
 ```
 
-The `revision` is a hash of the `account` and every item the library serves. It is the value the library serves in `revision`. It changes when anything the library serves changes, including a play, which changes a song's `playCount` and `lastPlayed`, and new artwork, which changes an album's `artwork`.
+The `revision` is a hash of the `account` and every item the library serves. It is the value the library serves in `revision`. It changes when anything the library serves changes, including new artwork, which changes an album's `artwork`, except a song's `playCount`, `lastPlayed`, `skipCount` and `lastSkipped`: a play or a skip doesn't change it, so playing music doesn't start a client's read. Every library read serves those fields as Music holds them then, so a client that reads on a schedule gets them at its next read.
 
-Computing it reads the whole library, about 3 seconds for 15,000 songs, and hashes the artwork of each song whose modification date has changed, and all artwork again once 15 minutes have passed, so the bridge keeps the last one and answers it at once until something may have changed: iTunesLibrary announces a change to the library, the bridge writes to Music, or 15 minutes have passed. A change that Music doesn't announce shows within those 15 minutes. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
+Computing it reads the whole library, about 3 seconds for 15,000 songs, and hashes artwork as a library read does, so the bridge keeps the last one and answers it at once until something may have changed: iTunesLibrary announces a change to the library, the bridge writes to Music, or 15 minutes have passed. A change that Music doesn't announce shows within those 15 minutes. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
 
 ## Music artwork
 
@@ -1703,7 +1706,11 @@ A `playlist` in an answer is a playlist exactly as `GET /v1/music/library` serve
 - **Read-only playlists are never written:** a Smart Playlist, an Apple Music playlist, a folder, a playlist that is or may be published to Apple Music, and one that holds an item other than a song or a music video. See `readOnly` in [Music playlist fields](#music-playlist-fields). The bridge checks this against Music as it is when the write runs, not against the snapshot.
 - **A song is added only from the library.** A song that is only in a playlist is refused with `song_not_in_library`. The bridge adds no song to the library and deletes none from it.
 - **Every write is read back twice,** at once and again 3 seconds later, since Music can undo a change a moment after it shows it (Music 1.7). `applied` is `true` only when both reads show the whole write.
-- **A change that was cut short is finished first.** Before it changes a playlist, the bridge records the change in `music-journal.json`, and clears it once Music holds the change. If the bridge stops in between, as when the Mac restarts, it finishes the change when it starts again, before any other Music write. Until then, every Music read is `503 unavailable` with the reason `music_writing`, and a Music write first finishes the change.
+- **A change that was cut short is finished first.** Before it changes a playlist, the bridge records the change and the playlist as it was in `music-journal.json`, and clears it once Music holds the change. A create records the steps after Music makes the playlist in the same way. If the bridge stops in between, as when the Mac restarts, a Music write first finishes the change, before anything else. While the change is recorded, every Music read is `503 unavailable` with the reason `music_writing`. Finishing it:
+  - goes on only when the playlist is as it was or as one of the change's own steps left it, and then answers the write it came before as usual;
+  - drops the change, changes nothing and reports it in `droppedChanges` in [`/v1/status`](#status) when Music no longer holds the playlist, the playlist became read only or left the owner's write limit, or it changed in Music in any other way, so an edit made in Music meanwhile stays;
+  - keeps the change and answers `503 unavailable` with the reason `music_writing` when it fails or Music doesn't answer in time, or with the reason Music gives, such as `music_busy`, so a later write tries again.
+- **A library that shrank is served no more.** The bridge keeps the number of songs in the library, and of those in iCloud Music Library, in `music-baseline.json`. A read that finds fewer than half of either, and at least 500 fewer, is `503 unavailable` with the reason `music_library_shrank`, so a client never takes a library that iCloud took away for one the person emptied.
 
 ### The order of the Music checks
 
@@ -1750,7 +1757,7 @@ The answer:
 | `notAdded` | array | The `id` of each song Music didn't add. |
 | `playlist` | object | The playlist as Music holds it. |
 
-Music makes the playlist first, then adds the description, moves it into the folder and adds the songs. The bridge records the `request` before Music makes the playlist, and its `id` once Music answers. A create sent again with the same `request` whose first try asked Music less than 10 minutes ago, and whose playlist the bridge doesn't know yet, gets [`504 outcome_unknown`](#music-outcome-unknown) and makes nothing. While the owner's write limit is set, the new playlist joins it.
+Music makes the playlist first, then adds the description, moves it into the folder and adds the songs. The bridge records the `request` before Music makes the playlist, and its `id` and the remaining steps once Music answers, so a create cut short after Music made the playlist is finished as any [cut-short change](#what-every-music-write-has-in-common) is. A create sent again with the same `request` answers `made` `earlier`, with `applied` whether Music holds the playlist as the request asked, apart from a folder or songs it no longer holds, and `notAdded` the songs of the request the playlist doesn't hold. A create sent again whose first try asked Music less than 10 minutes ago, and whose playlist the bridge doesn't know yet, gets [`504 outcome_unknown`](#music-outcome-unknown) and makes nothing. While the owner's write limit is set, the new playlist joins it.
 
 ### Change a playlist
 
@@ -1767,7 +1774,7 @@ Every field but `request` and `etag` is optional, and the bridge changes only wh
 | `name` | string | The new name, as for a create. |
 | `description` | string | The new description, as for a create. |
 | `folder` | string or null | The `id` of the folder to move the playlist into. `null` asks for the top of the library, which Music's scripting can't do: see below. |
-| `remove` | array | The `id` of each song to remove, each once. Every copy of the song in the playlist is removed. |
+| `remove` | array | The `id` of each song to remove, each once. Every copy of the song in the playlist is removed. The bridge removes a song by its `id`, not by its position, so a song another app moved meanwhile is still the one removed. |
 | `add` | array | The `id` of each song to add at the end, each once, each in the library. A song the playlist already holds isn't added again. |
 | `order` | array | The `id` of every song the playlist holds after the removals and additions, each once, in the new order. |
 
@@ -1784,7 +1791,7 @@ The answer:
 - **A song can't be both added and removed** in one change: `422 invalid_request`.
 - **A change is at most 2,500 steps in Music:** one for each of `name`, `description` and `folder` the body holds, one for each copy removed and each song added, and one for each song `order` moves. A larger change is `422 too_many_changes`. A client sends it in smaller changes.
 
-The bridge reorders by moving songs to the end one at a time, and leaves the longest start of the new order that is already in place where it is. If Music no longer holds exactly the songs of `order` when it comes to reorder, the bridge leaves the order alone, and `applied` is `false`.
+The bridge reorders by moving songs to the end one at a time, and leaves the longest start of the new order that is already in place where it is. If Music no longer holds exactly the songs of `order` when it comes to reorder, the bridge leaves the order alone, and `applied` is `false`. Before each move, Music checks that the song at the position is the one the bridge expects. If it isn't, because the playlist changed in Music meanwhile, the bridge stops, keeps the change recorded, and answers [`504 outcome_unknown`](#music-outcome-unknown). The next Music write then finds an edit made in Music and drops the change, as [What every Music write has in common](#what-every-music-write-has-in-common) says.
 
 ### Delete a playlist
 
@@ -1810,7 +1817,7 @@ Music deletes the playlist. Its songs stay in the library. Before it deletes, th
 {"request": "…"}
 ```
 
-`<id>` is the `id` of a playlist the bridge deleted in the last 30 days. Music can't bring back a deleted playlist, so the bridge makes a new one from its copy, with the name, the description and the songs, in the folder it was in if that folder still exists, and at the top of the library otherwise. The answer is as for a create, with the new playlist's `id`, and `notAdded` lists every song of the copy that isn't in the library now or that Music didn't add. A restore sent again with the same `request` answers as a create does. While the owner's write limit is set, `<id>` must be in it, and the new playlist joins it. A playlist the bridge keeps no copy of is `404 not_found`.
+`<id>` is the `id` of a playlist the bridge deleted in the last 30 days. Music can't bring back a deleted playlist, so the bridge makes a new one from its copy, with the name, the description and the songs, in the folder it was in if that folder still exists, and at the top of the library otherwise. The answer is as for a create, with the new playlist's `id`. The bridge adds no song to the library, so a restore can't bring back a song that isn't in the library now: `notAdded` lists each such song of the copy, and each that Music didn't add. A restore sent again with the same `request` answers as a create does. The bridge restores each copy once: another restore of the same `<id>` is `404 not_found`, with a message that gives the `id` of the playlist it made. While the owner's write limit is set, `<id>` must be in it, and the new playlist joins it. A playlist the bridge keeps no copy of is `404 not_found`.
 
 ### Change a song
 
@@ -1841,7 +1848,7 @@ Each is optional, and the bridge changes only what the body holds. `favorite` an
 | Capability | What needs it | It is `false` when |
 | --- | --- | --- |
 | `write` | Every write. | The bridge may not control Music, or can't tell yet because Music isn't running, or it can't read the owner's write limit. |
-| `published` | Every playlist change and delete. | iTunesLibrary on this macOS doesn't show which playlists are published to Apple Music. Then every playlist is `published` `null` and `readOnly` `unknown`, so the bridge changes no playlist. A create, a restore and a song change still work. |
+| `published` | Every playlist change and delete. | The Mac runs a version of macOS other than 27, or iTunesLibrary on it doesn't show which playlists are published to Apple Music. The bridge reads that from an identifier iTunesLibrary gives only on macOS 27. Then every playlist is `published` `null` and `readOnly` `unknown`, so the bridge changes no playlist. A create, a restore and a song change still work. |
 
 A write checks these conditions itself when it runs, so a capability is a report, not a switch.
 
@@ -1889,7 +1896,7 @@ The body is as for [Reminders refusals](#refusals). The bridge wrote nothing.
 {"error": "outcome_unknown", "message": "<a sentence for the owner>"}
 ```
 
-The bridge can't tell whether the write was applied: it didn't finish inside the write deadline, a script for Music failed or timed out once the bridge had started to write, Music couldn't be read after the write, or a create's first try with the same `request` asked Music less than 10 minutes ago and the bridge doesn't know its playlist yet. After Music made a playlist, the answer also has `id`, the new playlist's `id`. The write may still be applied: a client reads the library before it decides, and sends a create or a restore again only with the same `request`.
+The bridge can't tell whether the write was applied: it didn't finish inside the write deadline, a script for Music failed or timed out once the bridge had started to write, a reorder found another song than it expected, Music couldn't be read after the write, or a create's first try with the same `request` asked Music less than 10 minutes ago and the bridge doesn't know its playlist yet. After Music made a playlist, the answer also has `id`, the new playlist's `id`. The write may still be applied: a client reads the library before it decides, and sends a create or a restore again only with the same `request`.
 
 ## Test vector
 

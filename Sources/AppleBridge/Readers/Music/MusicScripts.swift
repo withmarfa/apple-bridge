@@ -129,14 +129,14 @@ enum MusicScripts {
             end run
             """)
 
-    // The positions come highest first, so each delete leaves the next position where it was.
+    // Removes every copy of each song, by persistent ID, so an entry another app moved meanwhile stays.
     static let removeEntries = MusicScript(
         source: """
             on run argv
                 tell application id "com.apple.Music"
                     set thePlaylist to first user playlist whose persistent ID is item 1 of argv
-                    repeat with position from 2 to count of argv
-                        delete track ((item position of argv) as integer) of thePlaylist
+                    repeat with theIndex from 2 to count of argv
+                        delete (every track of thePlaylist whose persistent ID is item theIndex of argv)
                     end repeat
                 end tell
             end run
@@ -164,16 +164,20 @@ enum MusicScripts {
             end run
             """)
 
-    // Moving an entry to the end is the one move Music takes inside a playlist (Music 1.7).
+    // Moving an entry to the end is the one move Music takes inside a playlist (Music 1.7). Each move names the
+    // song it expects at that position and stops with "changed" when another is there.
     static let moveToEnd = MusicScript(
         source: """
             on run argv
                 tell application id "com.apple.Music"
                     set thePlaylist to first user playlist whose persistent ID is item 1 of argv
-                    repeat with position from 2 to count of argv
-                        move track ((item position of argv) as integer) of thePlaylist to end of thePlaylist
+                    repeat with theIndex from 2 to count of argv by 2
+                        set theTrack to track ((item theIndex of argv) as integer) of thePlaylist
+                        if persistent ID of theTrack is not item (theIndex + 1) of argv then return "changed"
+                        move theTrack to end of thePlaylist
                     end repeat
                 end tell
+                return ""
             end run
             """)
 

@@ -160,6 +160,7 @@ marfa plugins secret apple-reminders apple_bridge_key --clear
 | `apple-bridge limit apple-music --playlists <id>...` | Lets the plugin write only these playlists. A playlist the plugin creates or restores joins them. |
 | `apple-bridge limit apple-music --clear` | Lets the plugin write every playlist that isn't read only. |
 | `apple-bridge limit apple-music` | Prints the playlists the plugin may write. |
+| `apple-bridge accept music` | Serves the Music library at the size the bridge's next read finds, after songs were removed on purpose. Until then, a library with far fewer songs than the bridge last read is unavailable, with the reason `music_library_shrank`. |
 | `apple-bridge test reminders` | Asks the running bridge to test every Reminders write in two lists of its own, named "Apple Bridge self-test", which it deletes after. Prints each check, and exits 1 if one fails. Their reminders stay in Recently Deleted until Reminders removes them. |
 | `apple-bridge test notes` | Asks the running bridge to test every Notes write in two folders of its own, whose names start with "Apple Bridge self-test", which it deletes after. Prints each check, and exits 1 if one fails. Their notes stay in Recently Deleted until Notes removes them. |
 | `apple-bridge test music` | Asks the running bridge to test every Music write on a folder and playlists of its own, whose names start with "Apple Bridge self-test", which it deletes after. It also changes one song's rating and sets it back. Prints each check, and exits 1 if one fails. |
@@ -179,8 +180,9 @@ The bridge keeps its files in `~/Library/Application Support/WithMarfa/Apple Bri
 | `limits.json` | The lists, folders or playlists each plugin may write, when the owner set a limit. Mode 0600. |
 | `journal.json` | The identifier given to each of the newest 1,000 creates, by the caller's request identifier, and when its save returned, so a create sent again isn't made twice. No title or other content. Mode 0600. |
 | `notes-shortcut.json` | The name of each Notes shortcut a write has shown through. Mode 0600. |
-| `music-journal.json` | A playlist change the bridge started and hasn't finished, so it can finish it after a restart. It holds the change itself, including a new name or description. Mode 0600. |
-| `music-deleted.json` | A copy of each playlist the bridge deleted in the last 30 days, with its name, description, folder and songs, so a restore can make it again. Mode 0600. |
+| `music-journal.json` | A playlist change the bridge started and hasn't finished, so it can finish it after a restart. It holds the change itself, including a new name or description, and the playlist's name, description, folder and songs before it. Mode 0600. |
+| `music-deleted.json` | A copy of each playlist the bridge deleted in the last 30 days, with its name, description, folder and songs, so a restore can make it again, and the playlist a restore made from it. Mode 0600. |
+| `music-baseline.json` | How many songs the Music library held at the bridge's last read, and how many of those iCloud Music Library holds, so a library that shrank isn't served. No names. Mode 0600. |
 | `selftest-request.json`, `selftest-report.json` | A self-test asked for by `apple-bridge test reminders`, `apple-bridge test notes` or `apple-bridge test music`, and its report. Mode 0600. |
 
 The tool and the bridge write these files atomically. They refuse to overwrite `plugins.json`, `bridge.json`, `limits.json` or `journal.json` when they can't read it, so a hand-edited mistake is never lost, and a write that needs `limits.json` or `journal.json` is refused until it's fixed.

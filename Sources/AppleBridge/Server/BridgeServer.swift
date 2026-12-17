@@ -92,7 +92,9 @@ public final class BridgeServer: Sendable {
         let music = configuration.musicAccess.map { access in
             let reader = MusicReader(access: access, messages: messages)
             let changes = MusicChangeFile(home: configuration.home)
-            let service = MusicService(reader: reader, pending: changes, now: { Date() })
+            let service = MusicService(
+                reader: reader, pending: changes, baseline: MusicBaselineFile(home: configuration.home),
+                now: { Date() })
             return MusicDoor(
                 service: service,
                 engine: MusicWriteEngine(

@@ -113,12 +113,17 @@ final class MusicDoor: Sendable {
         } else {
             capabilities.on.insert("write")
         }
+        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
         if access.readsPublished() {
             capabilities.on.insert("published")
+        } else if major == 27 {
+            capabilities.off["published"] =
+                "This update of macOS doesn't show which playlists are published to Apple Music, so the bridge "
+                + "changes no playlist. Update the bridge."
         } else {
             capabilities.off["published"] =
-                "This version of macOS doesn't show which playlists are published to Apple Music, so the bridge "
-                + "changes no playlist. Update the bridge."
+                "The bridge tells playlists published to Apple Music apart only on macOS 27, and this Mac runs macOS "
+                + "\(major), so it changes no playlist. Update the bridge."
         }
         return capabilities
     }
