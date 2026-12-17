@@ -20,8 +20,7 @@ This page is the reference for the HTTP protocol the Apple bridge serves to Marf
 | Connections | 32 open at a time. Further connections wait until one closes. |
 | Library page | 4 MiB of reminders, or one reminder that is larger than that. The accounts and lists come on top of that in every page. For Notes, 4 MiB of notes with their attachments, or one note that is larger than that, with the accounts and folders on top. For Voice Memos, 4 MiB of recordings, or one recording that is larger than that, with the folders on top. For Music, 4 MiB of folders, playlists, albums and songs together, or one item that is larger than that. |
 | Library snapshot | One for each plugin, kept for 120 seconds after the bridge read it. |
-| File range | 8 MiB of a Notes attachment's file in one answer. |
-| Artwork | 8 MiB. An album whose artwork is larger has none. |
+| File range | 8 MiB of a Notes attachment's file, or of a Music album's artwork, in one answer. |
 | Write deadline | 10 seconds for a write to finish, from the moment the bridge has verified the request. For Music, 60 seconds, since reordering a long playlist takes many seconds. A write that isn't finished by then gets `504 outcome_unknown`. |
 | Create wait | 10 minutes after a create's save returned. A create sent again inside that time, whose reminder, list, note or playlist doesn't show yet, gets `504 outcome_unknown` and makes nothing. See [Create a reminder](#create-a-reminder), [Create a note](#create-a-note) and [Create a playlist](#create-a-playlist). |
 
@@ -75,14 +74,14 @@ Some requests are refused by the HTTP parser itself before these checks run, suc
 | `POST /v1/notes/notes/<id>/restore` | Yes | `apple-notes` | [Restore a note](#restore-a-note) |
 | `GET /v1/music/library` | Yes | `apple-music` | [Music library](#music-library) |
 | `GET /v1/music/revision` | Yes | `apple-music` | [Music revision](#music-revision) |
-| `GET /v1/music/artwork/<id>` | Yes | `apple-music` | [Music artwork](#music-artwork) |
+| `GET /v1/music/artwork/<id>?offset=<n>&length=<n>` | Yes | `apple-music` | [Music artwork](#music-artwork) |
 | `POST /v1/music/playlists` | Yes | `apple-music` | [Create a playlist](#create-a-playlist) |
 | `POST /v1/music/playlists/<id>/change` | Yes | `apple-music` | [Change a playlist](#change-a-playlist) |
 | `POST /v1/music/playlists/<id>/delete` | Yes | `apple-music` | [Delete a playlist](#delete-a-playlist) |
 | `POST /v1/music/playlists/<id>/restore` | Yes | `apple-music` | [Restore a playlist](#restore-a-playlist) |
 | `POST /v1/music/songs/<id>/change` | Yes | `apple-music` | [Change a song](#change-a-song) |
 
-The bridge matches a route on the path before any `?`, and then on the method: `/v1/reminders/lists` reads with `GET` and writes with `POST`. The signature covers the whole request target, query included. An `<id>` in a Reminders path is an uppercase UUID, as the bridge serves it; any other spelling matches no route. An `<id>` in a Notes file path is described in [Notes files](#notes-files), and one in a Notes write path in [Notes writes](#notes-writes). An `<id>` in a Music path is a persistent ID, 16 uppercase hexadecimal digits, as the library serves it; any other spelling matches no route, except in an artwork path, where it gets `404 not_found`.
+The bridge matches a route on the path before any `?`, and then on the method: `/v1/reminders/lists` reads with `GET` and writes with `POST`. The signature covers the whole request target, query included. An `<id>` in a Reminders path is an uppercase UUID, as the bridge serves it; any other spelling matches no route. An `<id>` in a Notes file path is described in [Notes files](#notes-files), and one in a Notes write path in [Notes writes](#notes-writes). An `<id>` in a Music path is a persistent ID, 16 uppercase hexadecimal digits, as the library serves it; any other spelling matches no route.
 
 Each plugin may reach one app only:
 
@@ -168,7 +167,7 @@ The bridge can't sign an answer it gives before it verifies a request: the answe
 
 ## Answers
 
-Every answer has `Content-Type: application/json` and `Cache-Control: no-store`, except a range of a file from [Notes files](#notes-files) and an album's artwork from [Music artwork](#music-artwork), which are `application/octet-stream`. JSON keys are sorted, and every field in the tables below is always present, with `null` when it has no value.
+Every answer has `Content-Type: application/json` and `Cache-Control: no-store`, except a range of a file from [Notes files](#notes-files) and a range of an album's artwork from [Music artwork](#music-artwork), which are `application/octet-stream`. JSON keys are sorted, and every field in the tables below is always present, with `null` when it has no value.
 
 An error answer has this body:
 
@@ -185,7 +184,7 @@ An error answer has this body:
 | 401 | `replay` | Yes | The timestamp is outside the window, or the nonce was used before. |
 | 403 | `forbidden_origin` | No | The request has an `Origin` header, or its `Host` header is wrong. |
 | 403 | `wrong_app` | Yes | The route belongs to an app the plugin may not reach. |
-| 404 | `not_found` | Yes | The bridge has no such route, a write names a reminder or a list that Reminders doesn't hold, a write other than a restore names a note that Notes doesn't hold outside Recently Deleted, a file request names an attachment the library doesn't list, a Music write names a playlist or a song that Music doesn't hold, or an album has no artwork. |
+| 404 | `not_found` | Yes | The bridge has no such route, a write names a reminder or a list that Reminders doesn't hold, a write other than a restore names a note that Notes doesn't hold outside Recently Deleted, a file request names an attachment the library doesn't list, a Music write names a playlist or a song that Music doesn't hold, or an artwork request names an album with no artwork. |
 | 405 | `method_not_allowed` | Yes, except on `/v1/hello` | The route takes another method. |
 | 409 | `conflict` | Yes | A write carried an `etag` that isn't the current one. See [Conflict](#conflict), [Notes conflict](#notes-conflict) and [Music conflict](#music-conflict). |
 | 409 | `snapshot_expired` | Yes | A page of the library was asked from a read the bridge no longer holds. See [Pages](#pages) and [Music pages](#music-pages). |
@@ -1517,7 +1516,7 @@ The bridge can't tell whether the write was applied: it didn't finish inside the
 ```json
 {
   "account": "3f9a0c2e71b4d856",
-  "albums": [{"artist": "…", "artwork": "1C2D…", "compilation": false, "discCount": 1, "id": "7A10…", "title": "…", "trackCount": 12, "year": 1997}],
+  "albums": [{"artist": "…", "artwork": {"sha256": "9b1e…", "size": 412836}, "compilation": false, "discCount": 1, "id": "7A10…", "title": "…", "trackCount": 12, "year": 1997}],
   "folders": [{"id": "0E44…", "name": "…", "parent": null}],
   "next": null,
   "playlists": [
@@ -1632,7 +1631,7 @@ Every `id` is Music's persistent ID for the item: 16 uppercase hexadecimal digit
 | `trackCount` | number or null | The album's track count, as Music holds it. |
 | `discCount` | number or null | The number of discs. |
 | `compilation` | boolean | Whether Music marks the album as a compilation. |
-| `artwork` | string or null | The `id` of the song whose artwork stands for the album: the first song, by disc and track, that has artwork. `null` when none has. See [Music artwork](#music-artwork). |
+| `artwork` | object or null | The album's artwork, as `size`, its length in bytes, and `sha256`, the SHA-256 of its bytes in 64 lowercase hexadecimal digits. It is the artwork of the first song, by disc and track, whose artwork iTunesLibrary loads, and the bridge keeps it while that song is unchanged even when a later load fails. `null` when no song's loads. See [Music artwork](#music-artwork). |
 
 ### Music song fields
 
@@ -1665,7 +1664,7 @@ Every `id` is Music's persistent ID for the item: 16 uppercase hexadecimal digit
 
 The first request reads the library and keeps it as a snapshot for 120 seconds, one for each plugin. The bridge fills each page in order with folders, then playlists, then albums, then songs, up to 4 MiB of items, or one item that is larger than that, so a kind can start on one page and end on another. A request with a `page` from `next` answers that page of the snapshot, and one for a snapshot the bridge no longer holds, or a `page` it never gave, is `409 snapshot_expired`. The `account` and the `revision` come on every page.
 
-A library of about 15,000 songs and 4,000 albums is about 10.7 MB in three pages. Reading it takes about 3.5 seconds on an M4 Mac mini, and the later pages answer at once from the snapshot.
+A library of about 15,000 songs and 4,000 albums is about 11 MB in three pages. On an M4 Mac mini, the first read after the bridge starts takes about 7 seconds, since it hashes about 490 MB of artwork, and later reads take about 3.5 seconds. The later pages answer at once from the snapshot.
 
 ## Music revision
 
@@ -1675,13 +1674,21 @@ A library of about 15,000 songs and 4,000 albums is about 10.7 MB in three pages
 {"revision": "…"}
 ```
 
-The `revision` is a hash of the `account` and every item the library serves. It is the value the library serves in `revision`. It changes when anything the library serves changes, including a play, which changes a song's `playCount` and `lastPlayed`.
+The `revision` is a hash of the `account` and every item the library serves. It is the value the library serves in `revision`. It changes when anything the library serves changes, including a play, which changes a song's `playCount` and `lastPlayed`, and new artwork, which changes an album's `artwork`.
 
-Computing it reads the whole library, about 3 seconds for 15,000 songs, so the bridge keeps the last one and answers it at once until something may have changed: iTunesLibrary announces a change to the library, the bridge writes to Music, or 15 minutes have passed. A change that Music doesn't announce shows within those 15 minutes. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
+Computing it reads the whole library, about 3 seconds for 15,000 songs, and hashes the artwork of each song whose modification date has changed, so the bridge keeps the last one and answers it at once until something may have changed: iTunesLibrary announces a change to the library, the bridge writes to Music, or 15 minutes have passed. A change that Music doesn't announce shows within those 15 minutes. A `revision` is an opaque string, and a new version of the bridge may give a different one for the same library.
 
 ## Music artwork
 
-`GET /v1/music/artwork/<id>` answers `200` with the artwork of the album whose `id` is in the path, as the image file Music holds, with `Content-Type: application/octet-stream`. An album with no artwork, an `id` that isn't an album the library serves, and artwork larger than 8 MiB are `404 not_found`. A client reads the image's format from its bytes.
+`GET /v1/music/artwork/<id>?offset=<n>&length=<n>` answers `200` with the bytes of a range of the artwork of the album whose `id` is in the path, in the order the image file Music holds has them. It takes ranges exactly as [Notes files](#notes-files) does:
+
+- The body is the raw bytes, with `Content-Type: application/octet-stream`. It is signed like every answer.
+- `offset` and `length` are non-negative whole numbers of up to 18 digits. `length` is from 1 to 8,388,608 (8 MiB). A range that runs past the end of the artwork answers the bytes up to the end, and `offset` equal to its `size` answers an empty body.
+- A client that wants the whole image asks for ranges one after the other until it has `size` bytes, and checks them against `sha256`. A mismatch means the artwork changed since the library was read: read the library again.
+- Without both numbers, with one that isn't a whole number, or with a `length` out of range, the answer is a signed `422` with the error code `invalid_request`. An `offset` past the end of the artwork is the same answer.
+- An `id` that isn't an album the library serves and an album whose `artwork` is `null` are `404 not_found`. So is artwork that iTunesLibrary doesn't load at that moment, which it does now and then for an image it loaded before: try again later.
+
+The bridge loads the image for each range, and doesn't change its format: a client reads the format from its bytes.
 
 ## Music writes
 
@@ -1695,7 +1702,7 @@ A `playlist` in an answer is a playlist exactly as `GET /v1/music/library` serve
 - **The write deadline is 60 seconds.** A client gives a Music write a longer timeout than that, and treats its own timeout as [`504 outcome_unknown`](#music-outcome-unknown).
 - **Read-only playlists are never written:** a Smart Playlist, an Apple Music playlist, a folder, a playlist that is or may be published to Apple Music, and one that holds an item other than a song or a music video. See `readOnly` in [Music playlist fields](#music-playlist-fields). The bridge checks this against Music as it is when the write runs, not against the snapshot.
 - **A song is added only from the library.** A song that is only in a playlist is refused with `song_not_in_library`. The bridge adds no song to the library and deletes none from it.
-- **Every write is read back twice,** at once and again 3 seconds later, since Music can undo a change a moment after it shows it (Music 13.7). `applied` is `true` only when both reads show the whole write.
+- **Every write is read back twice,** at once and again 3 seconds later, since Music can undo a change a moment after it shows it (Music 1.7). `applied` is `true` only when both reads show the whole write.
 - **A change that was cut short is finished first.** Before it changes a playlist, the bridge records the change in `music-journal.json`, and clears it once Music holds the change. If the bridge stops in between, as when the Mac restarts, it finishes the change when it starts again, before any other Music write. Until then, every Music read and write is `503 unavailable` with the reason `music_writing`.
 
 ### The order of the Music checks
@@ -1772,7 +1779,7 @@ The answer:
 
 `applied`, `notAdded` and `playlist` are as for a create.
 
-- **Moving out of a folder isn't possible.** Music 13.7 on macOS 27 accepts a move of a playlist to the top of the library and leaves it where it was, so the bridge refuses `folder` `null` for a playlist in a folder, with `422 cannot_leave_folder`. The owner moves it in Music. For a playlist already at the top, `null` changes nothing.
+- **Moving out of a folder isn't possible.** Music 1.7 on macOS 27 accepts a move of a playlist to the top of the library and leaves it where it was, so the bridge refuses `folder` `null` for a playlist in a folder, with `422 cannot_leave_folder`. The owner moves it in Music. For a playlist already at the top, `null` changes nothing.
 - **A playlist that holds a song twice keeps both copies.** The bridge refuses `order` for it, with `422 duplicate_songs`, since a move could drop a copy. `add` and `remove` still work.
 - **A song can't be both added and removed** in one change: `422 invalid_request`.
 - **A change is at most 2,500 steps in Music:** one for each of `name`, `description` and `folder` the body holds, one for each copy removed and each song added, and one for each song `order` moves. A larger change is `422 too_many_changes`. A client sends it in smaller changes.

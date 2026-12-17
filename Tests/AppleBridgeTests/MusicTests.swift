@@ -164,7 +164,7 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         #expect(!outside.inLibrary && outside.favorite == nil && outside.rating == nil)
         #expect(page.albums.map(\.id).count == 4)
         let album = try #require(page.albums.first { $0.title == "Album 1" })
-        #expect(album.artwork == bench.songs[0])
+        #expect(album.artwork == nil, "a song reports artwork that loads no image")
         let json = String(decoding: await bench.send("/v1/music/library", core).body, as: UTF8.self)
         #expect(json.hasPrefix(#"{"account":"#) && json.contains(#""next":null"#))
     }
@@ -259,28 +259,113 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         #expect(before != nil && after != nil && before != after)
     }
 
-    @Test func artworkIsServedForAnAlbum() async throws {
+    @Test func anAlbumDescribesItsArtworkBySizeAndHash() async throws {
         let bench = try MusicBench()
         let picture = Data([1, 2, 3, 4])
-        bench.music.change { $0.artwork[bench.songs[0]] = picture }
+        bench.music.change { $0.setArtwork(bench.songs[0], picture, modified: bench.clock.now) }
         let core = try bench.core()
-        let album = try #require(try await bench.everyPage(core)[0].albums.first { $0.artwork != nil })
 
-        let answer = await bench.send("/v1/music/artwork/\(album.id)", core)
+        let page = try await bench.everyPage(core)[0]
 
-        #expect(answer.status == 200 && answer.body == picture && answer.contentType == "application/octet-stream")
-        let none = try #require(try await bench.everyPage(core)[0].albums.first { $0.artwork == nil })
-        #expect(await bench.send("/v1/music/artwork/\(none.id)", core).status == 404)
-        #expect(await bench.send("/v1/music/artwork/not-an-id", core).status == 404)
+        let album = try #require(page.albums.first { $0.title == "Album 1" })
+        #expect(album.artwork == NotesFiles.Description(size: 4, sha256: BridgeSignature.sha256Hex(picture)))
+        #expect(page.albums.filter { $0.artwork == nil }.count == 3)
+        let json = String(decoding: await bench.send("/v1/music/library", core).body, as: UTF8.self)
+        #expect(json.contains(#""artwork":{"sha256":"\#(BridgeSignature.sha256Hex(picture))","size":4}"#))
+        #expect(json.contains(#""artwork":null"#) && !json.contains("artworkSong"))
     }
 
-    @Test func artworkLargerThanTheBridgeServesIsNotFound() async throws {
+    @Test func anAlbumTakesTheFirstSongWhoseArtworkLoads() async throws {
         let bench = try MusicBench()
-        bench.music.change { $0.artwork[bench.songs[0]] = Data(count: MusicService.maximumArtwork + 1) }
-        let core = try bench.core()
-        let album = try #require(try await bench.everyPage(core)[0].albums.first { $0.artwork != nil })
+        let picture = Data([5, 6])
+        bench.music.change { music in
+            music.setArtwork(bench.songs[1], nil, modified: bench.clock.now)
+            music.setArtwork(bench.songs[0], picture, modified: bench.clock.now)
+        }
 
-        #expect(await bench.send("/v1/music/artwork/\(album.id)", core).status == 404)
+        let page = try await bench.everyPage(try bench.core())[0]
+
+        let album = try #require(page.albums.first { $0.title == "Album 1" })
+        #expect(album.artwork?.sha256 == BridgeSignature.sha256Hex(picture))
+    }
+
+    @Test func theRevisionMovesWhenArtworkChanges() async throws {
+        let bench = try MusicBench()
+        bench.music.change { $0.setArtwork(bench.songs[0], Data([1]), modified: bench.clock.now) }
+        let service = bench.service()
+        let first = try await service.revision()
+
+        bench.clock.advance(1)
+        bench.music.change { $0.setArtwork(bench.songs[0], Data([2]), modified: bench.clock.now) }
+        service.libraryChanged()
+
+        #expect(try await service.revision() != first)
+    }
+
+    @Test func artworkIsHashedOnceWhileItsSongIsUnchanged() async throws {
+        let bench = try MusicBench()
+        bench.music.change { $0.setArtwork(bench.songs[0], Data([1]), modified: bench.clock.now) }
+        let service = bench.service()
+        let first = try await service.revision()
+
+        service.libraryChanged()
+        #expect(try await service.revision() == first)
+        #expect(bench.music.artworkLoads == 1)
+
+        bench.clock.advance(MusicService.fullPass + 1)
+        #expect(try await service.revision() == first)
+        #expect(bench.music.artworkLoads == 2, "the full pass hashes the artwork again")
+    }
+
+    @Test func artworkThatFailsToLoadKeepsItsLastDescription() async throws {
+        let bench = try MusicBench()
+        let picture = Data([1, 2, 3])
+        let modified = bench.clock.now
+        bench.music.change { $0.setArtwork(bench.songs[0], picture, modified: modified) }
+        let service = bench.service()
+        let first = try await service.revision()
+
+        bench.clock.advance(MusicService.fullPass + 1)
+        bench.music.change { $0.setArtwork(bench.songs[0], nil, modified: modified) }
+        #expect(try await service.revision() == first, "iTunesLibrary loads no image now and then")
+
+        bench.music.change { $0.setArtwork(bench.songs[0], nil, modified: modified.addingTimeInterval(1)) }
+        service.libraryChanged()
+        #expect(try await service.revision() != first)
+    }
+
+    @Test func artworkIsServedInRangesAsFilesAre() async throws {
+        let bench = try MusicBench()
+        let picture = Data(0..<10)
+        bench.music.change { $0.setArtwork(bench.songs[0], picture, modified: bench.clock.now) }
+        let core = try bench.core()
+        let albums = try await bench.everyPage(core)[0].albums
+        let album = try #require(albums.first { $0.artwork != nil }).id
+        let none = try #require(albums.first { $0.artwork == nil }).id
+        func get(_ query: String, _ id: String = album) async -> BridgeAnswer {
+            await bench.send("/v1/music/artwork/\(id)\(query)", core)
+        }
+
+        let start = await get("?offset=0&length=4")
+        #expect(start.status == 200 && start.body == picture.prefix(4))
+        #expect(start.contentType == "application/octet-stream")
+        let end = await get("?offset=8&length=100")
+        #expect(end.status == 200 && end.body == picture.suffix(2))
+        let empty = await get("?offset=10&length=1")
+        #expect(empty.status == 200 && empty.body.isEmpty)
+        for query in [
+            "?offset=11&length=1", "?offset=0&length=0", "?offset=0&length=\(NotesFiles.maximumRange + 1)",
+            "?length=4", "?offset=-1&length=4", "?offset=0x1&length=4", "",
+        ] {
+            let answer = await get(query)
+            #expect(answer.status == 422 && error(answer)?.error == "invalid_request", "\(query)")
+        }
+        for id in [none, FakeMusic.id(0xDEAD)] {
+            let answer = await get("?offset=0&length=4", id)
+            #expect(answer.status == 404 && error(answer)?.error == "not_found")
+        }
+        let route = await get("?offset=0&length=4", "not-an-id")
+        #expect(route.status == 404 && String(decoding: route.body, as: UTF8.self).contains("no such route"))
     }
 
     @Test func aMusicThatIsSignedOutIsUnavailableNotEmpty() async throws {

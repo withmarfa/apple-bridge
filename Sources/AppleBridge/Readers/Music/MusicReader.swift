@@ -41,12 +41,15 @@ struct MusicReader: Sendable {
         }
     }
 
-    func library() throws(Unavailable) -> (MusicLibrary, MusicCatalog) {
+    func library(
+        artwork: (MusicCatalog.Item) -> NotesFiles.Description?
+    ) throws(Unavailable) -> (MusicLibrary, MusicCatalog) {
         guard let account = access.account() else { throw messages.musicSignedOut() }
         guard let columns = MusicColumns.parse(try read(MusicScripts.columns)) else { throw messages.musicBusy() }
         guard let catalog = access.catalog() else { throw messages.musicLoading() }
         return (
-            try MusicLibrary.build(catalog: catalog, columns: columns, account: account, messages: messages), catalog
+            try MusicLibrary.build(
+                catalog: catalog, columns: columns, account: account, messages: messages, artwork: artwork), catalog
         )
     }
 }

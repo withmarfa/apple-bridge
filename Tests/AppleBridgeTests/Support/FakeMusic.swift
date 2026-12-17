@@ -53,6 +53,7 @@ final class FakeMusic: @unchecked Sendable {
     private(set) var calls: [(script: MusicScript, arguments: [String])] = []
     private(set) var launches = 0
     private(set) var catalogReads = 0
+    private(set) var artworkLoads = 0
     private(set) var observers: [@Sendable () -> Void] = []
 
     static let writes: [MusicScript] = [
@@ -72,7 +73,12 @@ final class FakeMusic: @unchecked Sendable {
     var access: MusicAccess {
         MusicAccess(
             catalog: { [self] in locked { catalog() } },
-            artwork: { [self] song in locked { artwork[song] } },
+            artwork: { [self] song in
+                locked {
+                    artworkLoads += 1
+                    return artwork[song]
+                }
+            },
             readsPublished: { [self] in locked { readsPublished } },
             runScript: { [self] script, arguments, _ in locked { run(script, arguments) } },
             isRunning: { [self] in locked { running } },
@@ -180,6 +186,13 @@ final class FakeMusic: @unchecked Sendable {
             songs[song]?.rating = rating
             songs[song]?.ratingKind = "user"
         }
+    }
+
+    // Music reports the artwork available even when iTunesLibrary then loads none, so `data` may be nil.
+    func setArtwork(_ song: String, _ data: Data?, modified: Date) {
+        artwork[song] = data
+        songs[song]?.item.hasArtwork = true
+        songs[song]?.item.modified = modified
     }
 
     // MARK: iTunesLibrary

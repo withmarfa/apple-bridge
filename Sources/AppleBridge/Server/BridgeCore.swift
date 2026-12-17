@@ -215,28 +215,11 @@ final class BridgeCore: Sendable {
                     return caller.sign(
                         404, Answer.errorBody(code: "not_found", message: "The bridge has no such route."))
                 }
-                guard let offset = Self.number("offset", in: target), let length = Self.number("length", in: target),
-                    (1...Int64(NotesFiles.maximumRange)).contains(length)
-                else {
-                    return caller.sign(
-                        422,
-                        Answer.errorBody(
-                            code: "invalid_request",
-                            message:
-                                "Give offset and length as whole numbers, with a length from 1 to \(NotesFiles.maximumRange)."
-                        ))
+                let notes = notes
+                let answer = try await NotesFiles.answer(to: target) { offset, length throws(Unavailable) in
+                    try await notes.file(id: id, offset: offset, length: length)
                 }
-                switch try await notes.file(id: id, offset: offset, length: Int(length)) {
-                case .bytes(let bytes):
-                    return caller.sign(200, bytes, contentType: "application/octet-stream")
-                case .beyondEnd:
-                    return caller.sign(
-                        422,
-                        Answer.errorBody(code: "invalid_request", message: "The offset is past the end of the file."))
-                case .missing:
-                    return caller.sign(
-                        404, Answer.errorBody(code: "not_found", message: "The bridge has no such file."))
-                }
+                return caller.sign(answer.status, answer.body, contentType: answer.contentType)
             default:
                 return caller.sign(404, Answer.errorBody(code: "not_found", message: "The bridge has no such route."))
             }
@@ -405,7 +388,7 @@ final class BridgeCore: Sendable {
         }
     }
 
-    private static func number(_ name: String, in target: String) -> Int64? {
+    static func number(_ name: String, in target: String) -> Int64? {
         guard let text = query(name, in: target), !text.isEmpty, text.count <= 18,
             text.allSatisfy({ $0.isASCII && $0.isNumber })
         else { return nil }

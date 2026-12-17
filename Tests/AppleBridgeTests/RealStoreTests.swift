@@ -162,17 +162,26 @@ struct RealStoreTests {
         let reader = MusicReader(access: .system, messages: messages)
         let clock = ContinuousClock()
         let start = clock.now
-        let (library, catalog) = try reader.library()
+        let (library, catalog) = try reader.library(artwork: { _ in nil })
         let read = clock.now - start
 
         let service = MusicService(reader: reader, pending: MemoryChangeJournal(), now: { Date() })
         let pagesStart = clock.now
         let first = try await service.firstPage(for: .appleMusic)
-        var sizes = [first.count]
-        var next = try JSONDecoder().decode(JSONValue.self, from: first).object?["next"]?.string
-        while let token = next, let page = service.page(token, for: .appleMusic) {
-            sizes.append(page.count)
-            next = try JSONDecoder().decode(JSONValue.self, from: page).object?["next"]?.string
+        var sizes: [Int] = []
+        var artwork: [(album: String, size: Int64, sha256: String)] = []
+        var page: Data? = first
+        while let body = page {
+            sizes.append(body.count)
+            let answer = try JSONDecoder().decode(JSONValue.self, from: body).object
+            for album in answer?["albums"]?.array ?? [] {
+                guard let fields = album.object, let picture = fields["artwork"]?.object,
+                    case .integer(let size) = picture["size"], let sha256 = picture["sha256"]?.string,
+                    let id = fields["id"]?.string
+                else { continue }
+                artwork.append((id, size, sha256))
+            }
+            page = answer?["next"]?.string.flatMap { service.page($0, for: .appleMusic) }
         }
         let paged = clock.now - pagesStart
         let cachedStart = clock.now
@@ -182,6 +191,15 @@ struct RealStoreTests {
         let fullStart = clock.now
         _ = try await service.revision()
         let full = clock.now - fullStart
+        // The largest artwork, read back in ranges as a plugin reads it, matches its size and hash.
+        let largest = try #require(artwork.max { $0.size < $1.size })
+        var bytes = Data()
+        while case .bytes(let range) = try await service.artwork(
+            album: largest.album, offset: Int64(bytes.count), length: NotesFiles.maximumRange), !range.isEmpty
+        {
+            bytes.append(range)
+        }
+        #expect(Int64(bytes.count) == largest.size && BridgeSignature.sha256Hex(bytes) == largest.sha256)
 
         let playlists = Set(library.playlists.map(\.id))
         #expect(library.songs.allSatisfy { !$0.id.isEmpty })
@@ -200,11 +218,16 @@ struct RealStoreTests {
             "folders": library.folders.count,
             "catalogItems": catalog.items.count,
             "pages": sizes.count,
+            "albumsWithArtwork": artwork.count,
+            "artworkBytes": Int(artwork.reduce(0) { $0 + $1.size }),
+            "largestArtwork": Int(largest.size),
         ]
         print(
             "Real Music:", counts.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
         print(
-            "Real Music timings: read \(read), every page \(paged), cached revision \(cached), full revision \(full);",
+            "Real Music timings: read without artwork \(read), every page with artwork hashed \(paged),",
+            "cached revision \(cached),",
+            "full revision with artwork hashes kept \(full);",
             "page bytes \(sizes)")
         Self.compare(counts, among: ["songs", "albums", "playlists", "folders"])
     }

@@ -5,7 +5,7 @@ import Synchronization
 import UniformTypeIdentifiers
 
 enum NotesFiles {
-    struct Description: Sendable, Equatable {
+    struct Description: Sendable, Equatable, Codable {
         let size: Int64
         let sha256: String
     }
@@ -20,6 +20,30 @@ enum NotesFiles {
         case missing
         case beyondEnd
         case bytes(Data)
+    }
+
+    // Answers a file route's `offset` and `length`, for Notes files and Music artwork alike.
+    static func answer(
+        to target: String, read: (_ offset: Int64, _ length: Int) async throws(Unavailable) -> Range
+    ) async throws(Unavailable) -> (status: Int, body: Data, contentType: String) {
+        let json = "application/json"
+        guard let offset = BridgeCore.number("offset", in: target),
+            let length = BridgeCore.number("length", in: target),
+            (1...Int64(maximumRange)).contains(length)
+        else {
+            let message = "Give offset and length as whole numbers, with a length from 1 to \(maximumRange)."
+            return (422, Answer.errorBody(code: "invalid_request", message: message), json)
+        }
+        switch try await read(offset, Int(length)) {
+        case .bytes(let bytes):
+            return (200, bytes, "application/octet-stream")
+        case .beyondEnd:
+            return (
+                422, Answer.errorBody(code: "invalid_request", message: "The offset is past the end of the file."), json
+            )
+        case .missing:
+            return (404, Answer.errorBody(code: "not_found", message: "The bridge has no such file."), json)
+        }
     }
 
     static func read(_ url: URL, offset: Int64, length: Int) -> Range {

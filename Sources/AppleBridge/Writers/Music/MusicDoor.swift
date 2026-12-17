@@ -45,12 +45,12 @@ final class MusicDoor: Sendable {
                 Answer.encode(LibraryRevision(revision: try await self.revision()))
             }
         case .artwork(let album):
-            let notFound = Reply(
-                status: 404, body: Answer.errorBody(code: "not_found", message: "The album has no artwork."))
-            guard MusicCatalog.isIdentifier(album) else { return notFound }
             do throws(Unavailable) {
-                guard let data = try await service.artwork(album: album) else { return notFound }
-                return Reply(status: 200, body: data, contentType: "application/octet-stream")
+                let service = service
+                let answer = try await NotesFiles.answer(to: target) { offset, length throws(Unavailable) in
+                    try await service.artwork(album: album, offset: offset, length: length)
+                }
+                return Reply(status: answer.status, body: answer.body, contentType: answer.contentType)
             } catch {
                 return unavailable(error)
             }

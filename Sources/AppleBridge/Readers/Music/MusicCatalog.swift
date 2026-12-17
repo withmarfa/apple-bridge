@@ -33,6 +33,7 @@ struct MusicCatalog: Sendable, Equatable {
         var playCount = 0
         var skipCount = 0
         var lastSkipped: Date?
+        var modified: Date?
         var hasArtwork = false
     }
 
@@ -109,7 +110,7 @@ final class SystemMusicCatalog: Sendable {
                 milliseconds: item.totalTime, trackNumber: item.trackNumber, discNumber: album.discNumber,
                 year: item.year, released: item.releaseDate, added: item.addedDate, lastPlayed: item.lastPlayedDate,
                 playCount: item.playCount, skipCount: item.skipCount, lastSkipped: item.skipDate,
-                hasArtwork: item.hasArtworkAvailable)
+                modified: item.modifiedDate, hasArtwork: item.hasArtworkAvailable)
             items.append(entry)
             if entry.hasArtwork, entry.kind != nil { artwork[entry.id] = item }
         }
@@ -144,6 +145,6 @@ final class SystemMusicCatalog: Sendable {
     // Reads the library first when nothing was read yet.
     func artwork(song: String) -> Data? {
         if held.withLock({ $0.library == nil }) { _ = read() }
-        return held.withLock { $0.artwork[song]?.artwork?.imageData }
+        return held.withLock { held in autoreleasepool { held.artwork[song]?.artwork?.imageData } }
     }
 }

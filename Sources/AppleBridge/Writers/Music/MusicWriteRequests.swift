@@ -48,7 +48,7 @@ enum MusicRoute: Sendable, Equatable {
         case 1 where parts[0] == "library": return .library
         case 1 where parts[0] == "revision": return .revision
         case 1 where parts[0] == "playlists": return .create
-        case 2 where parts[0] == "artwork": return .artwork(parts[1])
+        case 2 where parts[0] == "artwork" && MusicCatalog.isIdentifier(parts[1]): return .artwork(parts[1])
         case 3 where MusicCatalog.isIdentifier(parts[1]):
             switch (parts[0], parts[2]) {
             case ("playlists", "change"): return .change(parts[1])

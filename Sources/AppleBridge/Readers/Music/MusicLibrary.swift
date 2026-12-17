@@ -156,7 +156,9 @@ struct MusicAlbum: Sendable, Equatable, Codable {
     let trackCount: Int?
     let discCount: Int?
     let compilation: Bool
-    let artwork: String?
+    let artwork: NotesFiles.Description?
+    // The song whose artwork `artwork` describes; not served.
+    let artworkSong: String?
 
     func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -250,7 +252,8 @@ struct MusicLibrary: Sendable, Equatable {
     }
 
     static func build(
-        catalog: MusicCatalog, columns: MusicColumns, account: String, messages: AvailabilityMessages
+        catalog: MusicCatalog, columns: MusicColumns, account: String, messages: AvailabilityMessages,
+        artwork: (MusicCatalog.Item) -> NotesFiles.Description?
     ) throws(Unavailable) -> MusicLibrary {
         guard abs(columns.songs.count - catalog.library.count) <= countSlack else {
             throw messages.musicLoading()
@@ -275,7 +278,8 @@ struct MusicLibrary: Sendable, Equatable {
         }
         return MusicLibrary(
             account: MusicAccess.accountKey(account), folders: folders.sorted { $0.id < $1.id },
-            playlists: playlists.sorted { $0.id < $1.id }, albums: albums(of: served.compactMap { items[$0] }),
+            playlists: playlists.sorted { $0.id < $1.id },
+            albums: albums(of: served.compactMap { items[$0] }, artwork: artwork),
             songs: songs)
     }
 
@@ -325,18 +329,27 @@ struct MusicLibrary: Sendable, Equatable {
             etag: MusicSong.etag(favorite: favorite, disliked: disliked, rating: held?.rating))
     }
 
-    private static func albums(of songs: [MusicCatalog.Item]) -> [MusicAlbum] {
+    private static func albums(
+        of songs: [MusicCatalog.Item], artwork: (MusicCatalog.Item) -> NotesFiles.Description?
+    ) -> [MusicAlbum] {
         Dictionary(grouping: songs, by: \.album).map { id, songs in
             let ordered = songs.sorted {
                 (albumPosition(disc: $0.discNumber, track: $0.trackNumber), $0.id)
                     < (albumPosition(disc: $1.discNumber, track: $1.trackNumber), $1.id)
             }
             let first = ordered[0]
+            var picture: (String, NotesFiles.Description)?
+            for song in ordered where song.hasArtwork {
+                if let description = artwork(song) {
+                    picture = (song.id, description)
+                    break
+                }
+            }
             return MusicAlbum(
                 id: id, title: first.albumTitle, artist: first.albumArtist,
                 year: songs.map(\.year).filter { $0 > 0 }.min(), trackCount: positive(first.albumTrackCount),
                 discCount: positive(first.albumDiscCount), compilation: first.compilation,
-                artwork: ordered.first(where: \.hasArtwork)?.id)
+                artwork: picture?.1, artworkSong: picture?.0)
         }.sorted { $0.id < $1.id }
     }
 
