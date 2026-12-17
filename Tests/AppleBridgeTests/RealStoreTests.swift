@@ -188,11 +188,11 @@ struct RealStoreTests {
         }
         let paged = clock.now - pagesStart
         let cachedStart = clock.now
-        _ = try await service.revision()
+        let revision = try await service.revision()
         let cached = clock.now - cachedStart
         service.libraryChanged()
         let fullStart = clock.now
-        _ = try await service.revision()
+        #expect(try await service.revision() == revision)
         let full = clock.now - fullStart
         // The largest artwork, read back in ranges as a plugin reads it, matches its size and hash.
         let largest = try #require(artwork.max { $0.size < $1.size })
@@ -209,6 +209,7 @@ struct RealStoreTests {
         let songs = Set(library.songs.map(\.id))
         #expect(library.playlists.allSatisfy { $0.entries.allSatisfy(songs.contains) })
         #expect(library.folders.allSatisfy { folder in !playlists.contains(folder.id) })
+        #expect(MusicBaseline.songs(in: catalog) == MusicBaseline(library).songs, "a write counts as a read does")
         let counts: [String: Int] = [
             "songs": library.songs.count,
             "librarySongs": library.songs.filter(\.inLibrary).count,
