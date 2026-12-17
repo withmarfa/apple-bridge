@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import Synchronization
 
@@ -77,9 +76,9 @@ enum SystemNotes {
     private static let launchedByBridge = Mutex<Date?>(nil)
 
     static func notesStartedAt() -> Date? {
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+        let running = AppleEvents.processes(of: bundleIdentifier)
         guard !running.isEmpty else { return nil }
-        return latest(running.compactMap(\.launchDate).max(), launchedByBridge.withLock { $0 })
+        return latest(running.values.max(), launchedByBridge.withLock { $0 })
     }
 
     static func latest(_ launchDate: Date?, _ launchedByBridge: Date?) -> Date? {

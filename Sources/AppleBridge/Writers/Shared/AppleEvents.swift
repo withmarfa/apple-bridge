@@ -37,7 +37,36 @@ enum AppleEvents {
     }
 
     static func isRunning(_ bundleIdentifier: String) -> Bool {
-        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty
+        !processes(of: bundleIdentifier).isEmpty
+    }
+
+    // When each copy of the app this user runs started, by process ID. Read from the process table: on macOS 27,
+    // NSRunningApplication's list goes empty in a process whose main run loop doesn't run, such as
+    // `apple-bridge serve`, once it has started a child process.
+    static func processes(of bundleIdentifier: String) -> [pid_t: Date] {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier),
+            let executable = Bundle(url: app)?.executableURL?.resolvingSymlinksInPath().path
+        else { return [:] }
+        return processes(running: executable)
+    }
+
+    static func processes(running executable: String) -> [pid_t: Date] {
+        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
+        let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+        let user = getuid()
+        var found: [pid_t: Date] = [:]
+        for pid in pids.prefix(max(Int(count), 0)) {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_uid == user else { continue }
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0,
+                String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self) == executable
+            else { continue }
+            found[pid] = Date(
+                timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec) + TimeInterval(info.pbi_start_tvusec) / 1e6)
+        }
+        return found
     }
 
     static func launch(_ bundleIdentifier: String) {
