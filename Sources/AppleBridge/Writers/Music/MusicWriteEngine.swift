@@ -36,6 +36,7 @@ struct MusicWriteEngine: Sendable {
     let journal: any CreateJournal
     let changes: any MusicChangeJournal
     let deleted: any MusicDeletedStore
+    let baseline: MusicBaselineFile
     var outsideLimit = RefusalCount()
     var dropped = MusicDroppedChanges()
     var now: @Sendable () -> Date = { Date() }
@@ -104,22 +105,20 @@ struct MusicWriteEngine: Sendable {
         }
     }
 
-    // Keeps the change on any failure but a refusal, a deleted playlist or an edit made in Music meanwhile.
+    // Keeps the change on any failure but a refusal, a deleted playlist or folder, an edit made in Music meanwhile or
+    // the last of `finishAttempts`.
     private func finishPending() throws(Stop) {
-        let journaled: MusicJournaledChange?
-        do {
-            journaled = try changes.pending()
-        } catch {
-            throw .unavailable(
-                messages.writeFailed("The bridge can't read its record of Music changes (music-journal.json)."))
-        }
-        guard let journaled else { return }
+        guard let journaled = try pendingChange() else { return }
         Log.music.notice("Finishing a playlist change the bridge started earlier")
         try ready()
         let id = journaled.change.playlist
         do throws(Stop) {
             guard let state = try playlist(id, after: false) else { return drop(journaled, .deleted) }
-            _ = try writable(id, state, in: catalog(), made: journaled.made)
+            let catalog = try catalog()
+            _ = try writable(id, state, in: catalog, made: journaled.made)
+            if case .some(.some(let folder)) = journaled.change.folder, folder != state.parent {
+                try folderExists(folder, in: catalog)
+            }
             guard Self.isOnItsWay(state, journaled) else { return drop(journaled, .changedInMusic) }
             _ = try apply(journaled, to: state)
             endChange()
@@ -128,8 +127,28 @@ struct MusicWriteEngine: Sendable {
         } catch  where error.answer.status == 503 {
             throw error
         } catch {
+            // `apply` may have journaled progress since `journaled` was read.
+            var failed = (try? pendingChange()) ?? journaled
+            failed.attempts += 1
+            guard failed.attempts < Self.finishAttempts else { return drop(failed, .failed) }
             Log.music.error("A playlist change the bridge started earlier didn't finish; it stays to try again")
+            do {
+                try changes.begin(failed)
+            } catch {
+                Log.music.error("The bridge couldn't count a failed try at a Music change")
+            }
             throw .unavailable(messages.musicWriting())
+        }
+    }
+
+    static let finishAttempts = 3
+
+    private func pendingChange() throws(Stop) -> MusicJournaledChange? {
+        do {
+            return try changes.pending()
+        } catch {
+            throw .unavailable(
+                messages.writeFailed("The bridge can't read its record of Music changes (music-journal.json)."))
         }
     }
 
@@ -568,8 +587,18 @@ struct MusicWriteEngine: Sendable {
         }
     }
 
+    // Refuses a library that shrank as a library read does, so no write takes its songs for the person's.
     private func catalog() throws(Stop) -> MusicCatalog {
         guard let catalog = access.catalog(false) else { throw .unavailable(messages.musicLoading()) }
+        let songs = MusicBaseline.songs(in: catalog)
+        do throws(Unavailable) {
+            if let largest = try baseline.load(messages), largest.shrank(toSongs: songs) {
+                Log.music.error("Refused a write: Music holds \(songs) of the \(largest.songs) songs it held")
+                throw messages.musicLibraryShrank()
+            }
+        } catch {
+            throw .unavailable(error)
+        }
         return catalog
     }
 

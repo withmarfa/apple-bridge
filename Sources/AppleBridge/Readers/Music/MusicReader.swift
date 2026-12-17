@@ -88,9 +88,9 @@ extension AvailabilityMessages {
     func musicLibraryShrank() -> Unavailable {
         Unavailable(
             .musicLibraryShrank,
-            message: "Music holds far fewer songs than when the bridge last read it, as when Music is signed out of "
-                + "iCloud Music Library, so the bridge serves nothing until it is back. If the songs were removed on "
-                + "purpose, run apple-bridge accept music.")
+            message: "Music holds far fewer songs than the bridge has read before, as when Music is signed out of "
+                + "iCloud Music Library, so the bridge serves and writes nothing until they are back. If the songs "
+                + "were removed on purpose, run apple-bridge accept music.")
     }
 
     func musicWriting() -> Unavailable {

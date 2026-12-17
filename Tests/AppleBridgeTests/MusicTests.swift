@@ -70,7 +70,8 @@ private struct MusicBench {
             reader: MusicReader(access: music.access, messages: messages),
             limit: limit ?? PluginWriteLimit(limits: WriteLimits(home: home), plugin: .appleMusic),
             journal: WriteJournal(home: home), changes: changes ?? MusicChangeFile(home: home),
-            deleted: MusicDeletedFile(home: home, now: { [clock] in clock.now }), now: { [clock] in clock.now },
+            deleted: MusicDeletedFile(home: home, now: { [clock] in clock.now }),
+            baseline: MusicBaselineFile(home: home), now: { [clock] in clock.now },
             pause: { [clock] in clock.advance($0) })
     }
 
@@ -440,6 +441,26 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         #expect(song.playCount == 9 && song.skipCount == 9 && song.lastPlayed != nil)
     }
 
+    @Test func aSmartPlaylistsSongsMoveNoRevisionButShowInTheNextRead() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        let before = body(await bench.send("/v1/music/revision", core))["revision"]
+        let (a, e) = (bench.songs[0], bench.songs[4])
+
+        bench.music.change { music in
+            if let index = music.playlistIndex(bench.smart) { music.setEntries(index, [a, e]) }
+        }
+        core.music?.service.libraryChanged()
+
+        #expect(body(await bench.send("/v1/music/revision", core))["revision"] == before)
+        #expect(try await bench.playlist(bench.smart, core).entries == [a, e])
+        bench.music.change { music in
+            if let index = music.playlistIndex(bench.mine) { music.setEntries(index, [a]) }
+        }
+        core.music?.service.libraryChanged()
+        #expect(body(await bench.send("/v1/music/revision", core))["revision"] != before, "a playlist's songs do")
+    }
+
     @Test func publishedIsReadOnlyFromAnIdentifierOnMacOS27() {
         #expect(SystemMusicCatalog.published("pl.u-1234", readable: true) == .yes)
         #expect(SystemMusicCatalog.published("", readable: true) == .no)
@@ -487,19 +508,57 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         #expect(shrank.status == 503 && error(shrank)?.reason == "music_library_shrank")
     }
 
-    @Test func aLibraryThatShrankALittleIsServed() async throws {
+    @Test func aLibraryIsMeasuredAgainstTheLargestItHeld() async throws {
         let bench = try MusicBench()
         let many = (0..<600).map { bench.music.song(0x20000 + $0, album: 7) }
         let core = try bench.core()
         #expect(await bench.send("/v1/music/revision", core).status == 200)
 
-        bench.music.change { music in for song in many.prefix(400) { music.removeFromLibrary(song) } }
+        bench.music.change { music in for song in many.prefix(300) { music.removeFromLibrary(song) } }
         core.music?.service.libraryChanged()
 
         #expect(await bench.send("/v1/music/revision", core).status == 200, "less than half went")
-        bench.music.change { music in for song in many.dropFirst(400).prefix(150) { music.removeFromLibrary(song) } }
+        #expect(try MusicBaselineFile(home: bench.home).load()?.songs == 605)
+        bench.music.change { music in for song in many.dropFirst(300).prefix(200) { music.removeFromLibrary(song) } }
         core.music?.service.libraryChanged()
-        #expect(await bench.send("/v1/music/revision", core).status == 200, "fewer than 500 went since the last read")
+        let shrank = await bench.send("/v1/music/revision", core)
+        #expect(shrank.status == 503 && error(shrank)?.reason == "music_library_shrank", "500 of 605 went in all")
+        try MusicBaseline.forget(in: bench.home)
+        #expect(await bench.send("/v1/music/revision", core).status == 200)
+        #expect(try MusicBaselineFile(home: bench.home).load()?.songs == 105)
+    }
+
+    @Test func aWriteIsRefusedWhileTheLibraryHasShrunk() async throws {
+        let bench = try MusicBench()
+        let many = (0..<600).map { bench.music.song(0x20000 + $0, album: 7) }
+        let core = try bench.core()
+        let before = try await bench.playlist(bench.mine, core)
+        let deleted = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/delete", core, method: "POST",
+            body: ["request": "d1", "etag": .string(before.etag)])
+        #expect(deleted.status == 200)
+
+        bench.music.change { music in
+            for song in many.dropFirst(50) + bench.songs.dropFirst() { music.removeFromLibrary(song) }
+        }
+        bench.music.clearCalls()
+        let restored = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/restore", core, method: "POST", body: ["request": "x1"])
+        let created = await bench.send(
+            "/v1/music/playlists", core, method: "POST",
+            body: ["request": "c1", "name": "New", "songs": [.string(bench.songs[0])]])
+
+        for answer in [restored, created] {
+            #expect(answer.status == 503 && error(answer)?.reason == "music_library_shrank")
+        }
+        let copies = MusicDeletedFile(home: bench.home, now: { [clock = bench.clock] in clock.now })
+        #expect(bench.music.writeCalls.isEmpty)
+        #expect(try copies.copy(of: bench.mine) != nil && copies.copy(of: bench.mine)?.restoredAs == nil)
+        try MusicBaseline.forget(in: bench.home)
+        let accepted = await bench.send(
+            "/v1/music/playlists/\(bench.mine)/restore", core, method: "POST", body: ["request": "x1"])
+        #expect(accepted.status == 200, "the songs were removed on purpose")
+        #expect(try copies.copy(of: bench.mine)?.restoredAs == body(accepted)["id"]?.string)
     }
 
     @Test func anotherAppsPluginIsRefused() async throws {
@@ -1067,6 +1126,62 @@ private func error(_ answer: BridgeAnswer) -> ErrorReply? {
         #expect(!bench.engine().recover())
 
         #expect(try MusicChangeFile(home: bench.home).pending()?.change.request == "r0")
+    }
+
+    @Test func aPendingChangeIntoAFolderMusicNoLongerHoldsIsDropped() throws {
+        let bench = try MusicBench()
+        let gone = bench.music.folder(2)
+        try bench.begin(MusicPendingChange(request: "r0", playlist: bench.mine, name: "Renamed", folder: .some(gone)))
+        bench.music.change { music in
+            if let index = music.playlistIndex(bench.mine) { music.setName(index, "Renamed") }
+            if let index = music.playlistIndex(gone) { music.removePlaylist(index) }
+        }
+        bench.music.clearCalls()
+        let engine = bench.engine()
+
+        #expect(engine.recover())
+
+        #expect(engine.dropped.value.map(\.reason) == [.refused])
+        #expect(bench.music.writeCalls.isEmpty)
+        #expect(try MusicChangeFile(home: bench.home).pending() == nil)
+    }
+
+    @Test func aCreateCutShortIntoAFolderMusicNoLongerHoldsIsDropped() async throws {
+        let bench = try MusicBench()
+        let core = try bench.core()
+        bench.music.change { $0.failNext = (MusicScripts.moveToFolder, .timedOut) }
+        let lost = await bench.send(
+            "/v1/music/playlists", core, method: "POST",
+            body: ["request": "c1", "name": "New", "folder": .string(bench.folder), "songs": [.string(bench.songs[0])]])
+        let id = try #require(body(lost)["id"]?.string)
+        #expect(lost.status == 504)
+        bench.music.change { music in
+            if let index = music.playlistIndex(bench.folder) { music.removePlaylist(index) }
+        }
+        bench.music.clearCalls()
+        let engine = bench.engine()
+
+        #expect(engine.recover())
+
+        #expect(engine.dropped.value.map(\.reason) == [.refused] && engine.dropped.value.first?.playlist == id)
+        #expect(bench.music.writeCalls.isEmpty && bench.music.entries(id) == [])
+        #expect(try MusicChangeFile(home: bench.home).pending() == nil)
+    }
+
+    @Test func aPendingChangeThatKeepsFailingIsDroppedAfterThreeTries() throws {
+        let bench = try MusicBench()
+        let d = bench.songs[3]
+        try bench.begin(MusicPendingChange(request: "r0", playlist: bench.mine, add: [d]))
+        let engine = bench.engine()
+
+        for attempt in 1...3 {
+            bench.music.change { $0.failNext = (MusicScripts.addSongs, .timedOut) }
+            #expect(engine.recover() == (attempt == 3), "attempt \(attempt)")
+        }
+
+        #expect(engine.dropped.value.map(\.reason.rawValue) == ["failed"])
+        #expect(try MusicChangeFile(home: bench.home).pending() == nil)
+        #expect(bench.music.entries(bench.mine)?.contains(d) == false)
     }
 
     // MARK: Create, delete and restore

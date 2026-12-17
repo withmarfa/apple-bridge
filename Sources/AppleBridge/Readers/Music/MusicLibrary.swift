@@ -127,6 +127,14 @@ struct MusicPlaylist: Sendable, Equatable, Codable {
 
     var json: JSONValue { JSONValue(encoding: self) }
 
+    // Music changes a Smart Playlist's songs as they play, when its rules or its order go by plays.
+    var withoutSmartEntries: MusicPlaylist {
+        guard kind == "smart" else { return self }
+        return MusicPlaylist(
+            id: id, name: name, description: description, kind: kind, published: published, folder: folder,
+            entries: [], readOnly: readOnly, etag: "")
+    }
+
     func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(description, forKey: .description)

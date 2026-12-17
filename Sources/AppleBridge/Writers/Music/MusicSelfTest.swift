@@ -16,7 +16,8 @@ struct MusicSelfTest {
     init(engine base: MusicWriteEngine) {
         engine = MusicWriteEngine(
             reader: base.reader, limit: OwnListsLimit(), journal: MemoryJournal(), changes: MemoryChangeJournal(),
-            deleted: MemoryDeletedStore(), now: base.now, pause: base.pause, changed: base.changed)
+            deleted: MemoryDeletedStore(), baseline: base.baseline, now: base.now, pause: base.pause,
+            changed: base.changed)
     }
 
     mutating func run(request: String) -> SelfTestReport {

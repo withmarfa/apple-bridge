@@ -66,6 +66,8 @@ struct MusicJournaledChange: Sendable, Codable, Equatable {
     var made = false
     // The entries the last run of moves started from.
     var moving: [String]?
+    // The tries at finishing it that failed.
+    var attempts = 0
 }
 
 protocol MusicChangeJournal: Sendable {
@@ -207,10 +209,10 @@ final class MusicDroppedChanges: Sendable {
     }
 }
 
-/// The Music library's size when the bridge last served it.
+/// The largest Music library the bridge has read since the owner last accepted its size.
 ///
-/// A read that finds far fewer songs, as when Music is signed out of iCloud Music Library, is refused with
-/// `music_library_shrank` rather than served as a smaller library.
+/// A read or a write that finds far fewer songs, as when Music is signed out of iCloud Music Library, is refused with
+/// `music_library_shrank`. Only `apple-bridge accept music` lowers it.
 public struct MusicBaseline: Sendable, Codable, Equatable {
     var songs: Int
     // Songs in the library that iCloud holds.
@@ -229,9 +231,26 @@ public struct MusicBaseline: Sendable, Codable, Equatable {
         self.init(songs: held.count, cloud: held.count { $0.cloudStatus.map(Self.cloudStatuses.contains) == true })
     }
 
+    // The songs a library read of `catalog` would count; the catalog alone can't tell which iCloud holds.
+    static func songs(in catalog: MusicCatalog) -> Int {
+        let songs = Set(catalog.items.lazy.filter { $0.kind != nil }.map(\.id))
+        return catalog.library.count(where: songs.contains)
+    }
+
     func shrank(to now: MusicBaseline) -> Bool {
-        func fell(_ before: Int, _ after: Int) -> Bool { after * 2 < before && before - after >= Self.minimumDrop }
-        return fell(songs, now.songs) || fell(cloud, now.cloud)
+        Self.fell(songs, now.songs) || Self.fell(cloud, now.cloud)
+    }
+
+    func shrank(toSongs now: Int) -> Bool {
+        Self.fell(songs, now)
+    }
+
+    func raised(to now: MusicBaseline) -> MusicBaseline {
+        MusicBaseline(songs: max(songs, now.songs), cloud: max(cloud, now.cloud))
+    }
+
+    private static func fell(_ before: Int, _ after: Int) -> Bool {
+        after * 2 < before && before - after >= minimumDrop
     }
 
     /// Takes the library as the next read finds it as its size, after songs were removed on purpose.
@@ -253,6 +272,15 @@ struct MusicBaselineFile: Sendable {
             throw BridgeFileError.invalid(home.musicBaselineFile.path, "not the JSON the bridge writes")
         }
         return baseline
+    }
+
+    func load(_ messages: AvailabilityMessages) throws(Unavailable) -> MusicBaseline? {
+        do {
+            return try load()
+        } catch {
+            throw messages.writeFailed(
+                "The bridge can't read music-baseline.json. Run apple-bridge accept music to start it again.")
+        }
     }
 
     func save(_ baseline: MusicBaseline) throws {

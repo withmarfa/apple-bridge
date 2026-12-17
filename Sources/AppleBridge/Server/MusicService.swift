@@ -134,20 +134,15 @@ final class MusicService: Sendable {
 
     private func checkSize(of library: MusicLibrary) throws(Unavailable) {
         let now = MusicBaseline(library)
-        let before: MusicBaseline?
-        do {
-            before = try baseline.load()
-        } catch {
-            throw messages.writeFailed(
-                "The bridge can't read music-baseline.json. Run apple-bridge accept music to start it again.")
-        }
-        if let before, before.shrank(to: now) {
-            Log.music.error("Music holds far fewer songs than at the last read: \(now.songs) of \(before.songs)")
+        let largest = try baseline.load(messages)
+        if let largest, largest.shrank(to: now) {
+            Log.music.error("Music holds far fewer songs than the largest read: \(now.songs) of \(largest.songs)")
             throw messages.musicLibraryShrank()
         }
-        guard before != now else { return }
+        let raised = largest?.raised(to: now) ?? now
+        guard raised != largest else { return }
         do {
-            try baseline.save(now)
+            try baseline.save(raised)
         } catch {
             Log.music.error("The bridge couldn't keep the library's size (music-baseline.json)")
         }
@@ -200,7 +195,10 @@ final class MusicService: Sendable {
         ]
         var hash = SHA256()
         hash.update(data: Data(library.account.utf8))
-        let hashed = sections.dropLast() + [(name: "songs", items: library.songs.map { encode($0.withoutPlays) })]
+        let hashed = [
+            sections[0], (name: "playlists", items: library.playlists.map { encode($0.withoutSmartEntries) }),
+            sections[2], (name: "songs", items: library.songs.map { encode($0.withoutPlays) }),
+        ]
         for section in hashed {
             hash.update(data: Data("\n\(section.name)".utf8))
             for item in section.items {

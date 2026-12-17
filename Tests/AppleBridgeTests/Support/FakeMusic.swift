@@ -311,7 +311,9 @@ final class FakeMusic: @unchecked Sendable {
             playlists[index].description = arguments[1]
             return .finished("")
         case MusicScripts.moveToFolder:
-            guard let index = playlistIndex(arguments[0]) else { return .failed(AppleEvents.noSuchObject) }
+            guard let index = playlistIndex(arguments[0]),
+                playlists.contains(where: { $0.id == arguments[1] && $0.className == "folderPlaylist" })
+            else { return .failed(AppleEvents.noSuchObject) }
             playlists[index].parent = arguments[1]
             return .finished("")
         case MusicScripts.removeEntries:

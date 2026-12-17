@@ -104,10 +104,12 @@ public struct AppStatus: Sendable, Equatable, Codable {
         public enum Reason: String, Sendable, Codable {
             /// The playlist no longer exists.
             case deleted
-            /// The playlist became read-only or left the owner's limit.
+            /// The playlist became read-only or left the owner's limit, or the folder the change moves it into is gone.
             case refused
             /// The playlist changed in Music meanwhile, so finishing would overwrite that edit.
             case changedInMusic = "changed_in_music"
+            /// Music failed to finish the change three times.
+            case failed
         }
 
         /// The `request` of the write that started the change.

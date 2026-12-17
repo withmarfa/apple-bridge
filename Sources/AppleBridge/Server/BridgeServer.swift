@@ -101,7 +101,8 @@ public final class BridgeServer: Sendable {
                     reader: reader,
                     limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleMusic),
                     journal: WriteJournal(home: configuration.home), changes: changes,
-                    deleted: MusicDeletedFile(home: configuration.home), changed: { service.libraryChanged() }),
+                    deleted: MusicDeletedFile(home: configuration.home),
+                    baseline: MusicBaselineFile(home: configuration.home), changed: { service.libraryChanged() }),
                 queue: WriteQueue(
                     label: "so.marfa.apple-bridge.music-writes", deadline: BridgeProtocol.musicWriteDeadline))
         }
