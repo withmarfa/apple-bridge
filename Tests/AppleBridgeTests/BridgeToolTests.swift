@@ -146,7 +146,7 @@ final class Captured: Sendable {
         #expect(captured.output.contains("Folder: \(home.path)"))
         #expect(captured.output.contains("Port: \(port)"))
         #expect(captured.output.contains("Approved plugins: apple-reminders"))
-        #expect(captured.output.contains("Bridge: not running on 127.0.0.1:\(port)"))
+        #expect(captured.output.contains("Bridge: not running\n"))
     }
 
     @Test func statusAsksARunningBridge() async throws {
@@ -154,19 +154,45 @@ final class Captured: Sendable {
         let store = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
         try store.account()
         _ = await run("approve", "apple-reminders")
-        let bridge = try await RunningBridge.start(
-            BridgeConfiguration(
+        let host = BridgeHost(
+            configuration: BridgeConfiguration(
                 home: BridgeHome(folder: home), port: 0, programName: "Test Bridge", remindersStores: stores,
-                notesFolder: stores.appending(path: "No Notes", directoryHint: .isDirectory)))
-        _ = await run("port", "\(bridge.port)")
+                notesFolder: stores.appending(path: "No Notes", directoryHint: .isDirectory)),
+            program: .running(), system: FakeHost().system, say: { _ in })
+        let running = Task { try await host.run() }
+        var port = 0
+        while port == 0 {
+            if case .running(let serving) = BridgeStatus.read(home: BridgeHome(folder: home))?.server { port = serving }
+            try await Task.sleep(for: .milliseconds(50))
+        }
 
         let (exit, captured) = await run("status")
-        await bridge.stop()
+        running.cancel()
+        _ = try await running.value
 
         #expect(exit == .success, "\(captured.output)")
-        #expect(captured.output.contains("Bridge: running on 127.0.0.1:\(bridge.port), protocol 1"))
+        #expect(captured.output.contains("Bridge: running on 127.0.0.1:\(port), protocol 1"))
         #expect(captured.output.contains("apple-reminders: Reminders available"))
         #expect(captured.output.contains("Full Disk Access: granted"))
+    }
+
+    @Test func statusOfABridgeThatDoesntServeAsksNothingOfThePort() async throws {
+        _ = await run("approve", "apple-reminders")
+        let stores = try temporary.folder("Stores")
+        let other = try await RunningBridge.start(
+            BridgeConfiguration(
+                home: BridgeHome(folder: try temporary.folder("Other Home")), port: 0, programName: "Other Bridge",
+                remindersStores: stores, notesFolder: stores.appending(path: "No Notes", directoryHint: .isDirectory)))
+        _ = await run("port", "\(other.port)")
+        let held = BridgeStatus.current(server: .portInUse(port: other.port, byBridge: true))
+        try held.write(to: BridgeHome(folder: home))
+
+        let (exit, captured) = await run("status")
+        await other.stop()
+
+        #expect(exit == .failure)
+        #expect(captured.output.contains("port \(other.port) is in use by another Apple bridge"))
+        #expect(!captured.output.contains("apple-reminders: "))
     }
 
     @Test func aPortSetWhileTheBridgeIsOffWaitsForItsNextStart() async throws {

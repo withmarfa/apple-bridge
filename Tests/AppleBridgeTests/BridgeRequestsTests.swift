@@ -208,13 +208,14 @@ import Testing
 extension BridgeStatus {
     // A status as this test process would write it while serving.
     static func current(
-        pid: Int32 = getpid(), updatedAt: Date = Date(), recentStarts: [Date] = []
+        pid: Int32 = getpid(), updatedAt: Date = Date(), recentStarts: [Date] = [],
+        server: Server = .running(port: 54321)
     ) -> BridgeStatus {
         let updatedAt = Date(timeIntervalSince1970: updatedAt.timeIntervalSince1970.rounded(.down))
         return BridgeStatus(
             pid: pid, startedAt: updatedAt, updatedAt: updatedAt, recentStarts: recentStarts, program: .running(),
-            port: 54321, server: .running(port: 54321), permissions: [.remindersFullAccess: .granted],
-            musicSignedIn: nil, approved: [.appleReminders])
+            port: 54321, server: server, permissions: [.remindersFullAccess: .granted], musicSignedIn: nil,
+            approved: [.appleReminders])
     }
 }
 

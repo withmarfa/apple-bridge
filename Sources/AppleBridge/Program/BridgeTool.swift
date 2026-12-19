@@ -195,15 +195,16 @@ struct BridgeTool: Sendable {
         case .off: output("Service: off\n")
         case .on(let pid?): output("Service: on, running as process \(pid)\n")
         case .on(nil): output("Service: on, not running\n")
+        case .newerInstalled: output("Service: on\n")
         case .turnedOffInLoginItems:
             output("Service: turned off in System Settings > General > Login Items\n")
             healthy = false
         case .carriedByAnother(let program):
             output(
                 "Service: runs \(program.map { $0.bundle?.path ?? $0.executable.path } ?? "a program that's gone")\n")
-        case .newerInstalled: output("Service: on\n")
         }
-        if let status = BridgeStatus.read(home: home), status.isCurrent() {
+        let status = BridgeStatus.read(home: home).flatMap { $0.isCurrent() ? $0 : nil }
+        if let status {
             let version = [status.program.version, status.program.build.map { "(\($0))" }].compactMap(\.self)
             output(
                 "Program: \(([status.program.displayName] + version).joined(separator: " ")), "
@@ -222,13 +223,10 @@ struct BridgeTool: Sendable {
             }
         }
 
-        let port: Int
         do {
-            port = try BridgeSettings.load(from: home).port
-            output("Port: \(port)\n")
+            output("Port: \(try BridgeSettings.load(from: home).port)\n")
         } catch {
             output("Port: \(BridgeProtocol.defaultPort), because the settings file is not valid: \(error)\n")
-            port = BridgeProtocol.defaultPort
             healthy = false
         }
 
@@ -242,12 +240,32 @@ struct BridgeTool: Sendable {
             healthy = false
         }
 
+        // Only a bridge that says it serves is asked anything: what answers on a port it doesn't hold isn't it.
+        let port: Int
+        switch status?.server {
+        case nil:
+            output("Bridge: not running\n")
+            return .failure
+        case .starting?:
+            output("Bridge: starting\n")
+            return .failure
+        case .portInUse(let held, let byBridge)?:
+            output(
+                "Bridge: not serving, because port \(held) is in use by another \(byBridge ? "Apple bridge" : "program")\n"
+            )
+            return .failure
+        case .failed(let reason)?:
+            output("Bridge: not serving: \(reason)\n")
+            return .failure
+        case .running(let serving)?:
+            port = serving
+        }
         let client = BridgeClient(port: port, timeout: .seconds(5))
         do {
             let version = try await client.hello()
             output("Bridge: running on 127.0.0.1:\(port), protocol \(version)\n")
         } catch .unreachable {
-            output("Bridge: not running on 127.0.0.1:\(port)\n")
+            output("Bridge: not answering on 127.0.0.1:\(port)\n")
             return .failure
         } catch {
             output("Bridge: another program answers on 127.0.0.1:\(port)\n")
