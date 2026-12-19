@@ -244,6 +244,103 @@ import Testing
         #expect(installed() == "1")
     }
 
+    @Test func aCopyFromAnotherTeamIsAnothersEvenWithTheSameIdentifier() async throws {
+        let theirs = try HelperFixture.write(at: home.installedProgram, contents: "9", team: "OTHER45678")
+        let program = try helper("1")
+        #expect(await service.state(carrying: program) == .carriedByAnother(theirs))
+        try launchd.load(installedExecutable, plist: service.plistFile)
+        #expect(await service.state(carrying: program) == .carriedByAnother(theirs))
+
+        let error = await refusal { () throws(BridgeServiceError) in try await service.turnOn(program) }
+
+        #expect(error == .carriedByAnother(theirs))
+        #expect(installed() == "9")
+
+        try await service.turnOn(program, replacingAnother: true)
+
+        #expect(installed() == "1")
+    }
+
+    @Test func aHelperWithoutATeamReplacesNothingInTheStandardHomeUnlessAsked() async throws {
+        var system = launchd.system
+        system.standardHome = home.folder
+        let standard = BridgeService(home: home, system: system)
+        let program = try HelperFixture.write(at: carried, contents: "1", team: nil)
+
+        let error = await refusal { () throws(BridgeServiceError) in try await standard.turnOn(program) }
+
+        #expect(error == .signedWithoutTeam)
+        #expect(!exists(home.installedProgram))
+        #expect(!exists(service.plistFile))
+
+        try await standard.turnOn(program, replacingAnother: true)
+
+        #expect(installed() == "1")
+        #expect(try job()["EnvironmentVariables"] == nil)
+        #expect(await standard.state(carrying: program) == .on(pid: 1000))
+        try await service.uninstall()
+        try await service.turnOn(program)
+        #expect(installed() == "1")
+    }
+
+    @Test func aHelperWhoseProgramIsNotTheBridgeIsRefused() async throws {
+        let program = try HelperFixture.write(at: carried, contents: "1", executable: "Carrier Helper")
+
+        let error = await refusal { () throws(BridgeServiceError) in try await service.turnOn(program) }
+
+        #expect(error == .notAnApp)
+        #expect(!exists(home.installedProgram))
+        #expect(!exists(service.plistFile))
+    }
+
+    @Test func anOlderHelperKeepsTheNewerCopyUnlessAsked() async throws {
+        try await service.turnOn(try helper("2"))
+        let newer = try #require(BridgeProgram(helperAt: home.installedProgram))
+        let older = try helper("1")
+        launchd.forgetCalls()
+
+        try await service.turnOn(older)
+        try await service.restart(older)
+
+        #expect(installed() == "2")
+        #expect(!launchd.commands.contains("bootout"))
+        #expect(await service.state(carrying: older) == .newerInstalled(newer))
+
+        try await service.turnOn(older, replacingNewer: true)
+
+        #expect(installed() == "1")
+        guard case .on = await service.state(carrying: older) else {
+            Issue.record("the bridge is not on")
+            return
+        }
+    }
+
+    @Test func aNewerBuildOrTheSameBuildChangedReplacesTheCopy() async throws {
+        try await service.turnOn(try HelperFixture.write(at: carried, contents: "a", build: "9"))
+        try await service.turnOn(try HelperFixture.write(at: carried, contents: "b", build: "10"))
+        #expect(installed() == "b")
+
+        try await service.turnOn(try HelperFixture.write(at: carried, contents: "c", build: "10"))
+        #expect(installed() == "c")
+    }
+
+    @Test func aSwapThatFailsStartsTheOldCopyAgain() async throws {
+        try await service.turnOn(try helper("1"))
+        let newer = try helper("2")
+        #expect(chflags(home.installedProgram.path, UInt32(UF_IMMUTABLE)) == 0)
+        defer { chflags(home.installedProgram.path, 0) }
+
+        let error = await refusal { () throws(BridgeServiceError) in try await service.turnOn(newer) }
+
+        guard case .file(.system("rename", _, _)) = error else {
+            Issue.record("the swap didn't fail: \(String(describing: error))")
+            return
+        }
+        #expect(installed() == "1")
+        #expect(launchd.isLoaded)
+        #expect(leftovers().isEmpty)
+    }
+
     @Test func aJobWhoseProgramIsGoneIsTakenOverWithoutAsking() async throws {
         try launchd.load(
             temporary.url.appending(path: "Gone.app/Contents/MacOS/apple-bridge"), plist: service.plistFile)
@@ -372,17 +469,27 @@ import Testing
     }
 
     // Ad hoc, so no identity or keychain is involved.
-    @Test func theCopyKeepsTheHelpersRealSignatureAndATamperedHelperIsRefused() async throws {
+    private func signedHelper(running tool: String) throws -> BridgeProgram {
         let program = try helper("1")
         try FileManager.default.removeItem(at: program.executable)
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: program.executable)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: tool), to: program.executable)
         let signing = try Process.run(
             URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["--force", "-s", "-", carried.path])
         signing.waitUntilExit()
         #expect(signing.terminationStatus == 0)
+        return program
+    }
+
+    private var signingService: BridgeService {
         var system = launchd.system
         system.checkCode = ServiceSystem.checkSignature
-        let service = BridgeService(home: home, system: system)
+        system.sameSigner = ServiceSystem.satisfiesDesignatedRequirement
+        return BridgeService(home: home, system: system)
+    }
+
+    @Test func theCopyKeepsTheHelpersRealSignatureAndATamperedHelperIsRefused() async throws {
+        let program = try signedHelper(running: "/usr/bin/true")
+        let service = signingService
         let signed = ServiceSystem.checkSignature(carried)
         guard case .valid = signed else {
             Issue.record("the helper didn't check out: \(signed)")
@@ -398,5 +505,17 @@ import Testing
 
         #expect(isSignature(error))
         #expect(ServiceSystem.checkSignature(home.installedProgram) == signed)
+    }
+
+    @Test func anotherAdHocBuildIsAnothersByItsRealSignature() async throws {
+        let service = signingService
+        try await service.turnOn(try signedHelper(running: "/usr/bin/true"))
+        let copy = try #require(BridgeProgram(helperAt: home.installedProgram))
+        let other = try signedHelper(running: "/usr/bin/false")
+
+        #expect(await service.state(carrying: other) == .carriedByAnother(copy))
+        let error = await refusal { () throws(BridgeServiceError) in try await service.turnOn(other) }
+
+        #expect(error == .carriedByAnother(copy))
     }
 }

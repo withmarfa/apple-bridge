@@ -19,6 +19,8 @@ public struct BridgeService: Sendable {
         case turnedOffInLoginItems
         /// The job runs another app's bridge, or `nil` when that program is gone.
         case carriedByAnother(BridgeProgram?)
+        /// The job runs a newer build of the bridge than the app carries.
+        case newerInstalled(BridgeProgram)
     }
 
     public let home: BridgeHome
@@ -47,22 +49,24 @@ public struct BridgeService: Sendable {
 
     /// Installs or updates the copy of `program`, writes the job, and starts it unless it runs.
     ///
-    /// Refuses while the job runs another app's bridge, unless `replacingAnother`. Never runs a copy whose signature
-    /// does not check out. Returns the bridge's status once it reports, or `nil` when it doesn't within 15 seconds.
+    /// Refuses while the job runs another app's bridge or the copy has another signer, unless `replacingAnother`,
+    /// and keeps a copy of a newer build unless `replacingNewer`. Never installs a helper whose signature does not
+    /// check out. Returns the bridge's status once it reports, or `nil` when it doesn't within 15 seconds.
     @discardableResult
-    public func turnOn(_ program: BridgeProgram, replacingAnother: Bool = false) async throws(BridgeServiceError)
-        -> BridgeStatus?
+    public func turnOn(_ program: BridgeProgram, replacingAnother: Bool = false, replacingNewer: Bool = false)
+        async throws(BridgeServiceError) -> BridgeStatus?
     {
         try await detached { () throws(BridgeServiceError) in
-            try start(program, replacingAnother: replacingAnother, restarting: false)
+            try start(program, replacingAnother: replacingAnother, replacingNewer: replacingNewer, restarting: false)
         }
     }
 
-    /// Updates the copy of `program` as ``turnOn(_:replacingAnother:)`` does, then starts the bridge again.
+    /// Updates the copy of `program` as ``turnOn(_:replacingAnother:replacingNewer:)`` does, then starts the
+    /// bridge again.
     @discardableResult
     public func restart(_ program: BridgeProgram) async throws(BridgeServiceError) -> BridgeStatus? {
         try await detached { () throws(BridgeServiceError) in
-            try start(program, replacingAnother: false, restarting: true)
+            try start(program, replacingAnother: false, replacingNewer: false, restarting: true)
         }
     }
 
@@ -126,24 +130,43 @@ public struct BridgeService: Sendable {
     var target: String { "\(system.domain)/\(Self.label)" }
 
     func currentState(carrying program: BridgeProgram?) -> State {
-        guard readJob() != nil else { return .off }
-        if system.loginItemsRefuse(plistFile) { return .turnedOffInLoginItems }
-        let runs = jobProgram()
-        guard let runs, runs == executable(in: home.installedProgram) else {
-            return .carriedByAnother(runs.flatMap(Self.program(running:)))
+        let job = readJob() != nil
+        if job {
+            if system.loginItemsRefuse(plistFile) { return .turnedOffInLoginItems }
+            let runs = jobProgram()
+            guard let runs, runs == executable(in: home.installedProgram) else {
+                return .carriedByAnother(runs.flatMap(Self.program(running:)))
+            }
         }
-        if let program, let copy = BridgeProgram(helperAt: home.installedProgram),
-            copy.bundleIdentifier != program.bundleIdentifier
-        {
-            return .carriedByAnother(copy)
+        if let program, let copy = BridgeProgram(helperAt: home.installedProgram) {
+            if isAnothers(copy, carrying: program) { return .carriedByAnother(copy) }
+            if job, Self.isNewer(copy, than: program) { return .newerInstalled(copy) }
         }
-        return .on(pid: runningPID())
+        return job ? .on(pid: runningPID()) : .off
     }
 
-    private func start(_ program: BridgeProgram, replacingAnother: Bool, restarting: Bool) throws(BridgeServiceError)
-        -> BridgeStatus?
-    {
-        guard program.bundle != nil else { throw .notAnApp }
+    // macOS keeps a permission for a program signed as the one it granted it to, so a copy whose designated
+    // requirement `program` doesn't satisfy holds permissions `program` would lose.
+    private func isAnothers(_ copy: BridgeProgram, carrying program: BridgeProgram) -> Bool {
+        guard let source = program.bundle, let installed = copy.bundle else { return false }
+        return !system.sameSigner(source, installed)
+    }
+
+    // Builds compare as numbers, so 10 is newer than 9; a copy without one is never newer.
+    private static func isNewer(_ copy: BridgeProgram, than program: BridgeProgram) -> Bool {
+        guard let build = copy.build else { return false }
+        guard let carried = program.build else { return true }
+        return build.compare(carried, options: .numeric) == .orderedDescending
+    }
+
+    private var inStandardHome: Bool { home.folder.standardizedFileURL == system.standardHome.standardizedFileURL }
+
+    private func start(
+        _ program: BridgeProgram, replacingAnother: Bool, replacingNewer: Bool, restarting: Bool
+    ) throws(BridgeServiceError) -> BridgeStatus? {
+        guard program.bundle != nil, program.executable.lastPathComponent == BridgeProgram.executableName else {
+            throw .notAnApp
+        }
         let began = Date()
         let started = try withServiceLock { () throws(BridgeServiceError) -> Bool in
             switch currentState(carrying: program) {
@@ -153,15 +176,21 @@ public struct BridgeService: Sendable {
             default: break
             }
             var loaded = isLoaded()
-            if try install(
-                program,
-                stopping: { () throws(BridgeServiceError) in
-                    if loaded { try bootout() }
-                    loaded = false
-                })
-            {
-                system.register(home.installedProgram)
+            var stopped = false
+            let changed: Bool
+            do throws(BridgeServiceError) {
+                changed = try install(
+                    program, replacingAnother: replacingAnother, replacingNewer: replacingNewer,
+                    stopping: { () throws(BridgeServiceError) in
+                        if loaded { try bootout() }
+                        stopped = loaded
+                        loaded = false
+                    })
+            } catch {
+                if stopped { try? bootstrap() }
+                throw error
             }
+            if changed { system.register(home.installedProgram) }
             guard let copy = BridgeProgram(helperAt: home.installedProgram) else { throw .notAnApp }
             let jobChanged = try writeJob(for: copy)
             linkCommand(to: copy.executable)
@@ -189,20 +218,30 @@ public struct BridgeService: Sendable {
 
     // Copies `program` beside the installed copy, checks the copy's signature, and swaps it in with one rename,
     // so the installed copy is always either the old one or the new one, whole. Returns whether it changed.
-    func install(_ program: BridgeProgram, stopping: () throws(BridgeServiceError) -> Void) throws(BridgeServiceError)
-        -> Bool
-    {
+    func install(
+        _ program: BridgeProgram, replacingAnother: Bool, replacingNewer: Bool,
+        stopping: () throws(BridgeServiceError) -> Void
+    ) throws(BridgeServiceError) -> Bool {
         guard let source = program.bundle else { throw .notAnApp }
         removeTemporaries()
         let installed = home.installedProgram
-        let wanted: Data
-        switch system.checkCode(source) {
-        case .valid(let hash): wanted = hash
+        let wanted = system.checkCode(source)
+        let team: String?
+        switch wanted {
+        case .valid(_, let signer): team = signer
         case .invalid(let reason): throw .signature("\(source.path): \(reason)")
         }
         if source.resolvingSymlinksInPath() == installed.resolvingSymlinksInPath() { return false }
+        if let copy = BridgeProgram(helperAt: installed) {
+            if system.checkCode(installed) == wanted { return false }
+            if isAnothers(copy, carrying: program) {
+                guard replacingAnother else { throw .carriedByAnother(copy) }
+            } else if Self.isNewer(copy, than: program), !replacingNewer {
+                return false
+            }
+        }
+        if team == nil, inStandardHome, !replacingAnother { throw .signedWithoutTeam }
         let exists = FileManager.default.fileExists(atPath: installed.path)
-        if exists, system.checkCode(installed) == .valid(cdhash: wanted) { return false }
         try prepareHome()
         let copy = home.folder.appending(
             path: "\(Self.temporaryPrefix)\(UUID().uuidString).app", directoryHint: .isDirectory)
@@ -211,7 +250,7 @@ public struct BridgeService: Sendable {
             try? FileManager.default.removeItem(at: copy)
             throw .file(.system("copyfile", copy.path, code))
         }
-        guard system.checkCode(copy) == .valid(cdhash: wanted) else {
+        guard system.checkCode(copy) == wanted else {
             try? FileManager.default.removeItem(at: copy)
             throw .signature("\(copy.path): the copy doesn't match the signed helper it was copied from")
         }
@@ -264,7 +303,7 @@ public struct BridgeService: Sendable {
             "ExitTimeOut": 30,
         ]
         if let identifier = copy.bundleIdentifier { job["AssociatedBundleIdentifiers"] = [identifier] }
-        if home.folder.standardizedFileURL != BridgeHome.resolve(environment: [:]).folder.standardizedFileURL {
+        if !inStandardHome {
             job["EnvironmentVariables"] = [BridgeHome.environmentVariable: home.folder.path]
         }
         // An XML dictionary of strings, numbers and booleans always serializes.
@@ -421,8 +460,10 @@ public enum BridgeServiceError: Error, Sendable, Equatable {
     case turnedOffInLoginItems
     /// ``BridgeService/restart(_:)`` found the bridge off.
     case notOn
-    /// The program is not a helper app, so it can't be installed.
+    /// The program is not a helper app whose executable is `apple-bridge`, so it can't be installed.
     case notAnApp
+    /// The helper is not signed by a team, so it doesn't replace the copy in the standard home.
+    case signedWithoutTeam
     /// A signature did not check out, so nothing was run.
     case signature(String)
     case launchd(String)
@@ -430,7 +471,8 @@ public enum BridgeServiceError: Error, Sendable, Equatable {
 }
 
 package enum CodeCheck: Sendable, Equatable {
-    case valid(cdhash: Data)
+    /// `team` is `nil` for a helper not signed by a team, such as one signed ad hoc.
+    case valid(cdhash: Data, team: String?)
     case invalid(String)
 }
 
@@ -439,6 +481,8 @@ package struct ServiceSystem: Sendable {
     package var loginItemsRefuse: @Sendable (_ plist: URL) -> Bool
     package var register: @Sendable (_ app: URL) -> Void
     package var checkCode: @Sendable (_ bundle: URL) -> CodeCheck
+    package var sameSigner: @Sendable (_ candidate: URL, _ installed: URL) -> Bool
+    package var standardHome: URL
     package var launchAgents: URL
     package var commandLink: URL
     package var domain: String
@@ -450,12 +494,15 @@ package struct ServiceSystem: Sendable {
         launchctl: @escaping @Sendable (_ arguments: [String]) -> (status: Int32, output: String),
         loginItemsRefuse: @escaping @Sendable (_ plist: URL) -> Bool,
         register: @escaping @Sendable (_ app: URL) -> Void, checkCode: @escaping @Sendable (_ bundle: URL) -> CodeCheck,
+        sameSigner: @escaping @Sendable (_ candidate: URL, _ installed: URL) -> Bool, standardHome: URL,
         launchAgents: URL, commandLink: URL, domain: String
     ) {
         self.launchctl = launchctl
         self.loginItemsRefuse = loginItemsRefuse
         self.register = register
         self.checkCode = checkCode
+        self.sameSigner = sameSigner
+        self.standardHome = standardHome
         self.launchAgents = launchAgents
         self.commandLink = commandLink
         self.domain = domain
@@ -467,7 +514,8 @@ package struct ServiceSystem: Sendable {
             launchctl: runLaunchctl,
             loginItemsRefuse: { SMAppService.statusForLegacyPlist(at: $0) == .requiresApproval },
             register: { LSRegisterURL($0 as CFURL, true) },
-            checkCode: checkSignature,
+            checkCode: checkSignature, sameSigner: satisfiesDesignatedRequirement,
+            standardHome: BridgeHome.resolve(environment: [:]).folder,
             launchAgents: home.appending(path: "Library/LaunchAgents", directoryHint: .isDirectory),
             commandLink: home.appending(
                 path: ".local/bin/\(BridgeProgram.executableName)", directoryHint: .notDirectory),
@@ -483,11 +531,25 @@ package struct ServiceSystem: Sendable {
         status = SecStaticCodeCheckValidity(code, flags, nil)
         guard status == errSecSuccess else { return .invalid(message(status)) }
         var information: CFDictionary?
-        status = SecCodeCopySigningInformation(code, [], &information)
+        status = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information)
         guard status == errSecSuccess, let fields = information as? [String: Any],
             let hash = fields[kSecCodeInfoUnique as String] as? Data
         else { return .invalid("it has no code directory hash") }
-        return .valid(cdhash: hash)
+        return .valid(cdhash: hash, team: fields[kSecCodeInfoTeamIdentifier as String] as? String)
+    }
+
+    // Whether `candidate` is signed as the designated requirement of `installed` asks, which names its identifier
+    // and its signer: for Developer ID the team, for Apple Development one certificate, and ad hoc one cdhash.
+    package static func satisfiesDesignatedRequirement(_ candidate: URL, _ installed: URL) -> Bool {
+        var installedCode: SecStaticCode?
+        var candidateCode: SecStaticCode?
+        var requirement: SecRequirement?
+        guard SecStaticCodeCreateWithPath(installed as CFURL, [], &installedCode) == errSecSuccess, let installedCode,
+            SecCodeCopyDesignatedRequirement(installedCode, [], &requirement) == errSecSuccess, let requirement,
+            SecStaticCodeCreateWithPath(candidate as CFURL, [], &candidateCode) == errSecSuccess, let candidateCode
+        else { return false }
+        let flags = SecCSFlags(rawValue: SecCSFlags.RawValue(kSecCSBasicValidateOnly))
+        return SecStaticCodeCheckValidity(candidateCode, flags, requirement) == errSecSuccess
     }
 
     private static func message(_ status: OSStatus) -> String {

@@ -36,7 +36,7 @@ struct BridgeTool: Sendable {
           accept music       Serve the Music library at its size now, after songs were removed on purpose.
           service on [--replace]
                              Run the bridge from its own copy as a service that starts at login. With
-                             --replace, take over from another app's bridge.
+                             --replace, take over from another app's bridge or replace a newer one.
           service off        Stop the service and keep it from starting at login.
           service restart    Start the service again.
           uninstall          Turn the service off and remove the bridge's copy. Approvals stay.
@@ -201,6 +201,7 @@ struct BridgeTool: Sendable {
         case .carriedByAnother(let program):
             output(
                 "Service: runs \(program.map { $0.bundle?.path ?? $0.executable.path } ?? "a program that's gone")\n")
+        case .newerInstalled: output("Service: on\n")
         }
         if let status = BridgeStatus.read(home: home), status.isCurrent() {
             let version = [status.program.version, status.program.build.map { "(\($0))" }].compactMap(\.self)
@@ -438,8 +439,15 @@ struct BridgeTool: Sendable {
                             + "apple-bridge serve.\n")
                     return .failure
                 }
-                let status = try await service.turnOn(program, replacingAnother: operands.count == 2)
+                let replacing = operands.count == 2
+                let status = try await service.turnOn(
+                    program, replacingAnother: replacing, replacingNewer: replacing)
                 report(status, started: "The bridge runs as a service from \(home.installedProgram.path).")
+                if case .newerInstalled(let copy) = await service.state(carrying: program) {
+                    errors(
+                        "It runs build \(copy.build ?? "") already installed, which is newer than this one. To run "
+                            + "this one instead, use apple-bridge service on --replace.\n")
+                }
             case ["off"]:
                 try await service.turnOff()
                 errors("The bridge is off. It doesn't start at login until it's turned on again.\n")
@@ -504,6 +512,9 @@ struct BridgeTool: Sendable {
             "the bridge is turned off in System Settings > General > Login Items. Turn it on there."
         case BridgeServiceError.notOn: "the bridge isn't on. Turn it on with apple-bridge service on."
         case BridgeServiceError.notAnApp: "only the bridge's helper app runs as a service."
+        case BridgeServiceError.signedWithoutTeam:
+            "this bridge isn't signed by a team, so it doesn't replace the bridge in \(home.folder.path). To install "
+                + "it anyway, use apple-bridge service on --replace."
         case BridgeServiceError.signature(let reason):
             "the bridge's signature doesn't check out, so it didn't run: \(reason)"
         case BridgeServiceError.launchd(let output):

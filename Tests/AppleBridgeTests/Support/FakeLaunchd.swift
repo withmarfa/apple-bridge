@@ -43,6 +43,8 @@ final class FakeLaunchd: Sendable {
                 let temporary = bundle.lastPathComponent.hasPrefix(".Marfa Apple Bridge.")
                 return self.state.withLock(\.corruptCopies) && temporary ? .invalid("tampered") : Self.check(bundle)
             },
+            sameSigner: Self.sameSigner,
+            standardHome: root.appending(path: "Standard Home", directoryHint: .isDirectory),
             launchAgents: root.appending(path: "LaunchAgents", directoryHint: .isDirectory),
             commandLink: root.appending(path: "bin/apple-bridge", directoryHint: .notDirectory),
             domain: "gui/test")
@@ -134,38 +136,59 @@ final class FakeLaunchd: Sendable {
         return URL(fileURLWithPath: path)
     }
 
-    // A stand-in for a signature: the executable and Info.plist together, refused when the bundle holds `broken`.
+    // A stand-in for a signature: the executable and Info.plist together as the cdhash, and the team the
+    // fixture wrote; refused when the bundle holds `broken`.
     private static func check(_ bundle: URL) -> CodeCheck {
         let contents = bundle.appending(path: "Contents", directoryHint: .isDirectory)
         if FileManager.default.fileExists(atPath: contents.appending(path: "broken").path) {
             return .invalid("a sealed resource is missing or invalid")
         }
-        guard let executable = try? Data(contentsOf: contents.appending(path: "MacOS/apple-bridge")),
-            let info = try? Data(contentsOf: contents.appending(path: "Info.plist"))
+        guard let info = HelperFixture.info(bundle), let name = info["CFBundleExecutable"] as? String,
+            let executable = try? Data(contentsOf: contents.appending(path: "MacOS/\(name)")),
+            let plist = try? Data(contentsOf: contents.appending(path: "Info.plist"))
         else { return .invalid("code object is not signed at all") }
-        return .valid(cdhash: executable + info)
+        return .valid(cdhash: executable + plist, team: info[HelperFixture.teamKey] as? String)
+    }
+
+    // A designated requirement as Xcode writes one: the identifier and the team, or the cdhash when there is
+    // no team.
+    private static func sameSigner(_ candidate: URL, _ installed: URL) -> Bool {
+        guard let theirs = HelperFixture.info(installed), let ours = HelperFixture.info(candidate),
+            case .valid(let hash, let team) = check(installed)
+        else { return false }
+        guard let team else { return check(candidate) == .valid(cdhash: hash, team: nil) }
+        return ours[HelperFixture.teamKey] as? String == team
+            && ours["CFBundleIdentifier"] as? String == theirs["CFBundleIdentifier"] as? String
     }
 }
 
 enum HelperFixture {
-    // A helper app at `bundle` whose executable holds `contents`.
+    static let teamKey = "FixtureTeam"
+
+    // A helper app at `bundle` whose executable holds `contents`, of build `contents` unless `build` is given.
     @discardableResult
     static func write(
-        at bundle: URL, contents: String, identifier: String = "com.example.carrier.apple-bridge"
+        at bundle: URL, contents: String, identifier: String = "com.example.carrier.apple-bridge",
+        team: String? = "EXAMPLE123", build: String? = nil, executable name: String = "apple-bridge"
     ) throws -> BridgeProgram {
         let macOS = bundle.appending(path: "Contents/MacOS", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
-        let info: [String: Any] = [
-            "CFBundleIdentifier": identifier, "CFBundleExecutable": "apple-bridge",
-            "CFBundleName": "Marfa Apple Bridge",
-            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "CFBundleVersion": contents,
+        var info: [String: Any] = [
+            "CFBundleIdentifier": identifier, "CFBundleExecutable": name, "CFBundleName": "Marfa Apple Bridge",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "CFBundleVersion": build ?? contents,
         ]
+        info[teamKey] = team
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             .write(to: bundle.appending(path: "Contents/Info.plist"))
-        let executable = macOS.appending(path: "apple-bridge")
+        let executable = macOS.appending(path: name)
         try Data(contents.utf8).write(to: executable)
         chmod(executable.path, 0o755)
         guard let program = BridgeProgram(helperAt: bundle) else { throw FixtureError("not a helper: \(bundle.path)") }
         return program
+    }
+
+    static func info(_ bundle: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: bundle.appending(path: "Contents/Info.plist")) else { return nil }
+        return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
     }
 }
