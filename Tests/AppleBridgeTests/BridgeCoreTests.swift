@@ -109,13 +109,19 @@ struct ErrorReply: Decodable, Equatable {
         let start = Date(timeIntervalSince1970: TimeInterval(Self.now))
         let clock = Mutex(start)
         let core = Self.makeCore(home: home, stores: try temporary.folder("Stores"), clock: { clock.withLock { $0 } })
+        let (checked, _) = await send("/v1/status", plugin: .appleNotes, key: notesKey, core: core)
+        #expect(checked.status == 200)
         #expect(!core.keepsAppOpen(for: .appleNotes))
 
         let (answer, _) = await send("/v1/none", plugin: .appleNotes, key: notesKey, core: core)
         #expect(answer.status == 404)
-        clock.withLock { $0 = start.addingTimeInterval(BridgeCore.appOpenAfterUse - 1) }
+        let lastSecond = BridgeCore.appOpenAfterUse - 1
+        clock.withLock { $0 = start.addingTimeInterval(lastSecond) }
         #expect(core.keepsAppOpen(for: .appleNotes))
         #expect(!core.keepsAppOpen(for: .appleReminders))
+        let (late, _) = await send(
+            "/v1/status", plugin: .appleNotes, key: notesKey, timestamp: Self.now + Int64(lastSecond), core: core)
+        #expect(late.status == 200)
         clock.withLock { $0 = start.addingTimeInterval(BridgeCore.appOpenAfterUse) }
         #expect(!core.keepsAppOpen(for: .appleNotes))
 

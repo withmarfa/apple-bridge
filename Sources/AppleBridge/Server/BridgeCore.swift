@@ -133,6 +133,7 @@ final class BridgeCore: Sendable {
         case .refused(let answer): return answer
         case .verified(let verified): caller = verified
         }
+        if Route.matching(path: path) != .status { lastUsed.withLock { $0[caller.plugin] = now() } }
 
         // `/v1/reminders/lists` is a read with GET and a write with POST.
         if let write = WriteRoute.matching(path: path), method == WriteRoute.method || Route.matching(path: path) == nil
@@ -469,7 +470,6 @@ final class BridgeCore: Sendable {
         }
         switch nonces.record(plugin: plugin.rawValue, nonce: header.nonce, timestamp: header.timestamp, now: seconds) {
         case .recorded:
-            lastUsed.withLock { $0[plugin] = now() }
             return .verified(caller)
         case .reused:
             Log.auth.notice("Refused \(plugin.rawValue, privacy: .public): reused nonce")
