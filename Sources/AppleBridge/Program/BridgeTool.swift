@@ -525,23 +525,27 @@ struct BridgeTool: Sendable {
     }
 
     private func serve() async -> Exit {
-        let port: Int
+        var settings = BridgeSettings()
+        var failing: String?
         do {
-            port = try BridgeSettings.load(from: home).port
+            settings = try BridgeSettings.load(from: home)
         } catch {
-            errors("apple-bridge: \(error)\n")
-            return .failure
+            guard self.host.startedByLaunchd() else {
+                errors("apple-bridge: \(error)\n")
+                return .failure
+            }
+            failing = "\(error)"
         }
         let program = BridgeProgram.running()
         let host = BridgeHost(
             configuration: BridgeConfiguration(
-                home: home, port: port,
+                home: home, port: settings.port,
                 programName: program.bundle == nil ? "the app that runs apple-bridge" : program.displayName,
                 notesWriting: .system, musicAccess: .system),
             program: program, system: self.host, say: errors)
         let running = Task { () -> Result<BridgeHost.Outcome, BridgeHost.Refusal> in
             do throws(BridgeHost.Refusal) {
-                return .success(try await host.run())
+                return .success(try await host.run(failing: failing))
             } catch {
                 return .failure(error)
             }

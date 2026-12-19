@@ -43,23 +43,33 @@ final class BridgeHost: Sendable {
         self.say = say
     }
 
-    func run() async throws(Refusal) -> Outcome {
-        let lock = try holdRunningLock()
+    // With a `reason`, it holds the home and answers requests without serving, so launchd doesn't start it
+    // again and again, until the settings can be read.
+    func run(failing reason: String? = nil) async throws(Refusal) -> Outcome {
+        guard let lock = try await holdRunningLock() else { return .stopped }
         defer { close(lock) }
         let earlier = BridgeStatus.read(home: home)?.recentStarts ?? []
-        seen.withLock { $0.recentStarts = Array((earlier + [startedAt]).suffix(10)) }
+        seen.withLock { seen in
+            seen.recentStarts = Array((earlier + [startedAt]).suffix(10))
+            if let reason { seen.server = .failed(reason: reason) }
+        }
         writeStatus()
-        let server = BridgeServer(configuration: configuration) { [self] state in serverChanged(state) }
+        let server =
+            reason == nil ? BridgeServer(configuration: configuration) { [self] state in serverChanged(state) } : nil
         let outcome = await withTaskGroup(of: Outcome?.self) { group in
-            group.addTask {
-                do {
-                    try await server.run()
-                    return Task.isCancelled ? nil : .stopped
-                } catch {
-                    return .failed
+            if let server {
+                group.addTask {
+                    do {
+                        try await server.run()
+                        return Task.isCancelled ? nil : .stopped
+                    } catch {
+                        return .failed
+                    }
                 }
+            } else {
+                group.addTask { await self.waitForSettings() }
             }
-            group.addTask { await self.answerRequests(server) }
+            group.addTask { await self.answerRequests(server, failing: reason) }
             group.addTask { await self.keepChecking() }
             for await outcome in group {
                 guard let outcome else { continue }
@@ -72,7 +82,9 @@ final class BridgeHost: Sendable {
         return outcome
     }
 
-    private func holdRunningLock() throws(Refusal) -> Int32 {
+    // Under launchd, a bridge another bridge's home holds waits for it to stop instead of exiting, so launchd
+    // doesn't start it again and again. Returns `nil` when cancelled while waiting.
+    private func holdRunningLock() async throws(Refusal) -> Int32? {
         let file = home.folder.appending(path: ".running", directoryHint: .notDirectory)
         do {
             try home.prepare()
@@ -83,16 +95,39 @@ final class BridgeHost: Sendable {
         }
         let descriptor = open(file.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw .file(.system("open", file.path, errno)) }
-        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+        var told = false
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
             let code = errno
-            close(descriptor)
-            if code == EWOULDBLOCK { throw .anotherRunning }
-            throw .file(.system("flock", file.path, code))
+            guard code == EWOULDBLOCK, system.startedByLaunchd() else {
+                close(descriptor)
+                if code == EWOULDBLOCK { throw .anotherRunning }
+                throw .file(.system("flock", file.path, code))
+            }
+            if !told {
+                say(
+                    "apple-bridge: another bridge runs with the folder \(home.folder.path). This one serves once it "
+                        + "stops.\n")
+                told = true
+            }
+            try? await Task.sleep(for: configuration.checkInterval)
+            if Task.isCancelled {
+                close(descriptor)
+                return nil
+            }
         }
         return descriptor
     }
 
-    private func answerRequests(_ server: BridgeServer) async -> Outcome? {
+    // Settings that can be read again end the bridge, so launchd starts it again to serve.
+    private func waitForSettings() async -> Outcome? {
+        while true {
+            try? await Task.sleep(for: .seconds(1))
+            if Task.isCancelled { return nil }
+            if (try? BridgeSettings.load(from: home)) != nil { return .restart }
+        }
+    }
+
+    private func answerRequests(_ server: BridgeServer?, failing reason: String?) async -> Outcome? {
         let requests = BridgeRequests(home: home)
         var swept = Date.distantPast
         while !Task.isCancelled {
@@ -108,7 +143,12 @@ final class BridgeHost: Sendable {
             var message: String?
             switch request.ask {
             case .permission(let permission): message = await system.ask(permission, program)
-            case .selfTest(let app): selfTest = await server.selfTest(app, request: request.id)
+            case .selfTest(let app):
+                if let server {
+                    selfTest = await server.selfTest(app, request: request.id)
+                } else {
+                    message = "the bridge isn't serving: \(reason ?? "it stopped")"
+                }
             case .refresh: break
             }
             let restart = await check(BridgePermission.allCases)

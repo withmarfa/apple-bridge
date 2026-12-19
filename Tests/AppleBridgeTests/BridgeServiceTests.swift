@@ -442,6 +442,15 @@ import Testing
         #expect(!launchd.commands.contains("kickstart"))
     }
 
+    @Test func aPortReplacesSettingsThatCantBeRead() async throws {
+        try home.prepare()
+        try home.writeAtomically(Data("{".utf8), to: home.settingsFile)
+
+        try await service.setPort(50_203)
+
+        #expect(try BridgeSettings.load(from: home).port == 50_203)
+    }
+
     @Test func aPortSetWhileOnRestartsTheBridge() async throws {
         try await service.turnOn(try helper("1"))
         launchd.forgetCalls()

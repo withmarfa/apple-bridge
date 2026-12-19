@@ -103,13 +103,14 @@ public struct BridgeService: Sendable {
         }
     }
 
-    /// Saves the port and restarts the bridge when it runs, so it listens there.
+    /// Saves the port, replacing a `bridge.json` that can't be read, and restarts the bridge when it runs, so it
+    /// listens there.
     @discardableResult
     public func setPort(_ port: Int) async throws(BridgeServiceError) -> BridgeStatus? {
         try await detached { () throws(BridgeServiceError) in
             let began = Date()
             do {
-                var settings = try BridgeSettings.load(from: home)
+                var settings = (try? BridgeSettings.load(from: home)) ?? BridgeSettings()
                 settings.port = port
                 try settings.save(to: home)
             } catch let error as BridgeFileError {

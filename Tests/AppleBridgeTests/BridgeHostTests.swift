@@ -71,8 +71,8 @@ final class FakeHost: Sendable {
         return BridgeHost(configuration: configuration, program: .running(), system: fake.system) { fake.say($0) }
     }
 
-    private func start(_ host: BridgeHost) -> Task<BridgeHost.Outcome, any Error> {
-        Task { try await host.run() }
+    private func start(_ host: BridgeHost, failing reason: String? = nil) -> Task<BridgeHost.Outcome, any Error> {
+        Task { try await host.run(failing: reason) }
     }
 
     // A host that wrongly keeps running would serve until stopped, so it is stopped after 10 seconds.
@@ -224,6 +224,40 @@ final class FakeHost: Sendable {
         _ = try await serving()
         second.cancel()
         #expect(try await second.value == .stopped)
+    }
+
+    @Test func underLaunchdASecondBridgeWaitsForTheFirstToStop() async throws {
+        let serving = start(host())
+        _ = try await self.serving()
+        fake.state.withLock { $0.startedByLaunchd = true }
+        let free = try PortHolder()
+        free.close()
+        let waiting = start(host(port: free.port, checkInterval: .milliseconds(50)))
+        try await Task.sleep(for: .milliseconds(300))
+
+        #expect(BridgeStatus.read(home: home)?.port == 0)
+        serving.cancel()
+        #expect(try await serving.value == .stopped)
+
+        #expect(try await status { $0.server == .running(port: free.port) }.isCurrent())
+        waiting.cancel()
+        #expect(try await waiting.value == .stopped)
+    }
+
+    @Test func aBridgeThatCantServeSaysWhyUntilItsSettingsAreFixed() async throws {
+        try home.prepare()
+        try home.writeAtomically(Data("{".utf8), to: home.settingsFile)
+        let reason = "\(home.settingsFile.path) is not valid: not the JSON the bridge writes"
+        let running = start(host(), failing: reason)
+
+        let status = try await status { $0.server == .failed(reason: reason) }
+        let reply = try await BridgeRequests(home: home).ask(.selfTest(.reminders), waitingUpTo: .seconds(10))
+
+        #expect(status.isCurrent())
+        #expect(reply.selfTest == nil)
+        #expect(reply.message?.contains(reason) == true)
+        try BridgeSettings(port: 50_123).save(to: home)
+        #expect(try await running.value == .restart)
     }
 
     @Test func aPortAnotherProgramHoldsIsReportedAndTriedAgain() async throws {
