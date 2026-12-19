@@ -247,6 +247,24 @@ final class Captured: Sendable {
         #expect(tool.home == BridgeHome.resolve(environment: [:]))
     }
 
+    @Test func underLaunchdAReleaseBuildGivenAnotherHomeServesNone() throws {
+        let fake = FakeHost()
+        var tool = Captured().tool(home: home)
+        tool.host = fake.system
+        tool.program = try HelperFixture.write(at: temporary.url.appending(path: "Bridge.app"), contents: "1")
+        tool.debugBuild = false
+        #expect(tool.launchdFailure == nil)
+
+        fake.state.withLock { $0.startedByLaunchd = true }
+        guard case .anotherHome(let reason)? = tool.launchdFailure else {
+            Issue.record("a release build under launchd serves \(tool.home.folder.path)")
+            return
+        }
+        #expect(reason.contains(home.path))
+        tool.debugBuild = true
+        #expect(tool.launchdFailure == nil)
+    }
+
     @Test func turningTheServiceOffAndUninstalling() async throws {
         let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
         let carried = temporary.url.appending(path: "Carrier.app/Contents/Helpers/Marfa Apple Bridge.app")

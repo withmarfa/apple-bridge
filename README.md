@@ -186,7 +186,7 @@ The bridge keeps its files in `~/Library/Application Support/WithMarfa/Apple Bri
 
 The tool and the bridge write these files atomically. They refuse to overwrite `plugins.json`, `limits.json` or `journal.json` when they can't read it, so a hand-edited mistake is never lost, and a write that needs `limits.json` or `journal.json` is refused until it's fixed. A bridge that runs as a service and can't read `bridge.json` doesn't serve, and says why in its status; setting the port replaces the file, and the bridge then serves.
 
-To use another folder, such as for tests, set `APPLE_BRIDGE_HOME` to its path. A release build of the bridge's helper app ignores it and always uses `~/Library/Application Support/WithMarfa/Apple Bridge/`, so only `swift run apple-bridge` or a debug build of the helper uses another folder.
+To use another folder, such as for tests, set `APPLE_BRIDGE_HOME` to its path. A release build of the bridge ignores it and always uses `~/Library/Application Support/WithMarfa/Apple Bridge/`, so only a debug build, such as `swift run apple-bridge`, uses another folder. When launchd runs a release build with another folder, the bridge doesn't serve, and says why in its status.
 
 ## Change the Notes shortcut
 

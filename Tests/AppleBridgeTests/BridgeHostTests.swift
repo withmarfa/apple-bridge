@@ -71,8 +71,8 @@ final class FakeHost: Sendable {
         return BridgeHost(configuration: configuration, program: .running(), system: fake.system) { fake.say($0) }
     }
 
-    private func start(_ host: BridgeHost, failing reason: String? = nil) -> Task<BridgeHost.Outcome, any Error> {
-        Task { try await host.run(failing: reason) }
+    private func start(_ host: BridgeHost, failing: BridgeHost.Failure? = nil) -> Task<BridgeHost.Outcome, any Error> {
+        Task { try await host.run(failing: failing) }
     }
 
     // A host that wrongly keeps running would serve until stopped, so it is stopped after 10 seconds.
@@ -248,7 +248,7 @@ final class FakeHost: Sendable {
         try home.prepare()
         try home.writeAtomically(Data("{".utf8), to: home.settingsFile)
         let reason = "\(home.settingsFile.path) is not valid: not the JSON the bridge writes"
-        let running = start(host(), failing: reason)
+        let running = start(host(), failing: .settings(reason))
 
         let status = try await status { $0.server == .failed(reason: reason) }
         let reply = try await BridgeRequests(home: home).ask(.selfTest(.reminders), waitingUpTo: .seconds(10))
@@ -258,6 +258,18 @@ final class FakeHost: Sendable {
         #expect(reply.message?.contains(reason) == true)
         try BridgeSettings(port: 50_123).save(to: home)
         #expect(try await running.value == .restart)
+    }
+
+    @Test func aBridgeGivenAnotherHomeSaysWhyUntilItIsStopped() async throws {
+        try BridgeSettings(port: 50_123).save(to: home)
+        let reason = "the job names another folder"
+        let running = start(host(), failing: .anotherHome(reason))
+
+        #expect(try await status { $0.server == .failed(reason: reason) }.isCurrent())
+        // Longer than the one-second wait after which settings that can be read end a bridge that can't serve.
+        try await Task.sleep(for: .seconds(1.5))
+        running.cancel()
+        #expect(try await running.value == .stopped)
     }
 
     @Test func aPortAnotherProgramHoldsIsReportedAndTriedAgain() async throws {

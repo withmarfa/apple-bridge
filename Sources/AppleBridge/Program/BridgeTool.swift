@@ -66,6 +66,15 @@ struct BridgeTool: Sendable {
     }
     var service: BridgeService { BridgeService(home: home, system: serviceSystem) }
 
+    // launchd's job names the folder the bridge serves, so a release build given another serves none.
+    var launchdFailure: BridgeHost.Failure? {
+        let given = BridgeHome.resolve(environment: environment)
+        guard given != home, host.startedByLaunchd() else { return nil }
+        return .anotherHome(
+            "the job names the folder \(given.folder.path), and a release build of the bridge serves only "
+                + home.folder.path)
+    }
+
     func run(_ arguments: [String]) async -> Exit {
         guard let command = arguments.first else {
             errors(Self.usage)
@@ -560,7 +569,7 @@ struct BridgeTool: Sendable {
 
     private func serve() async -> Exit {
         var settings = BridgeSettings()
-        var failing: String?
+        var failing: BridgeHost.Failure?
         do {
             settings = try BridgeSettings.load(from: home)
         } catch {
@@ -568,11 +577,12 @@ struct BridgeTool: Sendable {
                 errors("apple-bridge: \(error)\n")
                 return .failure
             }
-            failing = "\(error)"
+            failing = .settings("\(error)")
         }
         let host = BridgeHost(
             configuration: BridgeConfiguration(
                 home: home, port: settings.port,
+        if let launchdFailure { failing = launchdFailure }
                 programName: program.bundle == nil ? "the app that runs apple-bridge" : program.displayName,
                 notesWriting: .system, musicAccess: .system),
             program: program, system: self.host, say: errors)

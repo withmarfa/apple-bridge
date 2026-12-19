@@ -11,6 +11,18 @@ final class BridgeHost: Sendable {
         case failed
     }
 
+    // Why it holds the home and answers requests without serving, so launchd doesn't start it again and again.
+    enum Failure: Sendable {
+        case settings(String)
+        case anotherHome(String)
+
+        var reason: String {
+            switch self {
+            case .settings(let reason), .anotherHome(let reason): reason
+            }
+        }
+    }
+
     enum Refusal: Error, Equatable {
         case anotherRunning
         case file(BridgeFileError)
@@ -43,19 +55,17 @@ final class BridgeHost: Sendable {
         self.say = say
     }
 
-    // With a `reason`, it holds the home and answers requests without serving, so launchd doesn't start it
-    // again and again, until the settings can be read.
-    func run(failing reason: String? = nil) async throws(Refusal) -> Outcome {
+    func run(failing failure: Failure? = nil) async throws(Refusal) -> Outcome {
         guard let lock = try await holdRunningLock() else { return .stopped }
         defer { close(lock) }
         let earlier = BridgeStatus.read(home: home)?.recentStarts ?? []
         seen.withLock { seen in
             seen.recentStarts = Array((earlier + [startedAt]).suffix(10))
-            if let reason { seen.server = .failed(reason: reason) }
+            if let failure { seen.server = .failed(reason: failure.reason) }
         }
         writeStatus()
         let server =
-            reason == nil ? BridgeServer(configuration: configuration) { [self] state in serverChanged(state) } : nil
+            failure == nil ? BridgeServer(configuration: configuration) { [self] state in serverChanged(state) } : nil
         let outcome = await withTaskGroup(of: Outcome?.self) { group in
             if let server {
                 group.addTask {
@@ -66,10 +76,10 @@ final class BridgeHost: Sendable {
                         return .failed
                     }
                 }
-            } else {
+            } else if case .settings = failure {
                 group.addTask { await self.waitForSettings() }
             }
-            group.addTask { await self.answerRequests(server, failing: reason) }
+            group.addTask { await self.answerRequests(server, failing: failure?.reason) }
             group.addTask { await self.keepChecking() }
             for await outcome in group {
                 guard let outcome else { continue }

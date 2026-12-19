@@ -103,7 +103,7 @@ case .newerInstalled:
 - `uninstall()` also asks macOS to forget the bridge's permissions, and removes the copy and the command line's link. If System Settings still lists the bridge under Full Disk Access, the person removes it there.
 - `setPort(_:)` saves the port, replacing a `bridge.json` the bridge can't read, and restarts a running bridge, so it listens there.
 
-Don't turn the service on from a debug build. There is one bridge service for each person, so a debug build's helper would replace the copy the person uses, and if it's signed by another identity, macOS asks for every permission again. In a debug build, use a test home, `BridgeHome(folder:)`, and run the bridge with `swift run apple-bridge serve`, or a debug build of your helper, with `APPLE_BRIDGE_HOME` set to that folder. A release build of the helper ignores `APPLE_BRIDGE_HOME`, and serves the person's own home.
+Don't turn the service on from a debug build. There is one bridge service for each person, so a debug build's helper would replace the copy the person uses, and if it's signed by another identity, macOS asks for every permission again. In a debug build, use a test home, `BridgeHome(folder:)`, and run the bridge with `swift run apple-bridge serve`, or a debug build of your helper, with `APPLE_BRIDGE_HOME` set to that folder. A release build of the helper ignores `APPLE_BRIDGE_HOME` and serves the person's own home. When launchd runs it with another folder, it doesn't serve, and says why in its status.
 
 When the bridge is on, the package links `~/.local/bin/apple-bridge` to the copy, unless something else is already there, so the person can use the bridge's command line.
 
