@@ -1,5 +1,5 @@
 {
-  "originHash" : "0cd61a50abee9401bd7bc94aac5b5d540cb51ee1f7fe57655c26b93a97a66495",
+  "originHash" : "1805fe17609be5c18d8a0b419b9932b880b47a0959e600697636dc9474e7a1ce",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -222,7 +222,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/withmarfa/TopoText.git",
       "state" : {
-        "revision" : "b5f7f08629b93894dbdfb0c8be6f84115a6a8843"
+        "revision" : "b5f7f08629b93894dbdfb0c8be6f84115a6a8843",
+        "version" : "0.4.2"
       }
     },
     {
@@ -230,7 +231,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/withmarfa/TSRP.git",
       "state" : {
-        "revision" : "13a72fffd8673f64a1b244b050a69d7f2ccc0543"
+        "revision" : "13a72fffd8673f64a1b244b050a69d7f2ccc0543",
+        "version" : "0.1.2"
       }
     }
   ],
