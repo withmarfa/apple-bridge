@@ -49,9 +49,9 @@ Don't link the library `AppleBridge` to your app. It's the bridge itself, and on
    | `CFBundleShortVersionString` and `CFBundleVersion` | Your app's version and build. |
    | `LSMinimumSystemVersion` | `27.0` |
    | `LSUIElement` | `YES`, so the bridge shows no Dock icon. |
-   | `NSRemindersFullAccessUsageDescription` | "Apple Bridge reads your reminders for the Marfa plugins you approve." |
-   | `NSAppleEventsUsageDescription` | "Apple Bridge moves, deletes, and restores notes, and changes playlists and songs in Music, for the Marfa plugins you approve." |
-   | `NSAppleMusicUsageDescription` | "Apple Bridge reads your music library for the Marfa plugins you approve." |
+   | `NSRemindersFullAccessUsageDescription` | "Marfa Apple Bridge changes your reminders for the Marfa plugins you approve." |
+   | `NSAppleEventsUsageDescription` | "Marfa Apple Bridge moves, deletes, and restores notes, and reads and changes playlists and songs in Music, for the Marfa plugins you approve." |
+   | `NSAppleMusicUsageDescription` | "Marfa Apple Bridge reads your music library for the Marfa plugins you approve." |
 
 1. Turn on the hardened runtime for the helper, with these entitlements:
 

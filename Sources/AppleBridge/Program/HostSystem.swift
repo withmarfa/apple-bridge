@@ -69,7 +69,6 @@ struct AccessProbe: Sendable, Codable, Equatable {
     }
 }
 
-// What the running bridge does on the Mac itself, apart from serving.
 struct HostSystem: Sendable {
     // Checks the permissions in a new process of the bridge, which sees a grant made since this one started.
     var probe: @Sendable (_ permissions: [BridgePermission]) async -> AccessProbe?

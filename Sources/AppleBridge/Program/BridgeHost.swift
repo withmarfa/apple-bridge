@@ -3,7 +3,6 @@ import Darwin
 import Foundation
 import Synchronization
 
-// The bridge as a program: its server, `status.json`, and the requests a carrying app leaves in its home.
 final class BridgeHost: Sendable {
     enum Outcome: Sendable, Equatable {
         case stopped
@@ -43,7 +42,6 @@ final class BridgeHost: Sendable {
         self.say = say
     }
 
-    // Serves until the task is cancelled, the server fails, or a new grant needs a new process.
     func run() async throws(Refusal) -> Outcome {
         let lock = try holdRunningLock()
         defer { close(lock) }
