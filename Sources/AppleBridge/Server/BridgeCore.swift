@@ -1,5 +1,6 @@
 import AppleBridgeControl
 import Foundation
+import Synchronization
 
 struct BridgeAnswer: Sendable, Equatable {
     let status: Int
@@ -80,6 +81,7 @@ final class BridgeCore: Sendable {
     let music: MusicDoor?
     let messages: AvailabilityMessages
     let now: @Sendable () -> Date
+    private let lastUsed = Mutex<[BridgePlugin: Date]>([:])
 
     init(
         approvals: Approvals, reminders: RemindersReader, notes: NotesReader, voiceMemos: VoiceMemosReader,
@@ -104,6 +106,15 @@ final class BridgeCore: Sendable {
         self.voiceMemosLibrary = VoiceMemosService(reader: voiceMemos, now: now, limits: libraryLimits)
         self.messages = messages
         self.now = now
+    }
+
+    static let appOpenAfterUse: TimeInterval = 24 * 60 * 60
+
+    func keepsAppOpen(for plugin: BridgePlugin) -> Bool {
+        guard case .success(let approved) = approvals.current(), approved[plugin] != nil,
+            let used = lastUsed.withLock({ $0[plugin] })
+        else { return false }
+        return now().timeIntervalSince(used) < Self.appOpenAfterUse
     }
 
     func answer(method: String, target: String, authorization: [String], body: Data) async -> BridgeAnswer {
@@ -458,6 +469,7 @@ final class BridgeCore: Sendable {
         }
         switch nonces.record(plugin: plugin.rawValue, nonce: header.nonce, timestamp: header.timestamp, now: seconds) {
         case .recorded:
+            lastUsed.withLock { $0[plugin] = now() }
             return .verified(caller)
         case .reused:
             Log.auth.notice("Refused \(plugin.rawValue, privacy: .public): reused nonce")

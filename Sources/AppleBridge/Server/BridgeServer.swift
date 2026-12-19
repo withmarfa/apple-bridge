@@ -145,10 +145,10 @@ public final class BridgeServer: Sendable {
     public func run() async throws {
         let core = self.core
         core.notesLibrary.warm()
-        let notesOpen = Task { [approvals = core.approvals, notesWrites = core.notesWrites] in
-            guard let notesWrites else { return }
+        let notesOpen = Task {
+            guard let notesWrites = core.notesWrites else { return }
             while !Task.isCancelled {
-                if case .success(let approved) = approvals.current(), approved[.appleNotes] != nil {
+                if core.keepsAppOpen(for: .appleNotes) {
                     await withCheckedContinuation { continuation in
                         DispatchQueue.global(qos: .utility).async {
                             notesWrites.keepNotesRunning()
@@ -165,10 +165,10 @@ public final class BridgeServer: Sendable {
             return music.access.observe { music.service.libraryChanged() }
         }
         defer { stopObserving?() }
-        let musicOpen = Task { [approvals = core.approvals, music = core.music] in
-            guard let music else { return }
+        let musicOpen = Task {
+            guard let music = core.music else { return }
             while !Task.isCancelled {
-                if case .success(let approved) = approvals.current(), approved[.appleMusic] != nil {
+                if core.keepsAppOpen(for: .appleMusic) {
                     await withCheckedContinuation { continuation in
                         DispatchQueue.global(qos: .utility).async {
                             music.keepMusicRunning()

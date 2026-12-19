@@ -67,11 +67,11 @@ The app that carries the bridge walks you through its permissions. From the comm
    1. Run `apple-bridge allow notes-shortcut`. Shortcuts opens the shortcut "Apple Bridge Notes 1"; add it. Creates and changes to a note's text, checklist items, tags and pins run through it.
    1. Run `apple-bridge allow notes`, and allow it when macOS asks. Moves, deletes and restores need it.
 
-   Shortcuts finds no note while Notes is closed, so while `apple-notes` is approved the bridge checks once a minute that Notes is running, and opens it in the background if it isn't.
+   Shortcuts finds no note while Notes is closed, so while `apple-notes` is approved and has used the bridge in the last 24 hours, the bridge checks once a minute that Notes is running, and opens it in the background if it isn't.
 
 1. To let the bridge read and write Music, sign in to Music with your Apple Account, then run `apple-bridge allow music`, and allow it when macOS asks. Every Music read and write needs it. Run `apple-bridge allow media-library` too, and allow it, so the bridge can read your media library; otherwise macOS may ask at the bridge's first Music read.
 
-   Music answers scripts only while it's open, so while `apple-music` is approved the bridge checks once a minute that Music is running, and opens it in the background if it isn't.
+   Music answers scripts only while it's open, so while `apple-music` is approved and has used the bridge in the last 24 hours, the bridge checks once a minute that Music is running, and opens it in the background if it isn't.
 
 The bridge asks for control of Notes or Music on its own only in `apple-bridge test notes` and `apple-bridge test music`.
 

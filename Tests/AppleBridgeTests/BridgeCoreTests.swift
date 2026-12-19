@@ -1,5 +1,6 @@
 import AppleBridgeControl
 import Foundation
+import Synchronization
 import Testing
 
 @testable import AppleBridge
@@ -102,6 +103,25 @@ struct ErrorReply: Decodable, Equatable {
         #expect(isSigned(write, signed))
         let (other, _) = await send("/v1/reminders/lists", method: "PUT")
         #expect(other.status == 405)
+    }
+
+    @Test func anAppStaysOpenOnlyForAPluginThatUsedTheBridgeInTheLastDay() async throws {
+        let start = Date(timeIntervalSince1970: TimeInterval(Self.now))
+        let clock = Mutex(start)
+        let core = Self.makeCore(home: home, stores: try temporary.folder("Stores"), clock: { clock.withLock { $0 } })
+        #expect(!core.keepsAppOpen(for: .appleNotes))
+
+        let (answer, _) = await send("/v1/none", plugin: .appleNotes, key: notesKey, core: core)
+        #expect(answer.status == 404)
+        clock.withLock { $0 = start.addingTimeInterval(BridgeCore.appOpenAfterUse - 1) }
+        #expect(core.keepsAppOpen(for: .appleNotes))
+        #expect(!core.keepsAppOpen(for: .appleReminders))
+        clock.withLock { $0 = start.addingTimeInterval(BridgeCore.appOpenAfterUse) }
+        #expect(!core.keepsAppOpen(for: .appleNotes))
+
+        clock.withLock { $0 = start }
+        _ = try Approvals(home: home).revoke(.appleNotes)
+        #expect(!core.keepsAppOpen(for: .appleNotes))
     }
 
     @Test func helloNeedsNoKeyAndSaysNothingElse() async throws {
