@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 @testable import AppleBridge
 
@@ -35,6 +36,45 @@ final class RunningBridge: Sendable {
     func stop() async {
         task.cancel()
         _ = await task.result
+    }
+}
+
+// Holds a free port of 127.0.0.1 with a plain listening socket until it is closed.
+final class PortHolder: Sendable {
+    let port: Int
+    private let descriptor = Mutex<Int32>(-1)
+
+    init() throws {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { throw FixtureError("socket failed") }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, length) == 0 && listen(descriptor, 1) == 0
+                    && getsockname(descriptor, $0, &length) == 0
+            }
+        }
+        guard bound else {
+            Darwin.close(descriptor)
+            throw FixtureError("bind failed: \(errno)")
+        }
+        port = Int(UInt16(bigEndian: address.sin_port))
+        self.descriptor.withLock { $0 = descriptor }
+    }
+
+    deinit {
+        close()
+    }
+
+    func close() {
+        descriptor.withLock {
+            if $0 >= 0 { Darwin.close($0) }
+            $0 = -1
+        }
     }
 }
 

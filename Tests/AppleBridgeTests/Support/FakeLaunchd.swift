@@ -1,0 +1,169 @@
+import AppleBridgeControl
+import Darwin
+import Foundation
+import Synchronization
+
+// launchd's per-user domain as `launchctl` shows it, holding one job, with nothing started for real. A job
+// runs while the executable its plist names exists, and, when `reports` is on, says so in the home's
+// `status.json` as the bridge would.
+final class FakeLaunchd: Sendable {
+    struct Call: Sendable, Equatable {
+        let arguments: [String]
+        // What the installed copy's executable held when the call was made.
+        let installed: String?
+    }
+
+    private struct State {
+        var loaded = false
+        var program: URL?
+        var pid: Int32?
+        var nextPID: Int32 = 1000
+        var calls: [Call] = []
+        var refusedBootstraps = 0
+        var loginItemsRefuse = false
+        var corruptCopies = false
+        var reports = true
+        var registered: [URL] = []
+    }
+
+    let home: BridgeHome
+    let root: URL
+    private let state = Mutex(State())
+
+    init(home: BridgeHome, root: URL) {
+        self.home = home
+        self.root = root
+    }
+
+    var system: ServiceSystem {
+        var system = ServiceSystem(
+            launchctl: { self.launchctl($0) }, loginItemsRefuse: { _ in self.state.withLock(\.loginItemsRefuse) },
+            register: { url in self.state.withLock { $0.registered.append(url) } },
+            checkCode: { bundle in
+                let temporary = bundle.lastPathComponent.hasPrefix(".Marfa Apple Bridge.")
+                return self.state.withLock(\.corruptCopies) && temporary ? .invalid("tampered") : Self.check(bundle)
+            },
+            launchAgents: root.appending(path: "LaunchAgents", directoryHint: .isDirectory),
+            commandLink: root.appending(path: "bin/apple-bridge", directoryHint: .notDirectory),
+            domain: "gui/test")
+        system.statusWait = 2
+        system.bootstrapWait = 0.01
+        return system
+    }
+
+    var calls: [Call] { state.withLock(\.calls) }
+    var commands: [String] { calls.map { $0.arguments.first ?? "" } }
+    var registered: [URL] { state.withLock(\.registered) }
+    var isLoaded: Bool { state.withLock(\.loaded) }
+
+    func refuseBootstraps(_ count: Int) { state.withLock { $0.refusedBootstraps = count } }
+    func refuseInLoginItems(_ refuse: Bool) { state.withLock { $0.loginItemsRefuse = refuse } }
+    func corruptCopies(_ corrupt: Bool) { state.withLock { $0.corruptCopies = corrupt } }
+    func reports(_ reports: Bool) { state.withLock { $0.reports = reports } }
+    func forgetCalls() { state.withLock { $0.calls = [] } }
+
+    // A job another program loaded, running `executable`.
+    func load(_ executable: URL, plist: URL) throws {
+        let job: [String: Any] = ["Label": BridgeService.label, "ProgramArguments": [executable.path, "serve"]]
+        try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: plist)
+        state.withLock {
+            $0.loaded = true
+            $0.program = executable
+            $0.pid = $0.nextPID
+            $0.nextPID += 1
+        }
+    }
+
+    private func launchctl(_ arguments: [String]) -> (status: Int32, output: String) {
+        let installed = try? String(
+            contentsOf: home.installedProgram.appending(path: "Contents/MacOS/apple-bridge"), encoding: .utf8)
+        let (result, started) = state.withLock { state -> ((status: Int32, output: String), Bool) in
+            state.calls.append(Call(arguments: arguments, installed: installed))
+            switch arguments.first {
+            case "print":
+                guard state.loaded else { return ((113, "Could not find service"), false) }
+                let running = state.program.map { access($0.path, X_OK) == 0 } ?? false
+                let pid = running ? "\tpid = \(state.pid ?? 0)\n" : ""
+                return ((0, "\(BridgeService.label) = {\n\tstate = running\n\(pid)}\n"), false)
+            case "bootout":
+                guard state.loaded else { return ((113, "Could not find service"), false) }
+                state.loaded = false
+                state.pid = nil
+                return ((0, ""), false)
+            case "bootstrap":
+                if state.refusedBootstraps > 0 || state.loaded {
+                    state.refusedBootstraps = max(state.refusedBootstraps - 1, 0)
+                    return ((5, "Bootstrap failed: 5: Input/output error"), false)
+                }
+                state.loaded = true
+                state.program = Self.program(in: URL(fileURLWithPath: arguments[2]))
+                return ((0, ""), Self.start(&state))
+            case "kickstart":
+                guard state.loaded else { return ((113, "Could not find service"), false) }
+                return ((0, ""), Self.start(&state))
+            default:
+                return ((64, "Unrecognized subcommand"), false)
+            }
+        }
+        if started { writeStatus() }
+        return result
+    }
+
+    private static func start(_ state: inout State) -> Bool {
+        guard let program = state.program, access(program.path, X_OK) == 0 else { return false }
+        state.pid = state.nextPID
+        state.nextPID += 1
+        return state.reports
+    }
+
+    private func writeStatus() {
+        let now = Date()
+        try? BridgeStatus(
+            pid: getpid(), startedAt: now, updatedAt: now, recentStarts: [now], program: .running(), port: 54321,
+            server: .running(port: 54321), permissions: [:], musicSignedIn: nil, approved: []
+        ).write(to: home)
+    }
+
+    private static func program(in plist: URL) -> URL? {
+        guard let data = try? Data(contentsOf: plist),
+            let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+            let path = (job["ProgramArguments"] as? [String])?.first
+        else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    // A stand-in for a signature: the executable and Info.plist together, refused when the bundle holds `broken`.
+    private static func check(_ bundle: URL) -> CodeCheck {
+        let contents = bundle.appending(path: "Contents", directoryHint: .isDirectory)
+        if FileManager.default.fileExists(atPath: contents.appending(path: "broken").path) {
+            return .invalid("a sealed resource is missing or invalid")
+        }
+        guard let executable = try? Data(contentsOf: contents.appending(path: "MacOS/apple-bridge")),
+            let info = try? Data(contentsOf: contents.appending(path: "Info.plist"))
+        else { return .invalid("code object is not signed at all") }
+        return .valid(cdhash: executable + info)
+    }
+}
+
+enum HelperFixture {
+    // A helper app at `bundle` whose executable holds `contents`.
+    @discardableResult
+    static func write(
+        at bundle: URL, contents: String, identifier: String = "com.example.carrier.apple-bridge"
+    ) throws -> BridgeProgram {
+        let macOS = bundle.appending(path: "Contents/MacOS", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+        let info: [String: Any] = [
+            "CFBundleIdentifier": identifier, "CFBundleExecutable": "apple-bridge", "CFBundleName": "Marfa Apple Bridge",
+            "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "CFBundleVersion": contents,
+        ]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: bundle.appending(path: "Contents/Info.plist"))
+        let executable = macOS.appending(path: "apple-bridge")
+        try Data(contents.utf8).write(to: executable)
+        chmod(executable.path, 0o755)
+        guard let program = BridgeProgram(helperAt: bundle) else { throw FixtureError("not a helper: \(bundle.path)") }
+        return program
+    }
+}

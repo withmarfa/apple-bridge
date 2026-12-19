@@ -239,17 +239,22 @@ import Testing
         }
     }
 
-    @Test func aPortInUseIsReportedAndNotMovedFrom() async throws {
-        try await withBridge { bridge in
-            let (states, continuation) = AsyncStream.makeStream(of: BridgeServer.State.self)
-            let second = BridgeServer(configuration: configuration(port: bridge.port)) { continuation.yield($0) }
-            await #expect(throws: (any Error).self) { try await second.run() }
-            continuation.finish()
-            var seen: [BridgeServer.State] = []
-            for await state in states { seen.append(state) }
-            #expect(seen == [.portInUse(bridge.port)])
-            #expect(second.state == .portInUse(bridge.port))
+    @Test func aPortInUseIsTriedAgainAndNeverMovedFrom() async throws {
+        let holder = try PortHolder()
+        let (states, continuation) = AsyncStream.makeStream(of: BridgeServer.State.self)
+        var configuration = configuration(port: holder.port)
+        configuration.portRetryInterval = .milliseconds(100)
+        let server = BridgeServer(configuration: configuration) { continuation.yield($0) }
+        let running = Task { try await server.run() }
+        var seen: [BridgeServer.State] = []
+        for await state in states {
+            seen.append(state)
+            if seen.count == 2 { holder.close() }
+            if case .running = state { break }
         }
+        running.cancel()
+        try await running.value
+        #expect(seen == [.portInUse(holder.port), .portInUse(holder.port), .running(port: holder.port)])
     }
 
     @Test func theServerListensOnLoopbackOnly() async throws {

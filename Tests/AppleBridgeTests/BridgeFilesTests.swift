@@ -55,6 +55,57 @@ import Testing
         #expect(try folderEntries() == [".lock", "plugins.json"])
     }
 
+    @Test func aNewKeyIsInForceOnlyOnceMarfaHasStoredIt() async throws {
+        struct Refused: Error {}
+        let approvals = Approvals(home: home)
+        let old = try approvals.approve(.appleReminders)
+        let before = try Data(contentsOf: home.approvalsFile)
+
+        await #expect(throws: Refused.self) { try await approvals.approve(.appleReminders) { _ in throw Refused() } }
+
+        #expect(try Data(contentsOf: home.approvalsFile) == before)
+
+        var stored: BridgeKey?
+        var inForceWhileStoring: BridgeKey?
+        try await approvals.approve(.appleReminders) { key in
+            inForceWhileStoring = try approvals.load()[.appleReminders]?.key
+            stored = key
+        }
+
+        #expect(inForceWhileStoring == old)
+
+        let now = try approvals.load()[.appleReminders]?.key
+        #expect(now != nil && now == stored)
+        #expect(now != old)
+    }
+
+    @Test func aCarrierFindsTheHelperWhoseExecutableIsTheBridge() throws {
+        let carrier = temporary.url.appending(path: "Carrier.app", directoryHint: .isDirectory)
+        let helpers = carrier.appending(path: "Contents/Helpers", directoryHint: .isDirectory)
+        let other = try HelperFixture.write(at: helpers.appending(path: "Another Helper.app"), contents: "0")
+        try FileManager.default.moveItem(
+            at: other.executable, to: other.executable.deletingLastPathComponent().appending(path: "another"))
+        let info = helpers.appending(path: "Another Helper.app/Contents/Info.plist")
+        try Data(try String(contentsOf: info, encoding: .utf8).replacingOccurrences(of: ">apple-bridge<", with: ">another<").utf8)
+            .write(to: info)
+        let bundle = try #require(Bundle(url: carrier))
+        #expect(BridgeProgram.carried(by: bundle) == nil)
+
+        let helper = try HelperFixture.write(at: helpers.appending(path: "Marfa Apple Bridge.app"), contents: "1")
+
+        #expect(BridgeProgram.carried(by: bundle) == helper)
+        #expect(helper.displayName == "Marfa Apple Bridge")
+        chmod(helper.executable.path, 0o644)
+        #expect(BridgeProgram(helperAt: helpers.appending(path: "Marfa Apple Bridge.app")) == nil)
+    }
+
+    @Test func aBridgeRunOutsideAnAppIsItsBareExecutable() {
+        let program = BridgeProgram.running()
+
+        #expect(program.bundle == nil)
+        #expect(FileManager.default.isExecutableFile(atPath: program.executable.path))
+    }
+
     @Test func aWriteReplacesTheFileWholeByRenaming() throws {
         let approvals = Approvals(home: home)
         _ = try approvals.approve(.appleReminders)
