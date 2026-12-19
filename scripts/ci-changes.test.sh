@@ -94,7 +94,10 @@ check "Full CI runs after a failed job, and is skipped when the run is cancelled
 
 check "the workflows a pull request starts" \
   "$(cd "${root}/.github/workflows" && grep -lE '^  pull_request:' ./*.yml | sed 's|^\./||' | sort | tr '\n' ' ')" \
-  "ci.yml pr-description.yml "
+  "ci.yml codeql.yml pr-description.yml "
+check "every job of codeql is held for Dependabot" \
+  "$(grep -cF "!(${held})" "${root}/.github/workflows/codeql.yml")" \
+  "$(sed -n '/^jobs:$/,$p' "${root}/.github/workflows/codeql.yml" | grep -cE '^  [A-Za-z0-9_-]+:$')"
 count="$(sed -n '/^jobs:$/,$p' "${workflow}" | grep -cE '^  [A-Za-z0-9_-]+:$')"
 guarded="$(sed -n '/^jobs:$/,$p' "${workflow}" | awk '
   /^    if:/ { on = 1; print; next }

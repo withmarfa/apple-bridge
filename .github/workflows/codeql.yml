@@ -1,0 +1,49 @@
+name: CodeQL
+
+# Analyzes the workflows. CodeQL is not a required check, so a run that never starts leaves no check pending. A run
+# that Dependabot starts is held. The Swift sources are not analyzed: that needs a macOS runner, and the organization
+# runs at most five at once. Add a `swift` job here, with `swift build` as its build command, to change that.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - LICENSE
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "**/*.md"
+      - LICENSE
+  schedule:
+    - cron: "41 4 * * 1"
+
+concurrency:
+  # A draft and a ready pull request have groups of their own, so a draft's run never cancels the ready
+  # one, and a run on `main` is never cancelled by a later push.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.pull_request.draft && 'draft' || 'ready') || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  actions:
+    name: Analyze (actions)
+    if: ${{ !github.event.pull_request.draft && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: actions
+          build-mode: none
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:actions
