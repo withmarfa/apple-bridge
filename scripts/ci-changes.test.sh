@@ -44,7 +44,7 @@ runs "agent files beside Swift" true .claude/skills/x/helper.py Sources/AppleBri
 runs "a Swift-only change" true Sources/AppleBridge/Server.swift
 runs "a test" true Tests/AppleBridgeTests/ProtocolTests.swift
 runs "the workflow" true .github/workflows/ci.yml
-runs "the app project" true App/project.yml
+runs "a package resource" true "Sources/AppleBridge/Resources/Shortcuts/Apple Bridge Notes 1.shortcut"
 runs "the classifier" true scripts/ci-changes.sh
 runs "Markdown a test reads as a fixture" true Tests/AppleBridgeTests/fixtures/note.md
 runs "a path no rule names" true Tools/new.swift
@@ -145,7 +145,7 @@ base="$(commit base)"
 docs="$(commit docs README.md)"
 agents="$(commit agents AGENTS.md .claude/skills/x/helper.py .codex/config.toml .githooks/pre-push)"
 swift="$(commit swift Sources/AppleBridge/Server.swift)"
-app="$(commit app App/project.yml)"
+manifest="$(commit manifest Package.swift)"
 flow="$(commit workflow .github/workflows/ci.yml)"
 out="$(commit "move out of an agent directory" .claude/skills/x/helper.py=\>Sources/AppleBridge/helper.py)"
 into="$(commit "move into an agent directory" Sources/AppleBridge/Server.swift=\>.claude/Server.swift)"
@@ -173,8 +173,8 @@ ci() {
 check "a documentation-only pull request skips the job" "$(ci pull_request "${base}" "${docs}")" validate=false
 check "agent files alone, in a pull request, skip it" "$(ci pull_request "${docs}" "${agents}")" validate=false
 check "a Swift change in a pull request runs it" "$(ci pull_request "${agents}" "${swift}")" validate=true
-check "a new app project in a pull request runs it" "$(ci pull_request "${swift}" "${app}")" validate=true
-check "a workflow change in a pull request runs it" "$(ci pull_request "${app}" "${flow}")" validate=true
+check "a manifest change in a pull request runs it" "$(ci pull_request "${swift}" "${manifest}")" validate=true
+check "a workflow change in a pull request runs it" "$(ci pull_request "${manifest}" "${flow}")" validate=true
 check "a move out of an agent directory runs it" "$(ci pull_request "${flow}" "${out}")" validate=true
 check "a move into an agent directory runs it, for the file it left" "$(ci pull_request "${out}" "${into}")" validate=true
 check "a pull request over several commits runs it when one needs it" "$(ci pull_request "${base}" "${agents}")" validate=false
@@ -191,8 +191,8 @@ check "documentation on a commit with no green run runs the push" "$(ci push "${
 check "documentation after a failed API call runs the push" "$(ci push "${base}" "${docs}" "" error)" validate=true
 check "documentation after an unreadable answer runs the push" "$(ci push "${base}" "${docs}" "" none)" validate=true
 check "a Swift change on a green commit runs the push" "$(ci push "${agents}" "${swift}" "" 1)" validate=true
-check "a new app project on a green commit runs the push" "$(ci push "${swift}" "${app}" "" 1)" validate=true
-check "a workflow change on a green commit runs the push" "$(ci push "${app}" "${flow}" "" 1)" validate=true
+check "a manifest change on a green commit runs the push" "$(ci push "${swift}" "${manifest}" "" 1)" validate=true
+check "a workflow change on a green commit runs the push" "$(ci push "${manifest}" "${flow}" "" 1)" validate=true
 check "a push to a new branch (no commit before) runs it" "$(ci push 0000000000000000000000000000000000000000 "${docs}" "" 1)" validate=true
 check "a push that rewrites history runs it" "$(ci push "${docs}" "${base}" "" 1)" validate=true
 check "a push that does not descend from the commit before it runs it" "$(ci push "${swift}" "${elsewhere}" "" 1)" validate=true
