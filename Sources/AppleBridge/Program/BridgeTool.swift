@@ -44,8 +44,7 @@ struct BridgeTool: Sendable {
 
         Plugins: \(BridgePlugin.allCases.map(\.rawValue).joined(separator: ", "))
         Permissions: \(BridgePermission.allCases.map(\.rawValue).joined(separator: ", "))
-        The bridge's folder is \(BridgeHome.environmentVariable) when it is set, except in a release build of
-        the bridge's app.
+        The bridge's folder is \(BridgeHome.environmentVariable) when it is set, except in a release build.
 
         """
 
@@ -61,10 +60,9 @@ struct BridgeTool: Sendable {
     var debugBuild = false
     #endif
 
-    // A release build of the helper app holds the person's permissions, so it lends them to no other folder.
+    // A release build may hold the person's permissions, so it lends them to no other folder.
     var home: BridgeHome {
-        program.bundle == nil || debugBuild
-            ? BridgeHome.resolve(environment: environment) : BridgeHome.resolve(environment: [:])
+        debugBuild ? BridgeHome.resolve(environment: environment) : BridgeHome.resolve(environment: [:])
     }
     var service: BridgeService { BridgeService(home: home, system: serviceSystem) }
 
@@ -75,7 +73,7 @@ struct BridgeTool: Sendable {
         }
         if home != BridgeHome.resolve(environment: environment) {
             errors(
-                "apple-bridge: a release build of the bridge's app ignores \(BridgeHome.environmentVariable) and "
+                "apple-bridge: a release build of the bridge ignores \(BridgeHome.environmentVariable) and "
                     + "uses \(home.folder.path).\n")
         }
         let operands = Array(arguments.dropFirst())

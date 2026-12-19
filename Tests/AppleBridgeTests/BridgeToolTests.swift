@@ -230,7 +230,7 @@ final class Captured: Sendable {
         #expect(launchd.calls.isEmpty)
     }
 
-    @Test func onlyADevelopmentBuildOfTheHelperUsesAnotherHome() async throws {
+    @Test func onlyADevelopmentBuildUsesAnotherHome() async throws {
         let captured = Captured()
         var tool = captured.tool(home: home)
         tool.program = try HelperFixture.write(at: temporary.url.appending(path: "Bridge.app"), contents: "1")
@@ -244,7 +244,7 @@ final class Captured: Sendable {
         #expect(tool.home.folder.path == home.path)
         tool.program = BridgeProgram(bareExecutable: temporary.url.appending(path: "apple-bridge"))
         tool.debugBuild = false
-        #expect(tool.home.folder.path == home.path)
+        #expect(tool.home == BridgeHome.resolve(environment: [:]))
     }
 
     @Test func turningTheServiceOffAndUninstalling() async throws {

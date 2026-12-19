@@ -3,8 +3,8 @@ import Foundation
 
 /// The folder that holds the bridge's approvals and settings.
 ///
-/// `APPLE_BRIDGE_HOME` names another folder, so tests never touch the person's. A release build of the bridge's
-/// helper app ignores it, so no other folder gets the bridge's permissions.
+/// `APPLE_BRIDGE_HOME` names another folder, so tests never touch the person's. A release build of the bridge
+/// ignores it, so no other folder gets the bridge's permissions.
 public struct BridgeHome: Sendable, Equatable {
     public static let environmentVariable = "APPLE_BRIDGE_HOME"
 
