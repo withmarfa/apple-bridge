@@ -225,6 +225,7 @@ import Testing
         #expect(launchd.isLoaded)
         #expect((try job()["ProgramArguments"] as? [String])?.first == other.executable.path)
         #expect(!exists(home.installedProgram))
+        #expect(launchd.forgotten.isEmpty)
         #expect(try BridgeSettings.load(from: home).port == 50202)
     }
 
@@ -403,6 +404,7 @@ import Testing
         #expect(!exists(service.plistFile))
         #expect(!exists(link))
         #expect(!launchd.isLoaded)
+        #expect(launchd.forgotten == [.init(identifier: "com.example.carrier.apple-bridge", copyThere: true)])
         #expect(try Approvals(home: home).load()[.appleReminders] != nil)
     }
 

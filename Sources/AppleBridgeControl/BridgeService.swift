@@ -82,16 +82,24 @@ public struct BridgeService: Sendable {
         }
     }
 
-    /// Turns the bridge off and removes its copy and the command line's link to it.
+    /// Turns the bridge off, asks macOS to forget its permissions, and removes its copy and the command line's link.
     ///
-    /// Approvals, settings and journals stay in the home. A job that runs a bridge with another home keeps running.
+    /// Approvals, settings and journals stay in the home. A job that runs a bridge with another home keeps running,
+    /// with its permissions.
     public func uninstall() async throws(BridgeServiceError) {
         try await detached { () throws(BridgeServiceError) in
             try withServiceLock { () throws(BridgeServiceError) in
-                if anotherHomesBridge() == nil { try stopAndRemoveJob() }
+                let another = anotherHomesBridge()
+                if another == nil { try stopAndRemoveJob() }
                 let copy = home.installedProgram
                 if linkTarget(system.commandLink) == executable(in: copy) { unlink(system.commandLink.path) }
                 removeTemporaries()
+                // tccutil finds the identifier through Launch Services, which forgets it once the copy is gone.
+                if let identifier = BridgeProgram(helperAt: copy)?.bundleIdentifier,
+                    another?.bundleIdentifier != identifier
+                {
+                    system.forgetPermissions(identifier)
+                }
                 do {
                     if FileManager.default.fileExists(atPath: copy.path) {
                         try FileManager.default.removeItem(at: copy)
@@ -483,6 +491,7 @@ package struct ServiceSystem: Sendable {
     package var register: @Sendable (_ app: URL) -> Void
     package var checkCode: @Sendable (_ bundle: URL) -> CodeCheck
     package var sameSigner: @Sendable (_ candidate: URL, _ installed: URL) -> Bool
+    package var forgetPermissions: @Sendable (_ bundleIdentifier: String) -> Void
     package var standardHome: URL
     package var launchAgents: URL
     package var commandLink: URL
@@ -495,7 +504,8 @@ package struct ServiceSystem: Sendable {
         launchctl: @escaping @Sendable (_ arguments: [String]) -> (status: Int32, output: String),
         loginItemsRefuse: @escaping @Sendable (_ plist: URL) -> Bool,
         register: @escaping @Sendable (_ app: URL) -> Void, checkCode: @escaping @Sendable (_ bundle: URL) -> CodeCheck,
-        sameSigner: @escaping @Sendable (_ candidate: URL, _ installed: URL) -> Bool, standardHome: URL,
+        sameSigner: @escaping @Sendable (_ candidate: URL, _ installed: URL) -> Bool,
+        forgetPermissions: @escaping @Sendable (_ bundleIdentifier: String) -> Void, standardHome: URL,
         launchAgents: URL, commandLink: URL, domain: String
     ) {
         self.launchctl = launchctl
@@ -503,6 +513,7 @@ package struct ServiceSystem: Sendable {
         self.register = register
         self.checkCode = checkCode
         self.sameSigner = sameSigner
+        self.forgetPermissions = forgetPermissions
         self.standardHome = standardHome
         self.launchAgents = launchAgents
         self.commandLink = commandLink
@@ -512,10 +523,11 @@ package struct ServiceSystem: Sendable {
     package static var live: ServiceSystem {
         let home = realHomeDirectory()
         return ServiceSystem(
-            launchctl: runLaunchctl,
+            launchctl: { run("/bin/launchctl", $0) },
             loginItemsRefuse: { SMAppService.statusForLegacyPlist(at: $0) == .requiresApproval },
             register: { LSRegisterURL($0 as CFURL, true) },
             checkCode: checkSignature, sameSigner: satisfiesDesignatedRequirement,
+            forgetPermissions: { _ = run("/usr/bin/tccutil", ["reset", "All", $0]) },
             standardHome: BridgeHome.resolve(environment: [:]).folder,
             launchAgents: home.appending(path: "Library/LaunchAgents", directoryHint: .isDirectory),
             commandLink: home.appending(
@@ -557,9 +569,9 @@ package struct ServiceSystem: Sendable {
         (SecCopyErrorMessageString(status, nil) as String?) ?? "code signing error \(status)"
     }
 
-    private static func runLaunchctl(_ arguments: [String]) -> (status: Int32, output: String) {
+    private static func run(_ tool: String, _ arguments: [String]) -> (status: Int32, output: String) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -567,7 +579,7 @@ package struct ServiceSystem: Sendable {
         do {
             try process.run()
         } catch {
-            return (-1, "launchctl could not start: \(error.localizedDescription)")
+            return (-1, "\(tool) could not start: \(error.localizedDescription)")
         }
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()

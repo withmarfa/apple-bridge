@@ -13,6 +13,11 @@ final class FakeLaunchd: Sendable {
         let installed: String?
     }
 
+    struct Forgotten: Sendable, Equatable {
+        let identifier: String
+        let copyThere: Bool
+    }
+
     private struct State {
         var loaded = false
         var program: URL?
@@ -24,6 +29,7 @@ final class FakeLaunchd: Sendable {
         var corruptCopies = false
         var reports = true
         var registered: [URL] = []
+        var forgotten: [Forgotten] = []
     }
 
     let home: BridgeHome
@@ -44,6 +50,10 @@ final class FakeLaunchd: Sendable {
                 return self.state.withLock(\.corruptCopies) && temporary ? .invalid("tampered") : Self.check(bundle)
             },
             sameSigner: Self.sameSigner,
+            forgetPermissions: { identifier in
+                let copyThere = FileManager.default.fileExists(atPath: self.home.installedProgram.path)
+                self.state.withLock { $0.forgotten.append(Forgotten(identifier: identifier, copyThere: copyThere)) }
+            },
             standardHome: root.appending(path: "Standard Home", directoryHint: .isDirectory),
             launchAgents: root.appending(path: "LaunchAgents", directoryHint: .isDirectory),
             commandLink: root.appending(path: "bin/apple-bridge", directoryHint: .notDirectory),
@@ -56,6 +66,7 @@ final class FakeLaunchd: Sendable {
     var calls: [Call] { state.withLock(\.calls) }
     var commands: [String] { calls.map { $0.arguments.first ?? "" } }
     var registered: [URL] { state.withLock(\.registered) }
+    var forgotten: [Forgotten] { state.withLock(\.forgotten) }
     var isLoaded: Bool { state.withLock(\.loaded) }
 
     func refuseBootstraps(_ count: Int) { state.withLock { $0.refusedBootstraps = count } }
