@@ -282,7 +282,14 @@ final class Captured: Sendable {
 
         #expect(removed == .success)
         #expect(removing.errors.contains("its copy is gone"))
+        #expect(removing.errors.contains("Full Disk Access"))
         #expect(!FileManager.default.fileExists(atPath: BridgeHome(folder: home).installedProgram.path))
+
+        let (again, removingAgain) = await run("uninstall", launchd: launchd)
+
+        #expect(again == .success)
+        #expect(removingAgain.errors.contains("its copy is gone"))
+        #expect(!removingAgain.errors.contains("Full Disk Access"))
     }
 
     private static func freePort() async throws -> Int {

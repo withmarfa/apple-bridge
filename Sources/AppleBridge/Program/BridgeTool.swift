@@ -519,11 +519,14 @@ struct BridgeTool: Sendable {
 
     private func uninstall() async -> Exit {
         do {
-            try await service.uninstall()
-            errors(
-                "The bridge is off, its copy is gone, and macOS was asked to forget its permissions. If System "
-                    + "Settings > Privacy & Security > Full Disk Access still lists the bridge, remove it there. "
-                    + "Approvals and settings stay in \(home.folder.path).\n")
+            if try await service.uninstall() {
+                errors(
+                    "The bridge is off, its copy is gone, and macOS was asked to forget its permissions. If System "
+                        + "Settings > Privacy & Security > Full Disk Access still lists the bridge, remove it there. ")
+            } else {
+                errors("The bridge is off, and its copy is gone. ")
+            }
+            errors("Approvals and settings stay in \(home.folder.path).\n")
             return .success
         } catch {
             errors("apple-bridge: \(describe(error))\n")
@@ -579,10 +582,10 @@ struct BridgeTool: Sendable {
             }
             failing = .settings("\(error)")
         }
+        if let launchdFailure { failing = launchdFailure }
         let host = BridgeHost(
             configuration: BridgeConfiguration(
                 home: home, port: settings.port,
-        if let launchdFailure { failing = launchdFailure }
                 programName: program.bundle == nil ? "the app that runs apple-bridge" : program.displayName,
                 notesWriting: .system, musicAccess: .system),
             program: program, system: self.host, say: errors)

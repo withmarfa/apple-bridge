@@ -85,20 +85,24 @@ public struct BridgeService: Sendable {
     /// Turns the bridge off, asks macOS to forget its permissions, and removes its copy and the command line's link.
     ///
     /// Approvals, settings and journals stay in the home. A job that runs a bridge with another home keeps running,
-    /// with its permissions.
-    public func uninstall() async throws(BridgeServiceError) {
+    /// with its permissions. Returns whether it asked macOS to forget the permissions, which it can't once the copy
+    /// is gone.
+    @discardableResult
+    public func uninstall() async throws(BridgeServiceError) -> Bool {
         try await detached { () throws(BridgeServiceError) in
-            try withServiceLock { () throws(BridgeServiceError) in
+            try withServiceLock { () throws(BridgeServiceError) -> Bool in
                 let another = anotherHomesBridge()
                 if another == nil { try stopAndRemoveJob() }
                 let copy = home.installedProgram
                 if linkTarget(system.commandLink) == executable(in: copy) { unlink(system.commandLink.path) }
                 removeTemporaries()
                 // tccutil finds the identifier through Launch Services, which loses it with the copy (macOS 27.2).
+                var forgot = false
                 if let identifier = BridgeProgram(helperAt: copy)?.bundleIdentifier,
                     another?.bundleIdentifier != identifier
                 {
                     system.forgetPermissions(identifier)
+                    forgot = true
                 }
                 do {
                     if FileManager.default.fileExists(atPath: copy.path) {
@@ -107,6 +111,7 @@ public struct BridgeService: Sendable {
                 } catch {
                     throw .file(.invalid(copy.path, "it can't be removed"))
                 }
+                return forgot
             }
         }
     }

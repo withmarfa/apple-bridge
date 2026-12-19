@@ -217,10 +217,11 @@ import Testing
 
         let turnedOff = await refusal { () throws(BridgeServiceError) in try await service.turnOff() }
         let restarted = try await service.setPort(50202)
-        try await service.uninstall()
+        let forgot = try await service.uninstall()
 
         #expect(turnedOff == .carriedByAnother(other))
         #expect(restarted == nil)
+        #expect(!forgot)
         #expect(launchd.calls.isEmpty)
         #expect(launchd.isLoaded)
         #expect((try job()["ProgramArguments"] as? [String])?.first == other.executable.path)
@@ -398,8 +399,9 @@ import Testing
         try await service.turnOn(try helper("1"))
         _ = try Approvals(home: home).approve(.appleReminders)
 
-        try await service.uninstall()
+        let forgot = try await service.uninstall()
 
+        #expect(forgot)
         #expect(!exists(home.installedProgram))
         #expect(!exists(service.plistFile))
         #expect(!exists(link))
