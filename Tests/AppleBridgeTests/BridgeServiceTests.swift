@@ -410,6 +410,24 @@ import Testing
         #expect(try Approvals(home: home).load()[.appleReminders] != nil)
     }
 
+    @Test func aJobThatCantBeWrittenAfterTheSwapStartsTheBridgeAgain() async throws {
+        try HelperFixture.write(at: home.installedProgram, contents: "1")
+        try launchd.load(installedExecutable, plist: service.plistFile)
+        let program = try helper("2")
+        launchd.forgetCalls()
+        let launchAgents = launchd.system.launchAgents
+        chmod(launchAgents.path, 0o555)
+        defer { chmod(launchAgents.path, 0o755) }
+
+        let error = await refusal { () throws(BridgeServiceError) in try await service.turnOn(program) }
+
+        #expect(error == .file(.invalid(service.plistFile.path, "it can't be written")))
+        #expect(installed() == "2")
+        let stops = launchd.calls.filter { ["bootout", "bootstrap"].contains($0.arguments[0]) }
+        #expect(stops.map(\.arguments.first) == ["bootout", "bootstrap"])
+        #expect(launchd.isLoaded)
+    }
+
     @Test func uninstallingKeepsALinkTheOwnerPointedElsewhere() async throws {
         try await service.turnOn(try helper("1"))
         unlink(link.path)

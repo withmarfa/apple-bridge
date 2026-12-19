@@ -191,23 +191,23 @@ public struct BridgeService: Sendable {
             }
             var loaded = isLoaded()
             var stopped = false
-            let changed: Bool
+            let jobChanged: Bool
             do throws(BridgeServiceError) {
-                changed = try install(
+                let changed = try install(
                     program, replacingAnother: replacingAnother, replacingNewer: replacingNewer,
                     stopping: { () throws(BridgeServiceError) in
                         if loaded { try bootout() }
                         stopped = loaded
                         loaded = false
                     })
+                if changed { system.register(home.installedProgram) }
+                guard let copy = BridgeProgram(helperAt: home.installedProgram) else { throw .notAnApp }
+                jobChanged = try writeJob(for: copy)
+                linkCommand(to: copy.executable)
             } catch {
                 if stopped { try? bootstrap() }
                 throw error
             }
-            if changed { system.register(home.installedProgram) }
-            guard let copy = BridgeProgram(helperAt: home.installedProgram) else { throw .notAnApp }
-            let jobChanged = try writeJob(for: copy)
-            linkCommand(to: copy.executable)
             if loaded, jobChanged {
                 try bootout()
                 loaded = false
