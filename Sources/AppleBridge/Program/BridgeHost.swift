@@ -82,7 +82,7 @@ final class BridgeHost: Sendable {
         return outcome
     }
 
-    // Under launchd, a bridge another bridge's home holds waits for it to stop instead of exiting, so launchd
+    // Under launchd, a bridge whose home another bridge holds waits for it to stop instead of exiting, so launchd
     // doesn't start it again and again. Returns `nil` when cancelled while waiting.
     private func holdRunningLock() async throws(Refusal) -> Int32? {
         let file = home.folder.appending(path: ".running", directoryHint: .notDirectory)

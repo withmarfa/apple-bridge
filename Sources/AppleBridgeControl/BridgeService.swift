@@ -480,7 +480,7 @@ public enum BridgeServiceError: Error, Sendable, Equatable {
 }
 
 package enum CodeCheck: Sendable, Equatable {
-    /// `team` is `nil` for a helper not signed by a team, such as one signed ad hoc.
+    // `team` is `nil` for a helper not signed by a team, such as one signed ad hoc.
     case valid(cdhash: Data, team: String?)
     case invalid(String)
 }

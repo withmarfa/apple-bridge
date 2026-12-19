@@ -9,7 +9,7 @@ When launchd runs a helper nested inside your app, macOS credits the helper's pr
 - Turning the bridge on installs a copy of the helper at `~/Library/Application Support/WithMarfa/Apple Bridge/Marfa Apple Bridge.app`, writes the launchd job `~/Library/LaunchAgents/so.marfa.apple-bridge.plist`, which runs the copy's executable, and starts it.
 - The copy holds its own permissions, keeps running when your app quits, starts at login, and starts again after a crash.
 - When the helper your app carries differs from the copy, turning the bridge on or restarting it replaces the copy: the package stops the bridge, copies the helper beside the old copy, checks the new copy's signature, swaps it in with one rename, and starts the bridge again. A copy of a newer build stays.
-- The package installs only a helper whose signature checks out, and never replaces a copy signed by another team unless you ask. A failed check leaves the running copy as it was. The package checks a signature when it installs a copy, not each time launchd runs it.
+- The package installs only a helper whose signature checks out, and never replaces a copy whose designated requirement your helper doesn't meet, such as one signed by another team, unless you ask. A failed check leaves the running copy as it was. The package checks a signature when it installs a copy, not each time launchd runs it.
 - Turning the bridge off stops it and removes the launchd job. The copy stays until the person removes the bridge.
 - macOS checks a permission against the app's designated requirement, not one build. A Developer ID build's requirement names the team, so a new build signed by the same team keeps the copy's permissions. An Apple Development build's requirement names the signing certificate, by its subject, so only a build signed with the same certificate keeps them. A build signed ad hoc has no such requirement, so macOS asks for every permission again after each one.
 
@@ -88,7 +88,7 @@ case .on:
 case .turnedOffInLoginItems:
     BridgeService.openLoginItemsSettings()
 case .carriedByAnother:
-    // Another app's bridge runs, or its copy is signed by another team. Ask the person before you take over.
+    // Another app's bridge runs, or its copy has another signer. Ask the person before you take over.
     break
 case .newerInstalled:
     // A newer build of the bridge runs. Leave it.
@@ -96,7 +96,7 @@ case .newerInstalled:
 }
 ```
 
-- `turnOn(_:replacingAnother:replacingNewer:)` installs or updates the copy, writes the job, starts the bridge, and returns its status once it reports. It refuses while another app's bridge runs, or while the copy is signed by another team, unless `replacingAnother` is `true`. It keeps a newer build of the copy, unless `replacingNewer` is `true`. In the person's own home, it throws `BridgeServiceError.signedWithoutTeam` for a helper signed by no team, such as one signed ad hoc, unless `replacingAnother` is `true`.
+- `turnOn(_:replacingAnother:replacingNewer:)` installs or updates the copy, writes the job, starts the bridge, and returns its status once it reports. It refuses while another app's bridge runs, or while your helper doesn't meet the copy's designated requirement, such as when another team signed the copy, unless `replacingAnother` is `true`. It keeps a newer build of the copy, unless `replacingNewer` is `true`. In the person's own home, it throws `BridgeServiceError.signedWithoutTeam` for a helper signed by no team, such as one signed ad hoc, unless `replacingAnother` is `true`.
 - Call `turnOn(_:)` each time your app starts while the bridge is on, so an update of your app updates the bridge. It changes nothing when the copy is current or newer.
 - `restart(_:)` updates the copy the same way and starts the bridge again. It never replaces a newer build.
 - `turnOff()` stops the bridge and keeps it from starting at login. Approvals and settings stay in the home.
