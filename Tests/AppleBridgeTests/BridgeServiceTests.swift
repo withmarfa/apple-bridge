@@ -208,6 +208,26 @@ import Testing
         #expect(await service.state(carrying: program) != .off)
     }
 
+    @Test func turningOffUninstallingAndSettingThePortLeaveAnotherHomesBridgeRunning() async throws {
+        let theirs = BridgeHome(folder: temporary.url.appending(path: "Their Home", directoryHint: .isDirectory))
+        let other = try HelperFixture.write(at: theirs.installedProgram, contents: "9")
+        try launchd.load(other.executable, plist: service.plistFile)
+        _ = try HelperFixture.write(at: home.installedProgram, contents: "1")
+        launchd.forgetCalls()
+
+        let turnedOff = await refusal { () throws(BridgeServiceError) in try await service.turnOff() }
+        let restarted = try await service.setPort(50202)
+        try await service.uninstall()
+
+        #expect(turnedOff == .carriedByAnother(other))
+        #expect(restarted == nil)
+        #expect(launchd.calls.isEmpty)
+        #expect(launchd.isLoaded)
+        #expect((try job()["ProgramArguments"] as? [String])?.first == other.executable.path)
+        #expect(!exists(home.installedProgram))
+        #expect(try BridgeSettings.load(from: home).port == 50202)
+    }
+
     @Test func aCopyAnotherAppInstalledIsLeftAloneUnlessReplaced() async throws {
         let theirs = try HelperFixture.write(
             at: home.installedProgram, contents: "9", identifier: "org.example.other.apple-bridge")

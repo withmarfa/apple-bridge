@@ -67,19 +67,24 @@ public struct BridgeService: Sendable {
     }
 
     /// Stops the job and removes it, so it doesn't start at login; the copy and the home's files stay.
+    ///
+    /// Refuses while the job runs a bridge with another home.
     public func turnOff() async throws(BridgeServiceError) {
         try await detached { () throws(BridgeServiceError) in
-            try withServiceLock { () throws(BridgeServiceError) in try stopAndRemoveJob() }
+            try withServiceLock { () throws(BridgeServiceError) in
+                if let other = anotherHomesBridge() { throw .carriedByAnother(other) }
+                try stopAndRemoveJob()
+            }
         }
     }
 
     /// Turns the bridge off and removes its copy and the command line's link to it.
     ///
-    /// Approvals, settings and journals stay in the home.
+    /// Approvals, settings and journals stay in the home. A job that runs a bridge with another home keeps running.
     public func uninstall() async throws(BridgeServiceError) {
         try await detached { () throws(BridgeServiceError) in
             try withServiceLock { () throws(BridgeServiceError) in
-                try stopAndRemoveJob()
+                if anotherHomesBridge() == nil { try stopAndRemoveJob() }
                 let copy = home.installedProgram
                 if linkTarget(system.commandLink) == executable(in: copy) { unlink(system.commandLink.path) }
                 removeTemporaries()
@@ -108,7 +113,7 @@ public struct BridgeService: Sendable {
             } catch {
                 throw .file(.invalid(home.settingsFile.path, "it can't be written"))
             }
-            guard FileManager.default.fileExists(atPath: plistFile.path), isLoaded() else { return nil }
+            guard jobProgram() == executable(in: home.installedProgram), isLoaded() else { return nil }
             try launchctl(["kickstart", "-k", target])
             return waitForStatus(since: began)
         }
@@ -121,9 +126,9 @@ public struct BridgeService: Sendable {
     var target: String { "\(system.domain)/\(Self.label)" }
 
     func currentState(carrying program: BridgeProgram?) -> State {
-        guard let job = readJob() else { return .off }
+        guard readJob() != nil else { return .off }
         if system.loginItemsRefuse(plistFile) { return .turnedOffInLoginItems }
-        let runs = (job["ProgramArguments"] as? [String])?.first.map { URL(fileURLWithPath: $0).standardizedFileURL }
+        let runs = jobProgram()
         guard let runs, runs == executable(in: home.installedProgram) else {
             return .carriedByAnother(runs.flatMap(Self.program(running:)))
         }
@@ -236,6 +241,16 @@ public struct BridgeService: Sendable {
     private func readJob() -> [String: Any]? {
         guard let data = try? Data(contentsOf: plistFile) else { return nil }
         return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    }
+
+    private func jobProgram() -> URL? {
+        (readJob()?["ProgramArguments"] as? [String])?.first.map { URL(fileURLWithPath: $0).standardizedFileURL }
+    }
+
+    // A job whose program is gone is nobody's, so it isn't another home's.
+    private func anotherHomesBridge() -> BridgeProgram? {
+        guard let runs = jobProgram(), runs != executable(in: home.installedProgram) else { return nil }
+        return Self.program(running: runs)
     }
 
     func jobContents(for copy: BridgeProgram) -> Data {
