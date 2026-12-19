@@ -68,10 +68,6 @@ struct MusicCatalog: Sendable, Equatable {
     static func identifier(_ number: NSNumber) -> String {
         String(format: "%016llX", number.uint64Value)
     }
-
-    static func isIdentifier(_ text: String) -> Bool {
-        text.utf8.count == 16 && text.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x46) }
-    }
 }
 
 // Reads iTunesLibrary, which Apple's library agent serves with Music closed. Keeps only the items whose artwork a

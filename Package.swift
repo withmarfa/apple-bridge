@@ -5,6 +5,7 @@ let package = Package(
     name: "apple-bridge",
     platforms: [.macOS(.v27)],
     products: [
+        .library(name: "AppleBridgeControl", targets: ["AppleBridgeControl"]),
         .library(name: "AppleBridge", targets: ["AppleBridge"]),
         .executable(name: "apple-bridge", targets: ["AppleBridgeCLI"]),
     ],
@@ -20,9 +21,11 @@ let package = Package(
     ],
     targets: [
         .target(name: "AppleBridgeObjC"),
+        .target(name: "AppleBridgeControl"),
         .target(
             name: "AppleBridge",
             dependencies: [
+                "AppleBridgeControl",
                 "AppleBridgeObjC",
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "HummingbirdCore", package: "hummingbird"),
@@ -35,10 +38,11 @@ let package = Package(
                 .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
                 .product(name: "TopoText", package: "TopoText"),
                 .product(name: "TSRP", package: "TSRP"),
-            ]
+            ],
+            resources: [.copy("Resources/Shortcuts")]
         ),
         .executableTarget(name: "AppleBridgeCLI", dependencies: ["AppleBridge"]),
-        .testTarget(name: "AppleBridgeTests", dependencies: ["AppleBridge", "AppleBridgeCLI"]),
+        .testTarget(name: "AppleBridgeTests", dependencies: ["AppleBridge", "AppleBridgeControl"]),
     ],
     swiftLanguageModes: [.v6]
 )

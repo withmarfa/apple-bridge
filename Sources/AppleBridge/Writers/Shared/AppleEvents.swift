@@ -1,16 +1,8 @@
 import AppKit
+import AppleBridgeControl
 import CoreServices
 import Foundation
 import Synchronization
-
-/// Whether the bridge may send Apple events to an app.
-public enum AutomationAccess: String, Sendable, Codable {
-    case granted
-    case denied
-    case notDetermined
-    /// The app isn't running, so macOS can't tell.
-    case unknown
-}
 
 enum ScriptOutcome: Sendable, Equatable {
     case finished(String)

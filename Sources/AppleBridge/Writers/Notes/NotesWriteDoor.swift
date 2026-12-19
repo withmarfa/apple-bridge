@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 final class NotesWriteDoor: Sendable {
@@ -43,8 +44,8 @@ final class NotesWriteDoor: Sendable {
             capabilities.off["write"] = limitOff
         } else if installed == nil {
             capabilities.off["write"] = "The bridge couldn't ask Shortcuts for its shortcuts."
-        } else if installed?.contains(NotesShortcut.name) != true {
-            capabilities.off["write"] = engine.messages.shortcutMissing(NotesShortcut.name).message
+        } else if installed?.contains(BridgePermission.notesShortcutName) != true {
+            capabilities.off["write"] = engine.messages.shortcutMissing(BridgePermission.notesShortcutName).message
         } else {
             capabilities.on.insert("write")
         }
@@ -60,8 +61,8 @@ final class NotesWriteDoor: Sendable {
 
     func shortcut(installed: Set<String>?) -> AppStatus.Shortcut {
         AppStatus.Shortcut(
-            name: NotesShortcut.name, installed: installed?.contains(NotesShortcut.name) == true,
-            hasRun: engine.record.hasRun(NotesShortcut.name))
+            name: BridgePermission.notesShortcutName, installed: installed?.contains(BridgePermission.notesShortcutName) == true,
+            hasRun: engine.record.hasRun(BridgePermission.notesShortcutName))
     }
 
     func writeLimit() -> AppStatus.WriteLimit {

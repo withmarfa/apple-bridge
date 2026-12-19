@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 /// A plugin the owner approved, with its key.
 public struct Approval: Sendable, Equatable {
@@ -34,6 +33,22 @@ public struct Approvals: Sendable {
             approvals[plugin] = Approval(plugin: plugin, key: key, approvedAt: now)
             try save(approvals)
             return key
+        }
+    }
+
+    /// Mints a new key for `plugin`, gives it to `store`, and puts it in force only once `store` returns.
+    ///
+    /// Until then the plugin's old key keeps working, so a `store` that throws changes nothing here.
+    public func approve(
+        _ plugin: BridgePlugin, now: Date = Date(), storingKeyWith store: (BridgeKey) async throws -> Void
+    ) async throws {
+        _ = try load()
+        let key = BridgeKey.generate()
+        try await store(key)
+        try home.withLock {
+            var approvals = try load()
+            approvals[plugin] = Approval(plugin: plugin, key: key, approvedAt: now)
+            try save(approvals)
         }
     }
 
@@ -88,33 +103,5 @@ public struct Approvals: Sendable {
     private struct FileEntry: Codable {
         let key: String
         let approvedAt: Date
-    }
-}
-
-// Rereads `plugins.json` only when its stamp changes, so a revoke holds from the next request.
-final class ApprovalsCache: Sendable {
-    private let approvals: Approvals
-    private let state = Mutex<(stamp: FileStamp?, result: Result<[BridgePlugin: Approval], BridgeFileError>)?>(nil)
-
-    init(approvals: Approvals) {
-        self.approvals = approvals
-    }
-
-    func current() -> Result<[BridgePlugin: Approval], BridgeFileError> {
-        let stamp = FileStamp(approvals.home.approvalsFile)
-        if let cached = state.withLock({ $0 }), cached.stamp == stamp, stamp != nil {
-            return cached.result
-        }
-        let result: Result<[BridgePlugin: Approval], BridgeFileError>
-        do {
-            result = .success(try approvals.load())
-        } catch let error as BridgeFileError {
-            Log.auth.error("Approvals file refused: \(error.description, privacy: .public)")
-            result = .failure(error)
-        } catch {
-            result = .failure(.invalid(approvals.home.approvalsFile.path, "unreadable"))
-        }
-        state.withLock { $0 = (stamp, result) }
-        return result
     }
 }

@@ -8,7 +8,8 @@ The shortcut reads a JSON dictionary with the keys op, title, folder, text and t
 the package). It holds Shortcuts' own actions only: no script, network or UI action. A change that isn't a
 create acts only when exactly one note has the name `title` in a folder named `folder`.
 
-A changed shortcut gets a new name (NotesShortcut.name), so a bridge never runs a shortcut it wasn't built for.
+A changed shortcut gets a new name (BridgePermission.notesShortcutName), so a bridge never runs a shortcut it
+wasn't built for.
 """
 import argparse
 import plistlib
@@ -19,7 +20,8 @@ from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
 NAME = 'Apple Bridge Notes 1'
-FOLDER = Path(__file__).resolve().parent.parent / 'App' / 'Shortcuts'
+ROOT = Path(__file__).resolve().parent.parent
+FOLDER = ROOT / 'Sources' / 'AppleBridge' / 'Resources' / 'Shortcuts'
 UNSIGNED = FOLDER / (NAME + '.unsigned.shortcut')
 SIGNED = FOLDER / (NAME + '.shortcut')
 KEYS = ['op', 'title', 'folder', 'text', 'tag']
@@ -217,11 +219,11 @@ def main():
     refused = not_offered(build())
     if refused:
         sys.exit('build-notes-shortcut: Shortcuts on this Mac doesn\'t offer ' + ', '.join(refused))
-    FOLDER.mkdir(exist_ok=True)
+    FOLDER.mkdir(parents=True, exist_ok=True)
     UNSIGNED.write_bytes(encoded())
     subprocess.run(['shortcuts', 'sign', '--mode', 'anyone', '--input', str(UNSIGNED), '--output', str(SIGNED)],
                    check=True)
-    print(SIGNED.relative_to(FOLDER.parent.parent))
+    print(SIGNED.relative_to(ROOT))
 
 
 if __name__ == '__main__':

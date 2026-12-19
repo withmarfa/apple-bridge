@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 enum JournalKind: String, Sendable, Codable {

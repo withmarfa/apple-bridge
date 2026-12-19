@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 // Sends Music a script only while it's open and the bridge may control it, so no read or write raises a prompt.

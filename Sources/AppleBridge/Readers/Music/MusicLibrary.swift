@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 // What Music's scripting adds to iTunesLibrary: love, dislike, the person's own rating and how each library song is

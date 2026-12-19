@@ -1,21 +1,6 @@
+import AppleBridgeControl
 import Foundation
 import Synchronization
-
-/// What `apple-bridge test reminders` or `apple-bridge test notes` reports: every write the bridge makes to the
-/// app, run in lists or folders of its own.
-public struct SelfTestReport: Sendable, Codable, Equatable {
-    public struct Check: Sendable, Codable, Equatable {
-        public let name: String
-        public let passed: Bool
-        public let detail: String
-    }
-
-    public let request: String
-    public let passed: Bool
-    public let checks: [Check]
-    public let system: String
-    public let finishedAt: Date
-}
 
 // Runs every write through the door's checks in two lists the test makes, named `listName`, and deletes them
 // after. Its own write limit holds only those lists, so no write of the test can reach any other list. Its own gate
@@ -480,48 +465,5 @@ final class MemoryJournal: CreateJournal {
 
     func recordSaved(_ request: String, kind: JournalKind, identifier: String, at date: Date) throws {
         entries.withLock { $0["\(kind.rawValue) \(request)"] = JournalEntry(id: identifier, saved: date) }
-    }
-}
-
-/// The request a running bridge watches for in its folder, and the report it leaves there.
-public enum SelfTestFiles {
-    /// Leaves a request for the running bridge to test its writes to `app`, and answers its identifier.
-    public static func ask(home: BridgeHome, app: BridgedApp) throws -> String {
-        let request = UUID().uuidString
-        try home.withLock {
-            try home.writeAtomically(
-                JSONEncoder().encode(Request(request: request, app: app)), to: home.selfTestRequestFile)
-        }
-        return request
-    }
-
-    /// The report for `request`, once the bridge has written it.
-    public static func report(home: BridgeHome, request: String) -> SelfTestReport? {
-        guard let data = try? readPrivateFile(home.selfTestReportFile, maximumSize: 1 << 20) else { return nil }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let report = try? decoder.decode(SelfTestReport.self, from: data), report.request == request else {
-            return nil
-        }
-        return report
-    }
-
-    // Takes the waiting request, if there is one, so it runs once.
-    static func take(home: BridgeHome) -> (request: String, app: BridgedApp)? {
-        guard let data = try? readPrivateFile(home.selfTestRequestFile) else { return nil }
-        unlink(home.selfTestRequestFile.path)
-        return (try? JSONDecoder().decode(Request.self, from: data)).map { ($0.request, $0.app) }
-    }
-
-    static func write(_ report: SelfTestReport, home: BridgeHome) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        try home.withLock { try home.writeAtomically(encoder.encode(report), to: home.selfTestReportFile) }
-    }
-
-    private struct Request: Codable {
-        let request: String
-        let app: BridgedApp
     }
 }

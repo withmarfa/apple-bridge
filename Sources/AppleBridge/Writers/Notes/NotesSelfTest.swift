@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 // Runs every Notes write through the engine's checks in two folders the test makes, and deletes its notes and
@@ -47,9 +48,9 @@ struct NotesSelfTest {
         let warmUp = engine.notesWarmUp()
         if warmUp > 0 { engine.pause(warmUp) }
         let installed = system.installedShortcuts()
-        guard installed?.contains(NotesShortcut.name) == true else {
+        guard installed?.contains(BridgePermission.notesShortcutName) == true else {
             record(
-                "The shortcut \(NotesShortcut.name) is in Shortcuts", false,
+                "The shortcut \(BridgePermission.notesShortcutName) is in Shortcuts", false,
                 installed == nil ? "Shortcuts didn't answer" : "Add it with Add Notes Shortcut in the bridge's menu")
             return false
         }

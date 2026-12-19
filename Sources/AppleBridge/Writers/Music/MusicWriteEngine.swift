@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 // One song's love, dislike and rating as Music's scripting holds them now.
@@ -493,7 +494,7 @@ struct MusicWriteEngine: Sendable {
         }
         let id: String
         switch access.runScript(MusicScripts.make, [name], MusicScripts.writeTimeout) {
-        case .finished(let text) where MusicCatalog.isIdentifier(text):
+        case .finished(let text) where MusicIdentifier.isValid(text):
             id = text
         case .failed(let number?) where number != AppleEvents.timedOut:
             throw .unavailable(messages.writeFailed("Music didn't make the playlist."))

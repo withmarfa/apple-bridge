@@ -1,23 +1,7 @@
+import AppleBridgeControl
 import Darwin
 import EventKit
 import Foundation
-
-/// Whether the running program can read a protected folder.
-public enum FolderAccess: String, Sendable, Codable {
-    case granted
-    case denied
-    /// The folder is missing, so access cannot be told.
-    case unknown
-}
-
-/// The running program's access to Reminders through EventKit.
-public enum RemindersAuthorization: String, Sendable, Codable {
-    case fullAccess
-    case writeOnly
-    case denied
-    case restricted
-    case notDetermined
-}
 
 /// Permission probes that never raise a prompt.
 public enum Access {

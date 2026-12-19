@@ -26,33 +26,58 @@ public struct BridgeHome: Sendable, Equatable {
     public var approvalsFile: URL { folder.appending(path: "plugins.json", directoryHint: .notDirectory) }
     public var settingsFile: URL { folder.appending(path: "bridge.json", directoryHint: .notDirectory) }
     public var limitsFile: URL { folder.appending(path: "limits.json", directoryHint: .notDirectory) }
-    var journalFile: URL { folder.appending(path: "journal.json", directoryHint: .notDirectory) }
-    var selfTestRequestFile: URL { folder.appending(path: "selftest-request.json", directoryHint: .notDirectory) }
-    var selfTestReportFile: URL { folder.appending(path: "selftest-report.json", directoryHint: .notDirectory) }
-    var notesShortcutFile: URL { folder.appending(path: "notes-shortcut.json", directoryHint: .notDirectory) }
-    var musicJournalFile: URL { folder.appending(path: "music-journal.json", directoryHint: .notDirectory) }
-    var musicDeletedFile: URL { folder.appending(path: "music-deleted.json", directoryHint: .notDirectory) }
-    var musicBaselineFile: URL { folder.appending(path: "music-baseline.json", directoryHint: .notDirectory) }
-    var lockFile: URL { folder.appending(path: ".lock", directoryHint: .notDirectory) }
+    /// What the running bridge says of itself, which ``BridgeStatus`` reads.
+    public var statusFile: URL { folder.appending(path: "status.json", directoryHint: .notDirectory) }
+    /// The copy of the bridge's helper app that launchd runs.
+    public var installedProgram: URL {
+        folder.appending(path: "Marfa Apple Bridge.app", directoryHint: .isDirectory)
+    }
+    package var requestsFolder: URL { folder.appending(path: "requests", directoryHint: .isDirectory) }
+    package var repliesFolder: URL { folder.appending(path: "replies", directoryHint: .isDirectory) }
+    package var journalFile: URL { folder.appending(path: "journal.json", directoryHint: .notDirectory) }
+    package var notesShortcutFile: URL { folder.appending(path: "notes-shortcut.json", directoryHint: .notDirectory) }
+    package var musicJournalFile: URL { folder.appending(path: "music-journal.json", directoryHint: .notDirectory) }
+    package var musicDeletedFile: URL { folder.appending(path: "music-deleted.json", directoryHint: .notDirectory) }
+    package var musicBaselineFile: URL { folder.appending(path: "music-baseline.json", directoryHint: .notDirectory) }
+    package var lockFile: URL { folder.appending(path: ".lock", directoryHint: .notDirectory) }
+    package var serviceLockFile: URL { folder.appending(path: ".service-lock", directoryHint: .notDirectory) }
 
-    func prepare() throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard chmod(folder.path, 0o700) == 0 else { throw BridgeFileError.system("chmod", folder.path, errno) }
+    package func prepare() throws {
+        try Self.preparePrivateFolder(folder)
     }
 
-    func withLock<T>(_ body: () throws -> T) throws -> T {
+    package static func preparePrivateFolder(_ folder: URL) throws {
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            throw BridgeFileError.invalid(folder.path, "the folder can't be made")
+        }
+        var info = stat()
+        guard lstat(folder.path, &info) == 0 else { throw BridgeFileError.system("stat", folder.path, errno) }
+        guard info.st_mode & S_IFMT == S_IFDIR else { throw BridgeFileError.invalid(folder.path, "not a folder") }
+        guard info.st_uid == getuid() else { throw BridgeFileError.invalid(folder.path, "owned by another user") }
+        guard info.st_mode & 0o777 == 0o700 || chmod(folder.path, 0o700) == 0 else {
+            throw BridgeFileError.system("chmod", folder.path, errno)
+        }
+    }
+
+    package func withLock<T>(_ body: () throws -> T) throws -> T {
+        try withLock(lockFile, body)
+    }
+
+    package func withLock<T>(_ lock: URL, _ body: () throws -> T) throws -> T {
         try prepare()
-        let descriptor = open(lockFile.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { throw BridgeFileError.system("open", lockFile.path, errno) }
+        let descriptor = open(lock.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw BridgeFileError.system("open", lock.path, errno) }
         defer { close(descriptor) }
-        guard flock(descriptor, LOCK_EX) == 0 else { throw BridgeFileError.system("flock", lockFile.path, errno) }
+        guard flock(descriptor, LOCK_EX) == 0 else { throw BridgeFileError.system("flock", lock.path, errno) }
         defer { flock(descriptor, LOCK_UN) }
         return try body()
     }
 
-    func writeAtomically(_ data: Data, to url: URL) throws {
+    package func writeAtomically(_ data: Data, to url: URL) throws {
         try prepare()
-        let temporary = folder.appending(
+        let temporary = url.deletingLastPathComponent().appending(
             path: ".\(url.lastPathComponent).\(UUID().uuidString).tmp", directoryHint: .notDirectory)
         let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw BridgeFileError.system("open", temporary.path, errno) }
@@ -83,7 +108,7 @@ public struct BridgeHome: Sendable, Equatable {
 }
 
 /// A file the bridge could not read or write.
-public enum BridgeFileError: Error, Equatable, CustomStringConvertible {
+public enum BridgeFileError: Error, Sendable, Equatable, CustomStringConvertible {
     case system(String, String, Int32)
     case invalid(String, String)
 
@@ -98,14 +123,14 @@ public enum BridgeFileError: Error, Equatable, CustomStringConvertible {
 }
 
 // From the user database: a sandboxed app's `NSHomeDirectory()` is its container.
-func realHomeDirectory() -> URL {
+package func realHomeDirectory() -> URL {
     if let entry = getpwuid(getuid()), let directory = entry.pointee.pw_dir {
         return URL(fileURLWithPath: String(cString: directory), isDirectory: true)
     }
     return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
 }
 
-func readPrivateFile(_ url: URL, maximumSize: Int = 1 << 20) throws -> Data? {
+package func readPrivateFile(_ url: URL, maximumSize: Int = 1 << 20) throws -> Data? {
     var info = stat()
     if lstat(url.path, &info) != 0 {
         if errno == ENOENT { return nil }
@@ -124,14 +149,14 @@ func readPrivateFile(_ url: URL, maximumSize: Int = 1 << 20) throws -> Data? {
     }
 }
 
-struct FileStamp: Equatable {
+package struct FileStamp: Equatable {
     let device: Int32
     let inode: UInt64
     let size: Int64
     let modified: timespec
     let changed: timespec
 
-    init?(_ url: URL) {
+    package init?(_ url: URL) {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return nil }
         device = info.st_dev
@@ -141,7 +166,7 @@ struct FileStamp: Equatable {
         changed = info.st_ctimespec
     }
 
-    static func == (lhs: FileStamp, rhs: FileStamp) -> Bool {
+    package static func == (lhs: FileStamp, rhs: FileStamp) -> Bool {
         lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.size == rhs.size
             && lhs.modified.tv_sec == rhs.modified.tv_sec && lhs.modified.tv_nsec == rhs.modified.tv_nsec
             && lhs.changed.tv_sec == rhs.changed.tv_sec && lhs.changed.tv_nsec == rhs.changed.tv_nsec

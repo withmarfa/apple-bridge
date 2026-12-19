@@ -1,12 +1,8 @@
+import AppleBridgeControl
 import Foundation
 
 /// The shortcut through which the bridge writes to Notes, built by `scripts/build-notes-shortcut.py`.
 public enum NotesShortcut {
-    /// Its name in Shortcuts.
-    ///
-    /// A changed shortcut gets a new name, so the bridge never runs an older one.
-    public static let name = "Apple Bridge Notes 1"
-
     enum Operation: String {
         case createMarkdown = "create-markdown"
         case createText = "create-text"

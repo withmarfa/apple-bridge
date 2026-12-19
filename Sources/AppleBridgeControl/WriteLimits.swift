@@ -16,7 +16,7 @@ public struct WriteLimits: Sendable {
     public static func isIdentifier(_ text: String, for plugin: BridgePlugin) -> Bool {
         switch plugin {
         case .appleNotes: NotesIdentifier.isValid(text)
-        case .appleMusic: MusicCatalog.isIdentifier(text)
+        case .appleMusic: MusicIdentifier.isValid(text)
         default: Identifier.isValid(text)
         }
     }
@@ -35,7 +35,7 @@ public struct WriteLimits: Sendable {
         }
     }
 
-    func add(_ list: String, for plugin: BridgePlugin) throws {
+    package func add(_ list: String, for plugin: BridgePlugin) throws {
         try home.withLock {
             var limits = try load()
             guard var lists = limits[plugin], !lists.contains(list) else { return }
@@ -73,15 +73,20 @@ public struct WriteLimits: Sendable {
     }
 }
 
-protocol WriteLimit: Sendable {
+package protocol WriteLimit: Sendable {
     func lists() throws -> Set<String>?
     func add(_ list: String) throws
 }
 
-struct PluginWriteLimit: WriteLimit {
-    let limits: WriteLimits
-    let plugin: BridgePlugin
+package struct PluginWriteLimit: WriteLimit {
+    package let limits: WriteLimits
+    package let plugin: BridgePlugin
 
-    func lists() throws -> Set<String>? { try limits.lists(for: plugin) }
-    func add(_ list: String) throws { try limits.add(list, for: plugin) }
+    package init(limits: WriteLimits, plugin: BridgePlugin) {
+        self.limits = limits
+        self.plugin = plugin
+    }
+
+    package func lists() throws -> Set<String>? { try limits.lists(for: plugin) }
+    package func add(_ list: String) throws { try limits.add(list, for: plugin) }
 }

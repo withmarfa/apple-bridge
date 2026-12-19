@@ -77,19 +77,19 @@ public enum BridgeSignature {
         return random.withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
     }
 
-    static func sha256Hex(_ data: Data) -> String {
+    package static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }
 
-struct AuthorizationHeader: Equatable {
-    let plugin: String
-    let timestamp: Int64
-    let nonce: String
-    let signature: String
+package struct AuthorizationHeader: Equatable {
+    package let plugin: String
+    package let timestamp: Int64
+    package let nonce: String
+    package let signature: String
 
     // One exact form, in one order: anything else is refused rather than interpreted.
-    init?(_ value: String) {
+    package init?(_ value: String) {
         let lead = "\(BridgeProtocol.authorizationScheme) v1 "
         guard value.hasPrefix(lead) else { return nil }
         let parts = value.dropFirst(lead.count).split(separator: ", ", omittingEmptySubsequences: false)
@@ -121,15 +121,15 @@ struct AuthorizationHeader: Equatable {
     }
 }
 
-enum Base64URL {
-    static func encode(_ bytes: [UInt8]) -> String {
+package enum Base64URL {
+    package static func encode(_ bytes: [UInt8]) -> String {
         Data(bytes).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
     }
 
-    static func decode(_ text: String) -> [UInt8]? {
+    package static func decode(_ text: String) -> [UInt8]? {
         guard text.allSatisfy(isAlphabet) else { return nil }
         var standard = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         standard += String(repeating: "=", count: (4 - standard.count % 4) % 4)
@@ -140,7 +140,7 @@ enum Base64URL {
         return bytes
     }
 
-    static func isAlphabet(_ character: Character) -> Bool {
+    package static func isAlphabet(_ character: Character) -> Bool {
         character.isASCII && (character.isLetter || character.isNumber || character == "-" || character == "_")
     }
 }

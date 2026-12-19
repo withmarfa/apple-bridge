@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 import SQLite3
 import Testing
@@ -944,7 +945,7 @@ import Testing
         fake.automation = .denied
         let status = await core.status(for: .notes)
 
-        #expect(status.shortcut == AppStatus.Shortcut(name: NotesShortcut.name, installed: false, hasRun: false))
+        #expect(status.shortcut == AppStatus.Shortcut(name: BridgePermission.notesShortcutName, installed: false, hasRun: false))
         #expect(status.permissions.automation == .denied)
         #expect(status.capabilities == ["write": false, "move": false])
         #expect(status.writeLimit?.folders == [Self.other, Self.work].sorted())
@@ -1016,7 +1017,7 @@ import Testing
         let report = await selfTest()
 
         #expect(!report.passed)
-        #expect(report.checks.map(\.name) == ["The shortcut \(NotesShortcut.name) is in Shortcuts"])
+        #expect(report.checks.map(\.name) == ["The shortcut \(BridgePermission.notesShortcutName) is in Shortcuts"])
         #expect(fake.scripts.isEmpty)
         #expect(fake.shortcutRuns.isEmpty)
     }

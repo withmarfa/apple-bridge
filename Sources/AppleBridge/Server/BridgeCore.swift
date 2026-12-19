@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 struct BridgeAnswer: Sendable, Equatable {

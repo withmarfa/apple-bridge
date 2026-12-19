@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 enum NotesTextFormat: String, Sendable, Equatable {
@@ -149,16 +150,5 @@ enum NotesWriteRoute: Sendable, Equatable {
             throw InvalidRequest("format must be markdown or text.")
         }
         return format
-    }
-}
-
-enum NotesIdentifier {
-    // The spelling of Notes' own identifiers, such as an uppercase UUID or DefaultFolder-CloudKit.
-    static func isValid(_ text: String) -> Bool {
-        (1...64).contains(text.utf8.count)
-            && text.utf8.allSatisfy { byte in
-                (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a)
-                    || byte == 0x2d
-            }
     }
 }

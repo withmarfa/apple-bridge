@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 struct HistoryMark: Sendable, Equatable {
