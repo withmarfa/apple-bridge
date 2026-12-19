@@ -4,13 +4,14 @@ This guide shows how to carry the Apple bridge in your own Mac app, so your app 
 
 ## How a carried bridge runs
 
-macOS credits a privacy permission, such as Full Disk Access or access to Reminders, to the outermost app around a program, whatever started it. A helper inside your app would share your app's permissions, and its permission requests would name your app. So your app carries the bridge as a signed helper app, and the package runs a copy of it from outside your app:
+When launchd runs a helper nested inside your app, macOS credits the helper's privacy permissions, such as Full Disk Access or access to Reminders, to your app, and its permission requests name your app. So your app carries the bridge as a signed helper app, and the package runs a copy of it from outside your app:
 
 - Turning the bridge on installs a copy of the helper at `~/Library/Application Support/WithMarfa/Apple Bridge/Marfa Apple Bridge.app`, writes the launchd job `~/Library/LaunchAgents/so.marfa.apple-bridge.plist`, which runs the copy's executable, and starts it.
 - The copy holds its own permissions, keeps running when your app quits, starts at login, and starts again after a crash.
-- When the helper your app carries differs from the copy, turning the bridge on or restarting it replaces the copy: the package stops the bridge, copies the helper beside the old copy, checks the new copy's signature, swaps it in with one rename, and starts the bridge again. A copy whose signature doesn't check out is never run, and the running copy stays as it was.
+- When the helper your app carries differs from the copy, turning the bridge on or restarting it replaces the copy: the package stops the bridge, copies the helper beside the old copy, checks the new copy's signature, swaps it in with one rename, and starts the bridge again. A copy of a newer build stays.
+- The package installs only a helper whose signature checks out, and never replaces a copy signed by another team unless you ask. A failed check leaves the running copy as it was. The package checks a signature when it installs a copy, not each time launchd runs it.
 - Turning the bridge off stops it and removes the launchd job. The copy stays until the person removes the bridge.
-- macOS keeps the copy's permissions when a new build replaces it, as long as each build is signed with the same team's identity, because a permission is checked against the app's designated requirement, which names the certificate and not one build. A build signed ad hoc has no such requirement, so macOS asks for every permission again after each one.
+- macOS checks a permission against the app's designated requirement, not one build. A Developer ID build's requirement names the team, so a new build signed by the same team keeps the copy's permissions. An Apple Development build's requirement names the signing certificate, by its subject, so only a build signed with the same certificate keeps them. A build signed ad hoc has no such requirement, so macOS asks for every permission again after each one.
 
 Your app and the bridge talk through files in the bridge's home: the bridge writes its status there, and `BridgeRequests` leaves requests there for it. Only one bridge runs for each person on a Mac, whichever app carries it.
 
@@ -87,18 +88,22 @@ case .on:
 case .turnedOffInLoginItems:
     BridgeService.openLoginItemsSettings()
 case .carriedByAnother:
-    // Another app's bridge runs. Ask the person before you take over.
+    // Another app's bridge runs, or its copy is signed by another team. Ask the person before you take over.
+    break
+case .newerInstalled:
+    // A newer build of the bridge runs. Leave it.
     break
 }
 ```
 
-- `turnOn(_:replacingAnother:)` installs or updates the copy, writes the job, starts the bridge, and returns its status once it reports. It refuses while another app's bridge runs, unless `replacingAnother` is `true`.
-- Call `turnOn(_:)` each time your app starts while the bridge is on, so an update of your app updates the bridge. It changes nothing when the copy is current.
-- `restart(_:)` updates the copy the same way and starts the bridge again.
-- `turnOff()` stops the bridge and keeps it from starting at login. `uninstall()` also removes the copy. Approvals and settings stay in the home.
-- `setPort(_:)` saves the port and restarts a running bridge, so it listens there.
+- `turnOn(_:replacingAnother:replacingNewer:)` installs or updates the copy, writes the job, starts the bridge, and returns its status once it reports. It refuses while another app's bridge runs, or while the copy is signed by another team, unless `replacingAnother` is `true`. It keeps a newer build of the copy, unless `replacingNewer` is `true`. In the person's own home, it throws `BridgeServiceError.signedWithoutTeam` for a helper signed by no team, such as one signed ad hoc, unless `replacingAnother` is `true`.
+- Call `turnOn(_:)` each time your app starts while the bridge is on, so an update of your app updates the bridge. It changes nothing when the copy is current or newer.
+- `restart(_:)` updates the copy the same way and starts the bridge again. It never replaces a newer build.
+- `turnOff()` stops the bridge and keeps it from starting at login. Approvals and settings stay in the home.
+- `uninstall()` also asks macOS to forget the bridge's permissions, and removes the copy and the command line's link. If System Settings still lists the bridge under Full Disk Access, the person removes it there.
+- `setPort(_:)` saves the port, replacing a `bridge.json` the bridge can't read, and restarts a running bridge, so it listens there.
 
-Don't turn the service on from a debug build. There is one bridge service for each person, so a debug build's helper would replace the copy the person uses, and if it's signed by another identity, macOS asks for every permission again. In a debug build, use a test home, `BridgeHome(folder:)`, and run the bridge with `apple-bridge serve`.
+Don't turn the service on from a debug build. There is one bridge service for each person, so a debug build's helper would replace the copy the person uses, and if it's signed by another identity, macOS asks for every permission again. In a debug build, use a test home, `BridgeHome(folder:)`, and run the bridge with `swift run apple-bridge serve`, or a debug build of your helper, with `APPLE_BRIDGE_HOME` set to that folder. A release build of the helper ignores `APPLE_BRIDGE_HOME`, and serves the person's own home.
 
 When the bridge is on, the package links `~/.local/bin/apple-bridge` to the copy, unless something else is already there, so the person can use the bridge's command line.
 
@@ -107,6 +112,7 @@ When the bridge is on, the package links `~/.local/bin/apple-bridge` to the copy
 `BridgeStatus.read(home:)` returns what the running bridge last wrote: its program, port, server state, permissions and approved plugins. The bridge rewrites it every 10 seconds.
 
 - `isCurrent()` is `false` when the bridge stopped, even though its last status is still there.
+- `server` is `.failed(reason:)` while the bridge runs but can't serve, such as when it can't read `bridge.json`. The bridge serves once the file can be read again; `setPort(_:)` replaces it.
 - `keepsStopping()` is `true` when the bridge started 5 times or more in 2 minutes.
 - `permissions` are the bridge's own. Never check a permission in your own process: your app's permissions aren't the bridge's.
 
@@ -121,7 +127,7 @@ if let message = reply.message {
 }
 ```
 
-For Full Disk Access, the bridge opens System Settings at Full Disk Access and shows its copy in Finder, so the person can turn it on or drag the copy into the list. A bridge run by launchd starts again on its own once it sees a new Full Disk Access or Reminders grant, since a running process can't use one. For the Notes shortcut, the bridge opens the shortcut in Shortcuts.
+For Full Disk Access, the bridge opens System Settings at Full Disk Access and shows its copy in Finder, so the person can turn it on or drag the copy into the list. A bridge run by launchd starts again on its own once it sees a new Full Disk Access or Reminders grant, since a running process can't use one. It checks soon after each request, then less and less often, and at least once an hour, so ask `.refresh` to have it check at once. For the Notes shortcut, the bridge opens the shortcut in Shortcuts.
 
 The reply carries the bridge's status, checked in a new process, so it shows a grant the person has just made. Ask `.refresh` when the person comes back from System Settings, and `.selfTest(_:)` to run a self-test. `ask(_:waitingUpTo:)` throws `BridgeRequestError.notRunning` at once when no bridge is running.
 

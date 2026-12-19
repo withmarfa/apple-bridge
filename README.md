@@ -27,11 +27,16 @@ The bridge is in early development and targets macOS 27 only.
 
 The bridge protects the owner's Apple data from other programs that can reach `127.0.0.1`.
 
-- **Another plugin's connector is the main threat.** Every Marfa connector on a Mac runs in the same connector host, and its sandbox lets a connector open TCP connections to `127.0.0.1`. It can't read files, read another connector's settings, or listen on a TCP port. So a connector can call the bridge, and the per-plugin key is what keeps it out: each key reaches only its own plugin's app, and the bridge refuses a request it can't verify.
+- **Another plugin's connector is the main threat.** Every Marfa connector on a Mac runs in the same connector host, and the host's sandbox lets every connector reach the bridge's port on `127.0.0.1`. The sandbox keeps a connector from your files, the bridge's folder included, from another connector's settings, and from listening on a TCP port. So a connector can call the bridge, and the per-plugin key is what keeps it out: each key reaches only its own plugin's app, and the bridge refuses a request it can't verify.
+- **The bridge's files are safe from connectors only while the host's sandbox is on.** On a Mac where the sandbox can't start, the host runs connectors without it, and Marfa shows the owner a warning. Then only Node's permission model keeps a connector from the bridge's folder, and it guards against a faulty connector, not a hostile one: a hostile connector could read the keys and every other file in the folder.
 - **A program that takes the port while the bridge is down** could answer in its place. The bridge signs every answer to a verified request with the same key, so a plugin can tell a real answer from a forged one. A forged refusal can only stop a plugin's runs, never feed it data.
 - **Web pages** are refused: the bridge refuses any request with an `Origin` header or with a `Host` header other than `127.0.0.1:<port>`.
 - **The key also sits on the Marfa server,** as a secret setting of the plugin, sealed by Marfa. Anyone who can read that secret can call the bridge as that plugin.
-- **The bridge doesn't protect against programs that run as the same macOS user** with access to its files. Such a program can read the keys in the bridge's folder, or read Apple's data the same way the bridge does.
+- **Any program that runs as you can use the permissions you gave the bridge.** Once the bridge holds Full Disk Access and Apple's permissions, and the programs you use don't, the bridge's keys and its copy are what such a program would reach for:
+  - It can read a plugin's key from `plugins.json`, or approve a plugin itself, and call the bridge as that plugin.
+  - It can start the bridge's copy, which then serves your bridge's folder with the bridge's permissions, and still needs a key from that folder. A release build of the bridge's helper ignores `APPLE_BRIDGE_HOME`, so it never serves another folder with its permissions.
+  - It can ask the running bridge for a permission, by leaving a request in `requests/`, and macOS then asks you in the bridge's name. Allow a request only when you asked for it yourself, from the app that carries the bridge or with `apple-bridge allow`.
+  - With Full Disk Access of its own, it can read Apple's data the same way the bridge does.
 
 The bridge reads Apple's databases read only. It writes to Reminders only through Apple's own frameworks, to Notes only through Notes' own Shortcuts actions and AppleScript, and to Music only through Music's scripting, never to a database. It logs no item's content and no key, and sends nothing anywhere.
 
@@ -50,6 +55,8 @@ The tests use synthetic databases in a temporary folder. They never read Apple's
 
 An app that carries the bridge turns it on, and the bridge then runs from its own copy as a service that starts at login. To carry the bridge in your app, see [Carry the Apple bridge in a Mac app](docs/carrying-the-bridge.md).
 
+The service runs for each person on the Mac who turns it on, but the port belongs to the Mac. With two people logged in, the second person's bridge finds the port in use and doesn't serve, and its status says so. To run a bridge for each, set another port for one of them with `apple-bridge port`, and store that port in their plugins' `apple_bridge_port` setting.
+
 For development, run the bridge in a terminal. It has the permissions of the terminal app, and keeps its files in `APPLE_BRIDGE_HOME`, apart from the bridge you use:
 
 ```sh
@@ -61,7 +68,7 @@ swift run apple-bridge serve
 
 The app that carries the bridge walks you through its permissions. From the command line, `apple-bridge allow` asks the running bridge for each one, so the permission goes to the bridge and not to your terminal:
 
-1. Run `apple-bridge allow full-disk-access`. System Settings opens at Full Disk Access, and Finder shows the bridge. Turn on Full Disk Access for Marfa Apple Bridge, or drag it into the list. A bridge that runs as a service starts again on its own to use it; stop and start one you run with `apple-bridge serve`.
+1. Run `apple-bridge allow full-disk-access`. System Settings opens at Full Disk Access, and Finder shows the bridge. Turn on Full Disk Access for Marfa Apple Bridge, or drag it into the list. A bridge that runs as a service checks for the grant soon after you ask, then less often, and at least once an hour, and starts again on its own once it sees it. To use the grant at once, run `apple-bridge service restart`. Stop and start a bridge you run with `apple-bridge serve`.
 1. To let the bridge write to Reminders, run `apple-bridge allow reminders`, and allow it when macOS asks. Reads need only Full Disk Access.
 1. To let the bridge write to Notes:
    1. Run `apple-bridge allow notes-shortcut`. Shortcuts opens the shortcut "Apple Bridge Notes 1"; add it. Creates and changes to a note's text, checklist items, tags and pins run through it.
@@ -106,6 +113,26 @@ The bridge refuses the plugin's next request. To stop Marfa from trying, clear t
 marfa plugins secret apple-reminders apple_bridge_key --clear
 ```
 
+## Remove the bridge
+
+Deleting the app that carries the bridge leaves the bridge running from its own copy. To remove the bridge:
+
+1. Run the copy's `uninstall` command by its full path:
+
+   ```sh
+   ~/Library/Application\ Support/WithMarfa/Apple\ Bridge/Marfa\ Apple\ Bridge.app/Contents/MacOS/apple-bridge uninstall
+   ```
+
+   It stops the bridge and keeps it from starting at login, asks macOS to forget the permissions it gave the bridge, and removes the copy and the `~/.local/bin/apple-bridge` link.
+
+   To stop the bridge without the command line, open System Settings > General > Login Items, and turn off Marfa Apple Bridge under Background App Activity. The copy stays until you run `uninstall`.
+1. Open System Settings > Privacy & Security > Full Disk Access. If it still lists Marfa Apple Bridge, remove it there.
+1. To remove the approvals and their keys, delete the folder `~/Library/Application Support/WithMarfa/Apple Bridge`. Then clear each plugin's key in Marfa:
+
+   ```sh
+   marfa plugins secret apple-reminders apple_bridge_key --clear
+   ```
+
 ## Command-line reference
 
 | Command | What it does |
@@ -130,10 +157,10 @@ marfa plugins secret apple-reminders apple_bridge_key --clear
 | `apple-bridge test reminders` | Asks the running bridge to test every Reminders write in two lists of its own, named "Apple Bridge self-test", which it deletes after. Prints each check, and exits 1 if one fails. Their reminders stay in Recently Deleted until Reminders removes them. |
 | `apple-bridge test notes` | Asks the running bridge to test every Notes write in two folders of its own, whose names start with "Apple Bridge self-test", which it deletes after. Prints each check, and exits 1 if one fails. Their notes stay in Recently Deleted until Notes removes them. |
 | `apple-bridge test music` | Asks the running bridge to test every Music write on a folder and playlists of its own, whose names start with "Apple Bridge self-test", which it deletes after. It also changes one song's rating and sets it back. Prints each check, and exits 1 if one fails. |
-| `apple-bridge service on` | Runs the bridge from its own copy as a service that starts at login. Only the bridge's helper app runs as a service. Add `--replace` to take over from another app's bridge. |
+| `apple-bridge service on` | Runs the bridge from its own copy as a service that starts at login. Only the bridge's helper app runs as a service. Add `--replace` to take over from another app's bridge, or to replace a newer build of the bridge with this one. |
 | `apple-bridge service off` | Stops the service and keeps it from starting at login. The copy stays. |
 | `apple-bridge service restart` | Starts the service again. |
-| `apple-bridge uninstall` | Turns the service off, and removes the bridge's copy and the `~/.local/bin/apple-bridge` link to it. Approvals and settings stay. |
+| `apple-bridge uninstall` | Turns the service off, asks macOS to forget the bridge's permissions, and removes the bridge's copy and the `~/.local/bin/apple-bridge` link to it. Approvals and settings stay. |
 | `apple-bridge serve` | Runs the bridge in the terminal, until you press Control-C. It has the permissions of the terminal app. |
 | `apple-bridge help` | Prints the usage. |
 
@@ -157,9 +184,9 @@ The bridge keeps its files in `~/Library/Application Support/WithMarfa/Apple Bri
 | `requests/`, `replies/` | Requests from the tool or the app that carries the bridge, such as for a permission or a self-test, and the bridge's replies. Each is removed once read. A request no bridge took within 2 minutes, and a reply no one read within 15 minutes, is removed. |
 | `Marfa Apple Bridge.app` | The copy of the bridge that runs as a service. |
 
-The tool and the bridge write these files atomically. They refuse to overwrite `plugins.json`, `bridge.json`, `limits.json` or `journal.json` when they can't read it, so a hand-edited mistake is never lost, and a write that needs `limits.json` or `journal.json` is refused until it's fixed.
+The tool and the bridge write these files atomically. They refuse to overwrite `plugins.json`, `limits.json` or `journal.json` when they can't read it, so a hand-edited mistake is never lost, and a write that needs `limits.json` or `journal.json` is refused until it's fixed. A bridge that runs as a service and can't read `bridge.json` doesn't serve, and says why in its status; setting the port replaces the file, and the bridge then serves.
 
-To use another folder, such as for tests, set `APPLE_BRIDGE_HOME` to its path.
+To use another folder, such as for tests, set `APPLE_BRIDGE_HOME` to its path. A release build of the bridge's helper app ignores it and always uses `~/Library/Application Support/WithMarfa/Apple Bridge/`, so only `swift run apple-bridge` or a debug build of the helper uses another folder.
 
 ## Change the Notes shortcut
 

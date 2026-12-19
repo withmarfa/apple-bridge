@@ -6,8 +6,8 @@ import ServiceManagement
 
 /// The per-user launchd job that runs the bridge from a copy of its helper app in the bridge's home.
 ///
-/// macOS credits a permission to the outermost app around a program, so the copy, outside the app that carries it,
-/// holds its own permissions, and it keeps running when that app quits.
+/// macOS credits a helper nested in an app, run by launchd, to that app, so the copy, outside the app that carries
+/// it, holds its own permissions, and it keeps running when that app quits.
 public struct BridgeService: Sendable {
     public static let label = "so.marfa.apple-bridge"
 
