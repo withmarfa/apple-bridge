@@ -245,7 +245,10 @@ import Testing
         var configuration = configuration(port: holder.port)
         configuration.portRetryInterval = .milliseconds(100)
         let server = BridgeServer(configuration: configuration) { continuation.yield($0) }
-        let running = Task { try await server.run() }
+        let running = Task {
+            defer { continuation.finish() }
+            try await server.run()
+        }
         var seen: [BridgeServer.State] = []
         for await state in states {
             seen.append(state)

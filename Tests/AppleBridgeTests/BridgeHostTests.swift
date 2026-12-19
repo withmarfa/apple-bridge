@@ -72,6 +72,17 @@ final class FakeHost: Sendable {
         Task { try await host.run() }
     }
 
+    // A host that wrongly keeps running would serve until stopped, so it is stopped after 10 seconds.
+    private func outcome(of host: BridgeHost) async throws -> BridgeHost.Outcome {
+        let running = start(host)
+        let limit = Task {
+            try await Task.sleep(for: .seconds(10))
+            running.cancel()
+        }
+        defer { limit.cancel() }
+        return try await running.value
+    }
+
     // The status once `ready` holds for it, waiting up to 10 seconds.
     private func status(where ready: (BridgeStatus) -> Bool) async throws -> BridgeStatus {
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
@@ -165,9 +176,7 @@ final class FakeHost: Sendable {
             $0.startedByLaunchd = true
         }
 
-        let outcome = try await host().run()
-
-        #expect(outcome == .restart)
+        #expect(try await outcome(of: host()) == .restart)
         #expect(BridgeStatus.read(home: home)?.permissions[.remindersFullAccess] == .granted)
     }
 
@@ -203,7 +212,7 @@ final class FakeHost: Sendable {
         let first = start(host())
         _ = try await serving()
 
-        await #expect(throws: BridgeHost.Refusal.anotherRunning) { try await host().run() }
+        await #expect(throws: BridgeHost.Refusal.anotherRunning) { try await outcome(of: host()) }
 
         first.cancel()
         #expect(try await first.value == .stopped)
@@ -247,7 +256,7 @@ final class FakeHost: Sendable {
         let elsewhere = try temporary.folder("Elsewhere")
         try FileManager.default.createSymbolicLink(at: home.folder, withDestinationURL: elsewhere)
 
-        await #expect(throws: BridgeHost.Refusal.self) { try await host().run() }
+        await #expect(throws: BridgeHost.Refusal.self) { try await outcome(of: host()) }
 
         #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
     }
