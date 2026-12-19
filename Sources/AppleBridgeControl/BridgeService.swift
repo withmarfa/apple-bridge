@@ -181,6 +181,7 @@ public struct BridgeService: Sendable {
         -> Bool
     {
         guard let source = program.bundle else { throw .notAnApp }
+        removeTemporaries()
         let installed = home.installedProgram
         let wanted: Data
         switch system.checkCode(source) {
@@ -191,7 +192,6 @@ public struct BridgeService: Sendable {
         let exists = FileManager.default.fileExists(atPath: installed.path)
         if exists, system.checkCode(installed) == .valid(cdhash: wanted) { return false }
         try prepareHome()
-        removeTemporaries()
         let copy = home.folder.appending(
             path: "\(Self.temporaryPrefix)\(UUID().uuidString).app", directoryHint: .isDirectory)
         guard copyfile(source.path, copy.path, nil, copyfile_flags_t(COPYFILE_CLONE | COPYFILE_RECURSIVE)) == 0 else {
