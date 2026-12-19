@@ -94,7 +94,7 @@ public struct BridgeService: Sendable {
                 let copy = home.installedProgram
                 if linkTarget(system.commandLink) == executable(in: copy) { unlink(system.commandLink.path) }
                 removeTemporaries()
-                // tccutil finds the identifier through Launch Services, which forgets it once the copy is gone.
+                // tccutil finds the identifier through Launch Services, which loses it with the copy (macOS 27.2).
                 if let identifier = BridgeProgram(helperAt: copy)?.bundleIdentifier,
                     another?.bundleIdentifier != identifier
                 {

@@ -56,9 +56,9 @@ struct BridgeTool: Sendable {
     var serviceSystem = ServiceSystem.live
     var program = BridgeProgram.running()
     #if DEBUG
-        var debugBuild = true
+    var debugBuild = true
     #else
-        var debugBuild = false
+    var debugBuild = false
     #endif
 
     // A release build of the helper app holds the person's permissions, so it lends them to no other folder.
@@ -513,7 +513,10 @@ struct BridgeTool: Sendable {
     private func uninstall() async -> Exit {
         do {
             try await service.uninstall()
-            errors("The bridge is off and its copy is gone. Approvals and settings stay in \(home.folder.path).\n")
+            errors(
+                "The bridge is off, its copy is gone, and macOS was asked to forget its permissions. If System "
+                    + "Settings > Privacy & Security > Full Disk Access still lists the bridge, remove it there. "
+                    + "Approvals and settings stay in \(home.folder.path).\n")
             return .success
         } catch {
             errors("apple-bridge: \(describe(error))\n")
