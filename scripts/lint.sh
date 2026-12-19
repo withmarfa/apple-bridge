@@ -30,6 +30,5 @@ case "${1:-}" in
 esac
 
 paths=(Package.swift Sources Tests)
-[[ -d App/Sources ]] && paths+=(App/Sources)
 
 swift format lint --strict --configuration "${configuration}" -r "${paths[@]}"

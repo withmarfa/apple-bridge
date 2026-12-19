@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import CryptoKit
 import Foundation
 import Synchronization
@@ -83,8 +84,7 @@ public struct MusicAccess: Sendable {
         }
     }
 
-    // A queue of its own: with `nil`, nothing arrives in a process whose main thread runs no run loop, as
-    // `apple-bridge serve`'s doesn't (macOS 27).
+    // A queue of its own: with `nil`, nothing arrives in a process whose main thread runs no run loop (macOS 27).
     private static func systemObserve(_ changed: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
         let observer = Observer(
             DistributedNotificationCenter.default().addObserver(

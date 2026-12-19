@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 import Synchronization
 
@@ -210,23 +211,7 @@ final class MusicDroppedChanges: Sendable {
     }
 }
 
-/// The largest Music library the bridge has read since the owner last accepted its size.
-///
-/// A read or a write that finds far fewer songs, as when Music is signed out of iCloud Music Library, is refused with
-/// `music_library_shrank`. Only `apple-bridge accept music` lowers it.
-public struct MusicBaseline: Sendable, Codable, Equatable {
-    var songs: Int
-    // Songs in the library that iCloud holds.
-    var cloud: Int
-
-    static let minimumDrop = 500
-    static let cloudStatuses: Set<String> = ["matched", "purchased", "subscription", "uploaded"]
-
-    init(songs: Int, cloud: Int) {
-        self.songs = songs
-        self.cloud = cloud
-    }
-
+extension MusicBaseline {
     init(_ library: MusicLibrary) {
         let held = library.songs.filter(\.inLibrary)
         self.init(songs: held.count, cloud: held.count { $0.cloudStatus.map(Self.cloudStatuses.contains) == true })
@@ -236,31 +221,6 @@ public struct MusicBaseline: Sendable, Codable, Equatable {
     static func songs(in catalog: MusicCatalog) -> Int {
         let songs = Set(catalog.items.lazy.filter { $0.kind != nil }.map(\.id))
         return catalog.library.count(where: songs.contains)
-    }
-
-    func shrank(to now: MusicBaseline) -> Bool {
-        Self.fell(songs, now.songs) || Self.fell(cloud, now.cloud)
-    }
-
-    func shrank(toSongs now: Int) -> Bool {
-        Self.fell(songs, now)
-    }
-
-    func raised(to now: MusicBaseline) -> MusicBaseline {
-        MusicBaseline(songs: max(songs, now.songs), cloud: max(cloud, now.cloud))
-    }
-
-    private static func fell(_ before: Int, _ after: Int) -> Bool {
-        after * 2 < before && before - after >= minimumDrop
-    }
-
-    /// Takes the library as the next read finds it as its size, after songs were removed on purpose.
-    public static func forget(in home: BridgeHome) throws {
-        try home.withLock {
-            guard unlink(home.musicBaselineFile.path) == 0 || errno == ENOENT else {
-                throw BridgeFileError.system("unlink", home.musicBaselineFile.path, errno)
-            }
-        }
     }
 }
 

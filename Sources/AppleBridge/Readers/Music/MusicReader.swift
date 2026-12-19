@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 // Sends Music a script only while it's open and the bridge may control it, so no read or write raises a prompt.
@@ -71,7 +72,7 @@ extension AvailabilityMessages {
         let how =
             state == .denied
             ? "Turn on Music under \(programName) in System Settings > Privacy & Security > Automation."
-            : "Allow it with Allow Control of Music in the bridge's menu."
+            : "Allow it in the app that runs the bridge, or run apple-bridge allow music."
         return Unavailable(.musicAutomation, message: "The bridge needs permission to control Music. \(how)")
     }
 

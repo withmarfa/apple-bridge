@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Synchronization
 
 // The nonces of verified requests whose timestamps are still inside the window, kept per plugin so

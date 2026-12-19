@@ -4,7 +4,6 @@
 xcuserdata/
 DerivedData/
 .swiftpm/
-/App/*.xcodeproj
 .netrc
 
 # Claude Code local-only (do not commit)

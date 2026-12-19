@@ -1,9 +1,9 @@
+import AppleBridgeControl
 import Darwin
 import Foundation
 import Testing
 
 @testable import AppleBridge
-@testable import AppleBridgeCLI
 
 @Suite struct WriteFilesTests {
     let temporary: TemporaryFolder
@@ -158,20 +158,5 @@ import Testing
         try home.writeAtomically(
             Data(#"{"limits":{"apple-reminders":["DefaultFolder-CloudKit"]}}"#.utf8), to: home.limitsFile)
         #expect(throws: (any Error).self) { try WriteLimits(home: home).lists(for: .appleReminders) }
-    }
-
-    @Test func theSelfTestRequestIsTakenOnceAndItsReportFound() throws {
-        let request = try SelfTestFiles.ask(home: home, app: .notes)
-        #expect(mode(home.selfTestRequestFile) == 0o600)
-        let taken = SelfTestFiles.take(home: home)
-        #expect(taken?.request == request)
-        #expect(taken?.app == .notes)
-        #expect(SelfTestFiles.take(home: home) == nil)
-        let report = SelfTestReport(
-            request: request, passed: true, checks: [.init(name: "Create a list", passed: true, detail: "")],
-            system: "macOS 27.0.1", finishedAt: Date(timeIntervalSince1970: 1_800_000_000))
-        try SelfTestFiles.write(report, home: home)
-        #expect(SelfTestFiles.report(home: home, request: request) == report)
-        #expect(SelfTestFiles.report(home: home, request: "another") == nil)
     }
 }

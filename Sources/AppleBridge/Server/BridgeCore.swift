@@ -1,4 +1,6 @@
+import AppleBridgeControl
 import Foundation
+import Synchronization
 
 struct BridgeAnswer: Sendable, Equatable {
     let status: Int
@@ -79,6 +81,7 @@ final class BridgeCore: Sendable {
     let music: MusicDoor?
     let messages: AvailabilityMessages
     let now: @Sendable () -> Date
+    private let lastUsed = Mutex<[BridgePlugin: Date]>([:])
 
     init(
         approvals: Approvals, reminders: RemindersReader, notes: NotesReader, voiceMemos: VoiceMemosReader,
@@ -105,6 +108,15 @@ final class BridgeCore: Sendable {
         self.now = now
     }
 
+    static let appOpenAfterUse: TimeInterval = 24 * 60 * 60
+
+    func keepsAppOpen(for plugin: BridgePlugin) -> Bool {
+        guard case .success(let approved) = approvals.current(), approved[plugin] != nil,
+            let used = lastUsed.withLock({ $0[plugin] })
+        else { return false }
+        return now().timeIntervalSince(used) < Self.appOpenAfterUse
+    }
+
     func answer(method: String, target: String, authorization: [String], body: Data) async -> BridgeAnswer {
         let path = String(target.prefix { $0 != "?" })
         if path == "/v1/hello" {
@@ -121,6 +133,7 @@ final class BridgeCore: Sendable {
         case .refused(let answer): return answer
         case .verified(let verified): caller = verified
         }
+        if Route.matching(path: path) != .status { lastUsed.withLock { $0[caller.plugin] = now() } }
 
         // `/v1/reminders/lists` is a read with GET and a write with POST.
         if let write = WriteRoute.matching(path: path), method == WriteRoute.method || Route.matching(path: path) == nil

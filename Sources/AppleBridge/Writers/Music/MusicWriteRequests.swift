@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 enum MusicWriteCommand: Sendable, Equatable {
@@ -48,8 +49,8 @@ enum MusicRoute: Sendable, Equatable {
         case 1 where parts[0] == "library": return .library
         case 1 where parts[0] == "revision": return .revision
         case 1 where parts[0] == "playlists": return .create
-        case 2 where parts[0] == "artwork" && MusicCatalog.isIdentifier(parts[1]): return .artwork(parts[1])
-        case 3 where MusicCatalog.isIdentifier(parts[1]):
+        case 2 where parts[0] == "artwork" && MusicIdentifier.isValid(parts[1]): return .artwork(parts[1])
+        case 3 where MusicIdentifier.isValid(parts[1]):
             switch (parts[0], parts[2]) {
             case ("playlists", "change"): return .change(parts[1])
             case ("playlists", "delete"): return .delete(parts[1])
@@ -118,7 +119,7 @@ enum MusicRoute: Sendable, Equatable {
 
     private static func identifier(_ text: String?, _ name: String) throws(InvalidRequest) -> String? {
         guard let text else { return nil }
-        guard MusicCatalog.isIdentifier(text) else {
+        guard MusicIdentifier.isValid(text) else {
             throw InvalidRequest("\(name) must be a persistent ID, as the library serves it.")
         }
         return text
@@ -129,7 +130,7 @@ enum MusicRoute: Sendable, Equatable {
     }
 
     private static func identifiers(_ list: [String], _ name: String) throws(InvalidRequest) -> [String] {
-        guard list.allSatisfy(MusicCatalog.isIdentifier) else {
+        guard list.allSatisfy(MusicIdentifier.isValid) else {
             throw InvalidRequest("\(name) must hold persistent IDs, as the library serves them.")
         }
         guard Set(list).count == list.count else { throw InvalidRequest("\(name) names a song more than once.") }

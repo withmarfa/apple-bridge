@@ -57,7 +57,7 @@ final class WriteGate: CapabilityGate {
         if let message = probeMessage(action) { return message }
         guard off.withLock({ $0.contains(action) }) else { return nil }
         return "The bridge stopped \(action.doing), because a change it made didn't show in Reminders. To turn it "
-            + "on again, run apple-bridge test reminders, or quit and reopen the bridge."
+            + "on again, run apple-bridge test reminders, or restart the bridge."
     }
 
     func turnOff(_ action: PrivateAction) {

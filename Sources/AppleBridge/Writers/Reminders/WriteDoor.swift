@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 final class WriteDoor: Sendable {

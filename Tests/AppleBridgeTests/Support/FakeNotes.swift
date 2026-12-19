@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 import Synchronization
 
@@ -27,7 +28,7 @@ final class FakeNotes: @unchecked Sendable {
     private(set) var models: [Int64: Model] = [:]
     private var folders: [String: Int64] = [:]
 
-    var installed: Set<String>? = [NotesShortcut.name]
+    var installed: Set<String>? = [BridgePermission.notesShortcutName]
     var running = true
     // When the running Notes started; `nil` is a Notes whose start time the bridge can't tell.
     var startedAt: Date?
@@ -134,7 +135,7 @@ final class FakeNotes: @unchecked Sendable {
     // `.unknown` runs the shortcut, as when `open` timed out after Shortcuts started it.
     private func runShortcut(_ name: String, _ input: String) -> ShortcutStart {
         guard shortcutStart != .refused else { return .refused }
-        guard name == NotesShortcut.name,
+        guard name == BridgePermission.notesShortcutName,
             let object = try? JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: String]
         else { return shortcutStart }
         shortcutRuns.append(object)

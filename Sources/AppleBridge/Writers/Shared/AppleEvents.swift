@@ -1,16 +1,8 @@
 import AppKit
+import AppleBridgeControl
 import CoreServices
 import Foundation
 import Synchronization
-
-/// Whether the bridge may send Apple events to an app.
-public enum AutomationAccess: String, Sendable, Codable {
-    case granted
-    case denied
-    case notDetermined
-    /// The app isn't running, so macOS can't tell.
-    case unknown
-}
 
 enum ScriptOutcome: Sendable, Equatable {
     case finished(String)
@@ -41,8 +33,8 @@ enum AppleEvents {
     }
 
     // When each copy of the app this user runs started, by process ID. Read from the process table: on macOS 27,
-    // NSRunningApplication's list goes empty in a process whose main run loop doesn't run, such as
-    // `apple-bridge serve`, once it has started a child process.
+    // NSRunningApplication's list goes empty in a process whose main run loop doesn't run, once it has started a
+    // child process.
     static func processes(of bundleIdentifier: String) -> [pid_t: Date] {
         guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier),
             let executable = Bundle(url: app)?.executableURL?.resolvingSymlinksInPath().path

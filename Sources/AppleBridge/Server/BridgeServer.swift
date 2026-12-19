@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -18,9 +19,13 @@ public struct BridgeConfiguration: Sendable {
     public var remindersStores: URL
     public var notesFolder: URL
     public var voiceMemosFolder: URL
-    /// The program that holds the permissions, as messages name it, such as "Apple Bridge WithMarfa (Dev)".
+    /// The program that holds the permissions, as messages name it, such as "Marfa Apple Bridge".
     public var programName: String
     public var maximumConnections = 32
+    public var portRetryInterval: Duration = .seconds(30)
+    /// How often the bridge rewrites its status, and how soon after a request it checks its permissions in a
+    /// new process; each check after that waits twice as long, up to 360 times this.
+    public var checkInterval: Duration = .seconds(10)
     public var requestTimeout: Duration = .seconds(10)
     public var storeBusyTimeout: Duration = .seconds(2)
     /// How the bridge reaches Notes to write to it; `nil` turns Notes writes off.
@@ -47,8 +52,8 @@ public struct BridgeConfiguration: Sendable {
 
 /// The bridge's HTTP server, on 127.0.0.1 only.
 ///
-/// A port another program holds is reported as ``State/portInUse(_:)``; the bridge never moves to
-/// another port on its own.
+/// A port another program holds is reported as ``State/portInUse(_:)`` and tried again every
+/// ``BridgeConfiguration/portRetryInterval``; the bridge never moves to another port on its own.
 public final class BridgeServer: Sendable {
     public enum State: Sendable, Equatable {
         case starting
@@ -120,10 +125,89 @@ public final class BridgeServer: Sendable {
         await core.status(for: app)
     }
 
+    /// The self-test of every change the bridge makes to `app`, in lists or folders of its own.
+    public func selfTest(_ app: BridgedApp, request: String) async -> SelfTestReport {
+        let ran: SelfTestReport? =
+            switch app {
+            case .reminders: await core.writes?.selfTest(request: request)
+            case .notes: await core.notesWrites?.selfTest(request: request)
+            case .music: await core.music?.selfTest(request: request)
+            case .voiceMemos: nil
+            }
+        return ran
+            ?? SelfTestReport(
+                request: request, passed: false,
+                checks: [.init(name: "Writes", passed: false, detail: core.messages.notWriting(app).message)],
+                system: AvailabilityMessages.systemVersion, finishedAt: Date())
+    }
+
     /// Serves until the task is cancelled.
     public func run() async throws {
         let core = self.core
         core.notesLibrary.warm()
+        let notesOpen = Task {
+            guard let notesWrites = core.notesWrites else { return }
+            while !Task.isCancelled {
+                if core.keepsAppOpen(for: .appleNotes) {
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global(qos: .utility).async {
+                            notesWrites.keepNotesRunning()
+                            continuation.resume()
+                        }
+                    }
+                }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        defer { notesOpen.cancel() }
+        let stopObserving = core.music.map { music in
+            music.recover()
+            return music.access.observe { music.service.libraryChanged() }
+        }
+        defer { stopObserving?() }
+        let musicOpen = Task {
+            guard let music = core.music else { return }
+            while !Task.isCancelled {
+                if core.keepsAppOpen(for: .appleMusic) {
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global(qos: .utility).async {
+                            music.keepMusicRunning()
+                            continuation.resume()
+                        }
+                    }
+                }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        defer { musicOpen.cancel() }
+        while true {
+            let group = serviceGroup()
+            do {
+                try await withTaskCancellationHandler {
+                    try await group.run()
+                } onCancel: {
+                    Task { await group.triggerGracefulShutdown() }
+                }
+                setState(.stopped)
+                return
+            } catch let error as IOError where error.errnoCode == EADDRINUSE {
+                Log.server.error("Port \(self.configuration.port) is in use by another program")
+                setState(.portInUse(configuration.port))
+            } catch {
+                Log.server.error("The server stopped: \(String(describing: error), privacy: .public)")
+                setState(.failed(String(describing: error)))
+                throw error
+            }
+            do {
+                try await Task.sleep(for: configuration.portRetryInterval)
+            } catch {
+                setState(.stopped)
+                return
+            }
+        }
+    }
+
+    private func serviceGroup() -> ServiceGroup {
         let expectedHost: @Sendable () -> String? = { [self] in
             guard case .running(let port) = state else { return nil }
             return "127.0.0.1:\(port)"
@@ -133,7 +217,6 @@ public final class BridgeServer: Sendable {
                 + configuration.requestTimeout.components.attoseconds / 1_000_000_000)
         var logger = Logger(label: Log.subsystem)
         logger.logLevel = .critical
-
         let application = Application(
             responder: BridgeResponder(core: core),
             server: HTTPServerBuilder { responder in
@@ -153,84 +236,7 @@ public final class BridgeServer: Sendable {
             },
             logger: logger
         )
-        let group = ServiceGroup(services: [application], gracefulShutdownSignals: [], logger: logger)
-        let selfTests = Task { [home = configuration.home, messages = core.messages] in
-            while !Task.isCancelled {
-                if let (request, app) = SelfTestFiles.take(home: home) {
-                    let ran: SelfTestReport? =
-                        switch app {
-                        case .reminders: await core.writes?.selfTest(request: request)
-                        case .notes: await core.notesWrites?.selfTest(request: request)
-                        case .music: await core.music?.selfTest(request: request)
-                        case .voiceMemos: nil
-                        }
-                    let report =
-                        ran
-                        ?? SelfTestReport(
-                            request: request, passed: false,
-                            checks: [.init(name: "Writes", passed: false, detail: messages.notWriting(app).message)],
-                            system: AvailabilityMessages.systemVersion, finishedAt: Date())
-                    do {
-                        try SelfTestFiles.write(report, home: home)
-                    } catch {
-                        Log.writes.error("The self-test report could not be written")
-                    }
-                }
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
-        defer { selfTests.cancel() }
-        let notesOpen = Task { [approvals = core.approvals, notesWrites = core.notesWrites] in
-            guard let notesWrites else { return }
-            while !Task.isCancelled {
-                if case .success(let approved) = approvals.current(), approved[.appleNotes] != nil {
-                    await withCheckedContinuation { continuation in
-                        DispatchQueue.global(qos: .utility).async {
-                            notesWrites.keepNotesRunning()
-                            continuation.resume()
-                        }
-                    }
-                }
-                try? await Task.sleep(for: .seconds(60))
-            }
-        }
-        defer { notesOpen.cancel() }
-        let stopObserving = core.music.map { music in
-            music.recover()
-            return music.access.observe { music.service.libraryChanged() }
-        }
-        defer { stopObserving?() }
-        let musicOpen = Task { [approvals = core.approvals, music = core.music] in
-            guard let music else { return }
-            while !Task.isCancelled {
-                if case .success(let approved) = approvals.current(), approved[.appleMusic] != nil {
-                    await withCheckedContinuation { continuation in
-                        DispatchQueue.global(qos: .utility).async {
-                            music.keepMusicRunning()
-                            continuation.resume()
-                        }
-                    }
-                }
-                try? await Task.sleep(for: .seconds(60))
-            }
-        }
-        defer { musicOpen.cancel() }
-        do {
-            try await withTaskCancellationHandler {
-                try await group.run()
-            } onCancel: {
-                Task { await group.triggerGracefulShutdown() }
-            }
-            setState(.stopped)
-        } catch let error as IOError where error.errnoCode == EADDRINUSE {
-            Log.server.error("Port \(self.configuration.port) is in use by another program")
-            setState(.portInUse(configuration.port))
-            throw error
-        } catch {
-            Log.server.error("The server stopped: \(String(describing: error), privacy: .public)")
-            setState(.failed(String(describing: error)))
-            throw error
-        }
+        return ServiceGroup(services: [application], gracefulShutdownSignals: [], logger: logger)
     }
 
     private func setState(_ state: State) {

@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 import Synchronization
 
@@ -226,7 +227,7 @@ struct NotesWriteEngine: Sendable {
             throw Stop(.notesOutcomeUnknown)
         }
         recordSaved(request, served.note.id)
-        record.recordRun(NotesShortcut.name)
+        record.recordRun(BridgePermission.notesShortcutName)
         Log.writes.info("Created a note")
         return .ok(["id": .string(served.note.id), "made": "new", "note": answer(served)])
     }
@@ -371,7 +372,7 @@ struct NotesWriteEngine: Sendable {
             Log.writes.error("A write through the Notes shortcut didn't show in Notes in time")
             throw Stop(.notesOutcomeUnknown)
         }
-        record.recordRun(NotesShortcut.name)
+        record.recordRun(BridgePermission.notesShortcutName)
         return after
     }
 
@@ -399,7 +400,7 @@ struct NotesWriteEngine: Sendable {
 
     // `ifUnknown` runs when the shortcut may have run, before the bridge answers.
     private func runShortcut(_ input: String, ifUnknown: () -> Void = {}) throws(Stop) {
-        switch system.runShortcut(NotesShortcut.name, input) {
+        switch system.runShortcut(BridgePermission.notesShortcutName, input) {
         case .started:
             return
         case .refused:
@@ -597,8 +598,8 @@ struct NotesWriteEngine: Sendable {
         guard let installed = system.installedShortcuts() else {
             throw Stop(.unavailable(messages.writeFailed("The bridge couldn't ask Shortcuts for its shortcuts.")))
         }
-        guard installed.contains(NotesShortcut.name) else {
-            throw Stop(.unavailable(messages.shortcutMissing(NotesShortcut.name)))
+        guard installed.contains(BridgePermission.notesShortcutName) else {
+            throw Stop(.unavailable(messages.shortcutMissing(BridgePermission.notesShortcutName)))
         }
         try notesRunning()
         guard notesWarmUp() == 0 else { throw Stop(.unavailable(messages.notesWarmingUp())) }

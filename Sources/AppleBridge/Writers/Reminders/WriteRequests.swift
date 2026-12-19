@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 enum Edit<Value: Sendable & Equatable>: Sendable, Equatable {
@@ -92,14 +93,6 @@ enum WriteRoute: Sendable, Equatable {
         default:
             return nil
         }
-    }
-}
-
-enum Identifier {
-    // An uppercase UUID, the one spelling the bridge serves.
-    static func isValid(_ text: String) -> Bool {
-        guard text.utf8.count == 36, let uuid = UUID(uuidString: text) else { return false }
-        return uuid.uuidString == text
     }
 }
 

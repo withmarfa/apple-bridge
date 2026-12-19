@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 enum Refusal: String, Sendable, Equatable {
@@ -265,7 +266,8 @@ extension AvailabilityMessages {
         Unavailable(
             .shortcutMissing,
             message: "The bridge writes to Notes through the shortcut \"\(name)\", which Shortcuts doesn't have. "
-                + "Add it with Add Notes Shortcut in the bridge's menu. Nothing was written.")
+                + "Add it in the app that runs the bridge, or run apple-bridge allow notes-shortcut. Nothing was "
+                + "written.")
     }
 
     func notesStarting() -> Unavailable {
@@ -293,7 +295,7 @@ extension AvailabilityMessages {
         let how =
             state == .denied
             ? "Turn on Notes under \(programName) in System Settings > Privacy & Security > Automation."
-            : "Allow it with Allow Control of Notes in the bridge's menu."
+            : "Allow it in the app that runs the bridge, or run apple-bridge allow notes."
         return Unavailable(
             .notesAutomation,
             message: "The bridge needs permission to control Notes to move, delete or restore a note. \(how) "

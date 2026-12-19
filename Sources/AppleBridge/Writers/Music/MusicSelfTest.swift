@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 // Runs every Music write through the engine's checks on a playlist and a folder the test makes, and deletes them
@@ -60,7 +61,7 @@ struct MusicSelfTest {
         guard
             case .finished(let id) = access.runScript(
                 MusicScripts.makeFolder, [name("folder")], MusicScripts.writeTimeout),
-            MusicCatalog.isIdentifier(id)
+            MusicIdentifier.isValid(id)
         else {
             record("Make a folder", false, "")
             return nil
@@ -210,7 +211,7 @@ struct MusicSelfTest {
             case .finished(let text) = access.runScript(MusicScripts.playlistsNamed, [prefix], MusicScripts.readTimeout)
         else { return nil }
         let ids = text.split(whereSeparator: \.isNewline).map(String.init)
-        return ids.allSatisfy(MusicCatalog.isIdentifier) ? ids : nil
+        return ids.allSatisfy(MusicIdentifier.isValid) ? ids : nil
     }
 
     // MARK: Helpers

@@ -1,9 +1,9 @@
+import AppleBridgeControl
 import Foundation
 import Synchronization
 import Testing
 
 @testable import AppleBridge
-@testable import AppleBridgeCLI
 
 final class Captured: Sendable {
     private let state = Mutex<(output: String, errors: String)>(("", ""))
@@ -11,11 +11,16 @@ final class Captured: Sendable {
     var output: String { state.withLock { $0.output } }
     var errors: String { state.withLock { $0.errors } }
 
-    func tool(home: URL) -> BridgeTool {
-        BridgeTool(
+    // Reaches neither launchd nor the Mac's permissions.
+    func tool(home: URL, launchd: FakeLaunchd? = nil) -> BridgeTool {
+        var tool = BridgeTool(
             environment: [BridgeHome.environmentVariable: home.path],
             output: { text in self.state.withLock { $0.output += text } },
             errors: { text in self.state.withLock { $0.errors += text } })
+        let launchd = launchd ?? FakeLaunchd(home: BridgeHome(folder: home), root: home.deletingLastPathComponent())
+        tool.serviceSystem = launchd.system
+        tool.host = FakeHost().system
+        return tool
     }
 }
 
@@ -28,9 +33,9 @@ final class Captured: Sendable {
         home = temporary.url.appending(path: "Home", directoryHint: .isDirectory)
     }
 
-    private func run(_ arguments: String...) async -> (BridgeTool.Exit, Captured) {
+    private func run(_ arguments: String..., launchd: FakeLaunchd? = nil) async -> (BridgeTool.Exit, Captured) {
         let captured = Captured()
-        let exit = await captured.tool(home: home).run(arguments)
+        let exit = await captured.tool(home: home, launchd: launchd).run(arguments)
         return (exit, captured)
     }
 
@@ -141,7 +146,7 @@ final class Captured: Sendable {
         #expect(captured.output.contains("Folder: \(home.path)"))
         #expect(captured.output.contains("Port: \(port)"))
         #expect(captured.output.contains("Approved plugins: apple-reminders"))
-        #expect(captured.output.contains("Bridge: not running on 127.0.0.1:\(port)"))
+        #expect(captured.output.contains("Bridge: not running\n"))
     }
 
     @Test func statusAsksARunningBridge() async throws {
@@ -149,19 +154,142 @@ final class Captured: Sendable {
         let store = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")
         try store.account()
         _ = await run("approve", "apple-reminders")
-        let bridge = try await RunningBridge.start(
-            BridgeConfiguration(
+        let host = BridgeHost(
+            configuration: BridgeConfiguration(
                 home: BridgeHome(folder: home), port: 0, programName: "Test Bridge", remindersStores: stores,
-                notesFolder: stores.appending(path: "No Notes", directoryHint: .isDirectory)))
-        _ = await run("port", "\(bridge.port)")
+                notesFolder: stores.appending(path: "No Notes", directoryHint: .isDirectory)),
+            program: .running(), system: FakeHost().system, say: { _ in })
+        let running = Task { try await host.run() }
+        var port = 0
+        while port == 0 {
+            if case .running(let serving) = BridgeStatus.read(home: BridgeHome(folder: home))?.server { port = serving }
+            try await Task.sleep(for: .milliseconds(50))
+        }
 
         let (exit, captured) = await run("status")
-        await bridge.stop()
+        running.cancel()
+        _ = try await running.value
 
         #expect(exit == .success, "\(captured.output)")
-        #expect(captured.output.contains("Bridge: running on 127.0.0.1:\(bridge.port), protocol 1"))
+        #expect(captured.output.contains("Bridge: running on 127.0.0.1:\(port), protocol 1"))
         #expect(captured.output.contains("apple-reminders: Reminders available"))
         #expect(captured.output.contains("Full Disk Access: granted"))
+    }
+
+    @Test func statusOfABridgeThatDoesntServeAsksNothingOfThePort() async throws {
+        _ = await run("approve", "apple-reminders")
+        let stores = try temporary.folder("Stores")
+        let other = try await RunningBridge.start(
+            BridgeConfiguration(
+                home: BridgeHome(folder: try temporary.folder("Other Home")), port: 0, programName: "Other Bridge",
+                remindersStores: stores, notesFolder: stores.appending(path: "No Notes", directoryHint: .isDirectory)))
+        _ = await run("port", "\(other.port)")
+        let held = BridgeStatus.current(server: .portInUse(port: other.port, byBridge: true))
+        try held.write(to: BridgeHome(folder: home))
+
+        let (exit, captured) = await run("status")
+        await other.stop()
+
+        #expect(exit == .failure)
+        #expect(captured.output.contains("port \(other.port) is in use by another Apple bridge"))
+        #expect(!captured.output.contains("apple-reminders: "))
+    }
+
+    @Test func aPortSetWhileTheBridgeIsOffWaitsForItsNextStart() async throws {
+        let (exit, captured) = await run("port", "50124")
+
+        #expect(exit == .success)
+        #expect(captured.errors.contains("uses port 50124 from its next start"))
+    }
+
+    @Test func askingABridgeThatIsNotRunningSaysSo() async throws {
+        for arguments in [["allow", "reminders"], ["test", "notes"]] {
+            let captured = Captured()
+            let exit = await captured.tool(home: home).run(arguments)
+            #expect(exit == .failure, "\(arguments)")
+            #expect(captured.errors.contains("the bridge isn't running"), "\(arguments)")
+        }
+        #expect(!FileManager.default.fileExists(atPath: BridgeHome(folder: home).requestsFolder.path))
+    }
+
+    @Test func anUnknownPermissionIsAUsageError() async throws {
+        let (exit, captured) = await run("allow", "camera")
+
+        #expect(exit == .usage)
+        #expect(captured.errors.contains("full-disk-access, reminders"))
+        #expect(await run("probe-access", "camera").0 == .usage)
+    }
+
+    @Test func onlyAHelperAppTurnsTheServiceOn() async throws {
+        let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
+
+        let (exit, captured) = await run("service", "on", launchd: launchd)
+
+        #expect(exit == .failure)
+        #expect(captured.errors.contains("use apple-bridge serve"))
+        #expect(launchd.calls.isEmpty)
+    }
+
+    @Test func onlyADevelopmentBuildUsesAnotherHome() async throws {
+        let captured = Captured()
+        var tool = captured.tool(home: home)
+        tool.program = try HelperFixture.write(at: temporary.url.appending(path: "Bridge.app"), contents: "1")
+        tool.debugBuild = false
+
+        #expect(tool.home == BridgeHome.resolve(environment: [:]))
+        #expect(await tool.run(["help"]) == .success)
+        #expect(captured.errors.contains("ignores APPLE_BRIDGE_HOME"))
+
+        tool.debugBuild = true
+        #expect(tool.home.folder.path == home.path)
+        tool.program = BridgeProgram(bareExecutable: temporary.url.appending(path: "apple-bridge"))
+        tool.debugBuild = false
+        #expect(tool.home == BridgeHome.resolve(environment: [:]))
+    }
+
+    @Test func underLaunchdAReleaseBuildGivenAnotherHomeServesNone() throws {
+        let fake = FakeHost()
+        var tool = Captured().tool(home: home)
+        tool.host = fake.system
+        tool.program = try HelperFixture.write(at: temporary.url.appending(path: "Bridge.app"), contents: "1")
+        tool.debugBuild = false
+        #expect(tool.launchdFailure == nil)
+
+        fake.state.withLock { $0.startedByLaunchd = true }
+        guard case .anotherHome(let reason)? = tool.launchdFailure else {
+            Issue.record("a release build under launchd serves \(tool.home.folder.path)")
+            return
+        }
+        #expect(reason.contains(home.path))
+        tool.debugBuild = true
+        #expect(tool.launchdFailure == nil)
+    }
+
+    @Test func turningTheServiceOffAndUninstalling() async throws {
+        let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
+        let carried = temporary.url.appending(path: "Carrier.app/Contents/Helpers/Marfa Apple Bridge.app")
+        try await BridgeService(home: BridgeHome(folder: home), system: launchd.system)
+            .turnOn(try HelperFixture.write(at: carried, contents: "1"))
+
+        let (off, stopping) = await run("service", "off", launchd: launchd)
+
+        #expect(off == .success)
+        #expect(stopping.errors.contains("The bridge is off."))
+        #expect(!launchd.isLoaded)
+        #expect(FileManager.default.fileExists(atPath: BridgeHome(folder: home).installedProgram.path))
+
+        let (removed, removing) = await run("uninstall", launchd: launchd)
+
+        #expect(removed == .success)
+        #expect(removing.errors.contains("its copy is gone"))
+        #expect(removing.errors.contains("Full Disk Access"))
+        #expect(!FileManager.default.fileExists(atPath: BridgeHome(folder: home).installedProgram.path))
+
+        let (again, removingAgain) = await run("uninstall", launchd: launchd)
+
+        #expect(again == .success)
+        #expect(removingAgain.errors.contains("its copy is gone"))
+        #expect(!removingAgain.errors.contains("Full Disk Access"))
     }
 
     private static func freePort() async throws -> Int {

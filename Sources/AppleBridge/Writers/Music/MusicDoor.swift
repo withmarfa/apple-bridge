@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 
 // Every Music route: the library, its revision and artwork, and the writes.

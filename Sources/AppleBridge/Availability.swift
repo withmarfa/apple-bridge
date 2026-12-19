@@ -1,48 +1,5 @@
+import AppleBridgeControl
 import Foundation
-
-/// Why the bridge cannot read an app now, kept apart from an empty answer.
-public struct Unavailable: Error, Sendable, Equatable {
-    public enum Reason: String, Sendable, Codable {
-        case fullDiskAccess = "full_disk_access"
-        case storeMissing = "store_missing"
-        case storeShape = "store_shape"
-        case storeBusy = "store_busy"
-        case noAccount = "no_account"
-        case notSupported = "not_supported"
-        case remindersAccess = "reminders_access"
-        case sharingUnknown = "sharing_unknown"
-        case writeFailed = "write_failed"
-        case writeBusy = "write_busy"
-        case shortcutMissing = "shortcut_missing"
-        case notesStarting = "notes_starting"
-        case notesAutomation = "notes_automation"
-        case noteSettling = "note_settling"
-        case musicSignedOut = "music_signed_out"
-        case musicStarting = "music_starting"
-        case musicAutomation = "music_automation"
-        case musicBusy = "music_busy"
-        case musicWriting = "music_writing"
-        case musicLibraryShrank = "music_library_shrank"
-    }
-
-    public let reason: Reason
-    public let message: String
-
-    /// Whether the same request may succeed soon with nothing changed.
-    public var retry: Bool {
-        switch reason {
-        case .storeBusy, .writeFailed, .writeBusy, .notesStarting, .noteSettling, .musicStarting, .musicBusy,
-            .musicWriting:
-            true
-        default: false
-        }
-    }
-
-    public init(_ reason: Reason, message: String) {
-        self.reason = reason
-        self.message = message
-    }
-}
 
 /// The words of each ``Unavailable`` answer, naming the program that holds the permissions.
 public struct AvailabilityMessages: Sendable {
@@ -57,7 +14,7 @@ public struct AvailabilityMessages: Sendable {
             .fullDiskAccess,
             message: "The bridge can't read \(app.displayName)' data. Turn on Full Disk Access for \(programName) "
                 + "in System Settings > Privacy & Security > Full Disk Access, or allow its access to "
-                + "\(app.displayName)' app data in Privacy & Security, then quit and reopen the bridge."
+                + "\(app.displayName)' app data in Privacy & Security."
         )
     }
 

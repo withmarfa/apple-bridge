@@ -1,3 +1,4 @@
+import AppleBridgeControl
 import Foundation
 import Synchronization
 
@@ -31,7 +32,7 @@ public struct NotesWriting: Sendable {
 
     /// Whether Shortcuts holds the bridge's shortcut, or `nil` when Shortcuts doesn't answer.
     public func shortcutInstalled() -> Bool? {
-        installedShortcuts().map { $0.contains(NotesShortcut.name) }
+        installedShortcuts().map { $0.contains(BridgePermission.notesShortcutName) }
     }
 
     /// Whether the bridge may control Notes.
