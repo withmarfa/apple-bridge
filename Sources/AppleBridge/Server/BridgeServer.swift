@@ -23,6 +23,9 @@ public struct BridgeConfiguration: Sendable {
     public var programName: String
     public var maximumConnections = 32
     public var portRetryInterval: Duration = .seconds(30)
+    /// How often the bridge rewrites its status, and how soon after a request it checks its permissions in a
+    /// new process; each check after that waits twice as long, up to 360 times this.
+    public var checkInterval: Duration = .seconds(10)
     public var requestTimeout: Duration = .seconds(10)
     public var storeBusyTimeout: Duration = .seconds(2)
     /// How the bridge reaches Notes to write to it; `nil` turns Notes writes off.

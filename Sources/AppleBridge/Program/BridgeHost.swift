@@ -28,6 +28,7 @@ final class BridgeHost: Sendable {
         var probe = AccessProbe()
         var recentStarts: [Date] = []
         var told: Set<BridgePermission> = []
+        var answered = 0
     }
 
     private let seen = Mutex(Seen())
@@ -111,6 +112,7 @@ final class BridgeHost: Sendable {
             case .refresh: break
             }
             let restart = await check(BridgePermission.allCases)
+            seen.withLock { $0.answered += 1 }
             do {
                 try requests.answer(request, with: .init(status: status(), selfTest: selfTest, message: message))
             } catch {
@@ -121,21 +123,28 @@ final class BridgeHost: Sendable {
         return nil
     }
 
+    // Each check starts a process, so while nothing asks, the wait between checks doubles; a request, after
+    // which a grant is likeliest, makes it short again.
     private func keepChecking() async -> Outcome? {
-        var checkedAll = Date.distantPast
+        let first = configuration.checkInterval
+        var wait = first
+        var next = ContinuousClock.now
+        var answered = 0
         while !Task.isCancelled {
-            let restart: Bool
-            if Date().timeIntervalSince(checkedAll) >= 60 {
-                checkedAll = Date()
-                restart = await check(BridgePermission.allCases)
-            } else if system.probeHere([.fullDiskAccess]).permissions[.fullDiskAccess] != .granted {
-                restart = await check([.fullDiskAccess])
-            } else {
-                restart = false
+            let now = ContinuousClock.now
+            let answeredNow = seen.withLock(\.answered)
+            if answeredNow != answered {
+                answered = answeredNow
+                wait = first
+                next = now + wait
             }
-            if restart { return .restart }
+            if now >= next {
+                if await check(BridgePermission.allCases) { return .restart }
+                next = ContinuousClock.now + wait
+                wait = min(wait * 2, first * 360)
+            }
             writeStatus()
-            try? await Task.sleep(for: BridgeStatus.refreshInterval)
+            try? await Task.sleep(for: first)
         }
         return nil
     }

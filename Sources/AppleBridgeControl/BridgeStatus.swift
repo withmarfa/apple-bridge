@@ -6,7 +6,6 @@ import Foundation
 /// The bridge rewrites it every 10 seconds; ``isCurrent(now:)`` tells a live bridge from one that stopped.
 public struct BridgeStatus: Sendable, Codable, Equatable {
     package static let format = 1
-    package static let refreshInterval: Duration = .seconds(10)
     static let staleAfter: TimeInterval = 45
 
     public enum Server: Sendable, Codable, Equatable {

@@ -60,12 +60,13 @@ final class FakeHost: Sendable {
         stores = try temporary.folder("Stores")
     }
 
-    private func host(port: Int = 0, home: BridgeHome? = nil) -> BridgeHost {
+    private func host(port: Int = 0, home: BridgeHome? = nil, checkInterval: Duration = .seconds(10)) -> BridgeHost {
         var configuration = BridgeConfiguration(
             home: home ?? self.home, port: port, programName: "Test Bridge", remindersStores: stores,
             notesFolder: stores.appending(path: "No Notes", directoryHint: .isDirectory),
             voiceMemosFolder: stores.appending(path: "No Voice Memos", directoryHint: .isDirectory))
         configuration.portRetryInterval = .milliseconds(200)
+        configuration.checkInterval = checkInterval
         let fake = fake
         return BridgeHost(configuration: configuration, program: .running(), system: fake.system) { fake.say($0) }
     }
@@ -253,6 +254,22 @@ final class FakeHost: Sendable {
         _ = try await running.value
         await other.stop()
         #expect(held.port == other.port)
+    }
+
+    @Test func withoutFullDiskAccessTheBridgeChecksLessOftenUntilAsked() async throws {
+        let running = start(host(checkInterval: .milliseconds(20)))
+        _ = try await serving()
+        try await Task.sleep(for: .seconds(1))
+
+        let quiet = fake.state.withLock(\.probed).count
+        _ = try await BridgeRequests(home: home).ask(.refresh, waitingUpTo: .seconds(10))
+        let asked = fake.state.withLock(\.probed).count
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(quiet <= 8)
+        #expect(fake.state.withLock(\.probed).count > asked)
+        running.cancel()
+        #expect(try await running.value == .stopped)
     }
 
     @Test func onlyTheJobsOwnProcessIsStartedByLaunchd() {
