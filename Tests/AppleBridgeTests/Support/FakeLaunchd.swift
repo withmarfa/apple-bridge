@@ -65,7 +65,8 @@ final class FakeLaunchd: Sendable {
     // A job another program loaded, running `executable`.
     func load(_ executable: URL, plist: URL) throws {
         let job: [String: Any] = ["Label": BridgeService.label, "ProgramArguments": [executable.path, "serve"]]
-        try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
         try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: plist)
         state.withLock {
             $0.loaded = true
@@ -155,7 +156,8 @@ enum HelperFixture {
         let macOS = bundle.appending(path: "Contents/MacOS", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
         let info: [String: Any] = [
-            "CFBundleIdentifier": identifier, "CFBundleExecutable": "apple-bridge", "CFBundleName": "Marfa Apple Bridge",
+            "CFBundleIdentifier": identifier, "CFBundleExecutable": "apple-bridge",
+            "CFBundleName": "Marfa Apple Bridge",
             "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "CFBundleVersion": contents,
         ]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)

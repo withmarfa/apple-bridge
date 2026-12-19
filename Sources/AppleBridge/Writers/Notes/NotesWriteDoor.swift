@@ -61,7 +61,8 @@ final class NotesWriteDoor: Sendable {
 
     func shortcut(installed: Set<String>?) -> AppStatus.Shortcut {
         AppStatus.Shortcut(
-            name: BridgePermission.notesShortcutName, installed: installed?.contains(BridgePermission.notesShortcutName) == true,
+            name: BridgePermission.notesShortcutName,
+            installed: installed?.contains(BridgePermission.notesShortcutName) == true,
             hasRun: engine.record.hasRun(BridgePermission.notesShortcutName))
     }
 

@@ -23,7 +23,8 @@ import Testing
         try home.writeAtomically(data.prefix(data.count / 2), to: home.statusFile)
         #expect(BridgeStatus.read(home: home) == nil)
 
-        let other = String(decoding: data, as: UTF8.self).replacingOccurrences(of: #""format" : 1"#, with: #""format" : 2"#)
+        let other = String(decoding: data, as: UTF8.self).replacingOccurrences(
+            of: #""format" : 1"#, with: #""format" : 2"#)
         try home.writeAtomically(Data(other.utf8), to: home.statusFile)
         #expect(BridgeStatus.read(home: home) == nil)
     }
@@ -69,7 +70,9 @@ import Testing
             "id": id, "ask": try JSONSerialization.jsonObject(with: JSONEncoder().encode(ask)),
             "askedAt": askedAt.ISO8601Format(),
         ]
-        try home.writeAtomically(try JSONSerialization.data(withJSONObject: request), to: home.requestsFolder.appending(path: "\(name ?? id).json"))
+        try home.writeAtomically(
+            try JSONSerialization.data(withJSONObject: request),
+            to: home.requestsFolder.appending(path: "\(name ?? id).json"))
     }
 
     // Answers each request with its own ask, until cancelled.

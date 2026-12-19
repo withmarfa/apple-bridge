@@ -86,8 +86,11 @@ import Testing
         try FileManager.default.moveItem(
             at: other.executable, to: other.executable.deletingLastPathComponent().appending(path: "another"))
         let info = helpers.appending(path: "Another Helper.app/Contents/Info.plist")
-        try Data(try String(contentsOf: info, encoding: .utf8).replacingOccurrences(of: ">apple-bridge<", with: ">another<").utf8)
-            .write(to: info)
+        try Data(
+            try String(contentsOf: info, encoding: .utf8).replacingOccurrences(of: ">apple-bridge<", with: ">another<")
+                .utf8
+        )
+        .write(to: info)
         let bundle = try #require(Bundle(url: carrier))
         #expect(BridgeProgram.carried(by: bundle) == nil)
 

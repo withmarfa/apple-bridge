@@ -155,9 +155,11 @@ extension NotesShortcut {
         ]
         for case let place? in places {
             guard
-                let bundle = Bundle(url: place.appending(path: "apple-bridge_AppleBridge.bundle", directoryHint: .isDirectory)),
+                let bundle = Bundle(
+                    url: place.appending(path: "apple-bridge_AppleBridge.bundle", directoryHint: .isDirectory)),
                 let signed = bundle.url(
-                    forResource: BridgePermission.notesShortcutName, withExtension: "shortcut", subdirectory: "Shortcuts"),
+                    forResource: BridgePermission.notesShortcutName, withExtension: "shortcut",
+                    subdirectory: "Shortcuts"),
                 let unsigned = bundle.url(
                     forResource: BridgePermission.notesShortcutName + ".unsigned", withExtension: "shortcut",
                     subdirectory: "Shortcuts")

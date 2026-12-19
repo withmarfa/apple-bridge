@@ -29,7 +29,9 @@ final class FakeHost: Sendable {
                     return AccessProbe(permissions: state.fresh.filter { asked.contains($0.key) })
                 }
             },
-            probeHere: { asked in AccessProbe(permissions: self.state.withLock { $0.here }.filter { asked.contains($0.key) }) },
+            probeHere: { asked in
+                AccessProbe(permissions: self.state.withLock { $0.here }.filter { asked.contains($0.key) })
+            },
             ask: { permission, program in
                 self.state.withLock { state in
                     state.asked.append((permission, program))
@@ -159,7 +161,8 @@ final class FakeHost: Sendable {
         let running = start(host())
         _ = try await serving()
 
-        let reply = try await BridgeRequests(home: home).ask(.permission(.remindersFullAccess), waitingUpTo: .seconds(10))
+        let reply = try await BridgeRequests(home: home).ask(
+            .permission(.remindersFullAccess), waitingUpTo: .seconds(10))
 
         #expect(reply.message == "Reminders didn't answer. Try again.")
         let asked = fake.state.withLock(\.asked)

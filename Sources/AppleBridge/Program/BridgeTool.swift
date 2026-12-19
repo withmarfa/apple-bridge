@@ -199,7 +199,8 @@ struct BridgeTool: Sendable {
             output("Service: turned off in System Settings > General > Login Items\n")
             healthy = false
         case .carriedByAnother(let program):
-            output("Service: runs \(program.map { $0.bundle?.path ?? $0.executable.path } ?? "a program that's gone")\n")
+            output(
+                "Service: runs \(program.map { $0.bundle?.path ?? $0.executable.path } ?? "a program that's gone")\n")
         }
         if let status = BridgeStatus.read(home: home), status.isCurrent() {
             let version = [status.program.version, status.program.build.map { "(\($0))" }].compactMap(\.self)
@@ -207,7 +208,9 @@ struct BridgeTool: Sendable {
                 "Program: \(([status.program.displayName] + version).joined(separator: " ")), "
                     + "\(status.program.bundle?.path ?? status.program.executable.path)\n")
             for permission in BridgePermission.allCases {
-                output("  \(permission.rawValue): \(status.permissions[permission].map(\.rawValue) ?? "not checked yet")\n")
+                output(
+                    "  \(permission.rawValue): \(status.permissions[permission].map(\.rawValue) ?? "not checked yet")\n"
+                )
             }
             if let signedIn = status.musicSignedIn {
                 output("  Music: \(signedIn ? "signed in" : "not signed in to an Apple Account")\n")
@@ -383,7 +386,8 @@ struct BridgeTool: Sendable {
             return .failure
         }
         for check in report.checks {
-            output("\(check.passed ? "pass" : "FAIL")  \(check.name)\(check.detail.isEmpty ? "" : " (\(check.detail))")\n")
+            output(
+                "\(check.passed ? "pass" : "FAIL")  \(check.name)\(check.detail.isEmpty ? "" : " (\(check.detail))")\n")
         }
         let failed = report.checks.filter { !$0.passed }.count
         errors(
@@ -500,8 +504,10 @@ struct BridgeTool: Sendable {
             "the bridge is turned off in System Settings > General > Login Items. Turn it on there."
         case BridgeServiceError.notOn: "the bridge isn't on. Turn it on with apple-bridge service on."
         case BridgeServiceError.notAnApp: "only the bridge's helper app runs as a service."
-        case BridgeServiceError.signature(let reason): "the bridge's signature doesn't check out, so it didn't run: \(reason)"
-        case BridgeServiceError.launchd(let output): "launchd refused: \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
+        case BridgeServiceError.signature(let reason):
+            "the bridge's signature doesn't check out, so it didn't run: \(reason)"
+        case BridgeServiceError.launchd(let output):
+            "launchd refused: \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
         case BridgeServiceError.file(let error): "\(error)"
         default: "\(error)"
         }

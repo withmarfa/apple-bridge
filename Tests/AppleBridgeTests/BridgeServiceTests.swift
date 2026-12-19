@@ -188,7 +188,8 @@ import Testing
 
     @Test func anotherAppsBridgeIsLeftAloneUnlessReplaced() async throws {
         let other = try HelperFixture.write(
-            at: temporary.url.appending(path: "Other.app/Contents/Helpers/Their Bridge.app", directoryHint: .isDirectory),
+            at: temporary.url.appending(
+                path: "Other.app/Contents/Helpers/Their Bridge.app", directoryHint: .isDirectory),
             contents: "9", identifier: "org.example.other.apple-bridge")
         try launchd.load(other.executable, plist: service.plistFile)
         let program = try helper("1")
@@ -224,7 +225,8 @@ import Testing
     }
 
     @Test func aJobWhoseProgramIsGoneIsTakenOverWithoutAsking() async throws {
-        try launchd.load(temporary.url.appending(path: "Gone.app/Contents/MacOS/apple-bridge"), plist: service.plistFile)
+        try launchd.load(
+            temporary.url.appending(path: "Gone.app/Contents/MacOS/apple-bridge"), plist: service.plistFile)
         let program = try helper("1")
         #expect(await service.state(carrying: program) == .carriedByAnother(nil))
 
@@ -354,7 +356,8 @@ import Testing
         let program = try helper("1")
         try FileManager.default.removeItem(at: program.executable)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: program.executable)
-        let signing = try Process.run(URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["--force", "-s", "-", carried.path])
+        let signing = try Process.run(
+            URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["--force", "-s", "-", carried.path])
         signing.waitUntilExit()
         #expect(signing.terminationStatus == 0)
         var system = launchd.system

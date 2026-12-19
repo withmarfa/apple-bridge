@@ -945,7 +945,9 @@ import Testing
         fake.automation = .denied
         let status = await core.status(for: .notes)
 
-        #expect(status.shortcut == AppStatus.Shortcut(name: BridgePermission.notesShortcutName, installed: false, hasRun: false))
+        #expect(
+            status.shortcut
+                == AppStatus.Shortcut(name: BridgePermission.notesShortcutName, installed: false, hasRun: false))
         #expect(status.permissions.automation == .denied)
         #expect(status.capabilities == ["write": false, "move": false])
         #expect(status.writeLimit?.folders == [Self.other, Self.work].sorted())

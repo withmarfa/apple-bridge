@@ -33,7 +33,9 @@ public struct BridgeService: Sendable {
         self.system = system
     }
 
-    public var plistFile: URL { system.launchAgents.appending(path: "\(Self.label).plist", directoryHint: .notDirectory) }
+    public var plistFile: URL {
+        system.launchAgents.appending(path: "\(Self.label).plist", directoryHint: .notDirectory)
+    }
 
     public func state(carrying program: BridgeProgram? = nil) async -> State {
         await withCheckedContinuation { continuation in
@@ -82,7 +84,9 @@ public struct BridgeService: Sendable {
                 if linkTarget(system.commandLink) == executable(in: copy) { unlink(system.commandLink.path) }
                 removeTemporaries()
                 do {
-                    if FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.removeItem(at: copy) }
+                    if FileManager.default.fileExists(atPath: copy.path) {
+                        try FileManager.default.removeItem(at: copy)
+                    }
                 } catch {
                     throw .file(.invalid(copy.path, "it can't be removed"))
                 }
@@ -144,10 +148,13 @@ public struct BridgeService: Sendable {
             default: break
             }
             var loaded = isLoaded()
-            if try install(program, stopping: { () throws(BridgeServiceError) in
-                if loaded { try bootout() }
-                loaded = false
-            }) {
+            if try install(
+                program,
+                stopping: { () throws(BridgeServiceError) in
+                    if loaded { try bootout() }
+                    loaded = false
+                })
+            {
                 system.register(home.installedProgram)
             }
             guard let copy = BridgeProgram(helperAt: home.installedProgram) else { throw .notAnApp }
@@ -333,7 +340,8 @@ public struct BridgeService: Sendable {
             guard access(link.path, F_OK) != 0 else { return }
             unlink(link.path)
         }
-        try? FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
         symlink(executable.path, link.path)
     }
 
@@ -377,10 +385,12 @@ public struct BridgeService: Sendable {
         return try body()
     }
 
-    private func detached<T: Sendable>(_ work: @escaping @Sendable () throws(BridgeServiceError) -> T) async
+    private func detached<T: Sendable>(_ work: @escaping @Sendable () throws(BridgeServiceError) -> T)
+        async
         throws(BridgeServiceError) -> T
     {
-        let result = await withCheckedContinuation { (continuation: CheckedContinuation<Result<T, BridgeServiceError>, Never>) in
+        let result = await withCheckedContinuation {
+            (continuation: CheckedContinuation<Result<T, BridgeServiceError>, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(returning: Result { () throws(BridgeServiceError) in try work() })
             }
@@ -444,7 +454,8 @@ package struct ServiceSystem: Sendable {
             register: { LSRegisterURL($0 as CFURL, true) },
             checkCode: checkSignature,
             launchAgents: home.appending(path: "Library/LaunchAgents", directoryHint: .isDirectory),
-            commandLink: home.appending(path: ".local/bin/\(BridgeProgram.executableName)", directoryHint: .notDirectory),
+            commandLink: home.appending(
+                path: ".local/bin/\(BridgeProgram.executableName)", directoryHint: .notDirectory),
             domain: "gui/\(getuid())")
     }
 

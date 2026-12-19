@@ -89,7 +89,9 @@ public struct AppStatus: Sendable, Equatable, Codable {
         /// For Notes and Music, whether the bridge may control the app with Apple events.
         public var automation: AutomationAccess? = nil
 
-        package init(fullDiskAccess: FolderAccess?, reminders: RemindersAuthorization?, automation: AutomationAccess? = nil) {
+        package init(
+            fullDiskAccess: FolderAccess?, reminders: RemindersAuthorization?, automation: AutomationAccess? = nil
+        ) {
             self.fullDiskAccess = fullDiskAccess
             self.reminders = reminders
             self.automation = automation

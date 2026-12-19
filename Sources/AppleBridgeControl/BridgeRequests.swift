@@ -105,7 +105,8 @@ public struct BridgeRequests: Sendable {
                 continue
             }
             defer { unlink(mine.path) }
-            guard let data = try? readPrivateFile(mine), let request = try? Self.decoder.decode(Request.self, from: data),
+            guard let data = try? readPrivateFile(mine),
+                let request = try? Self.decoder.decode(Request.self, from: data),
                 request.id == id, now.timeIntervalSince(request.askedAt) < Self.requestLifetime
             else { continue }
             return request

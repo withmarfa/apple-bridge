@@ -42,7 +42,7 @@ public struct BridgeProgram: Sendable, Equatable, Codable {
         self.build = nil
     }
 
-    /// The helper in `app`'s `Contents/Helpers` whose executable is `apple-bridge`.
+    /// The helper app in the `Contents/Helpers` folder of `app` whose executable is `apple-bridge`.
     public static func carried(by app: Bundle = .main) -> BridgeProgram? {
         let helpers = app.bundleURL.appending(path: "Contents/Helpers", directoryHint: .isDirectory)
         let entries = (try? FileManager.default.contentsOfDirectory(at: helpers, includingPropertiesForKeys: nil)) ?? []
