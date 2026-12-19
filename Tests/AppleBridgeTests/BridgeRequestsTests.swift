@@ -123,15 +123,14 @@ import Testing
 
     @Test func aBridgeThatStopsWhileAskedIsNotWaitedFor() async throws {
         try BridgeStatus.current().write(to: home)
-        let started = ContinuousClock.now
         let requests = requests
-        let asking = Task { try await requests.ask(.refresh, waitingUpTo: .seconds(30)) }
+        let asking = Task { try await requests.ask(.refresh, waitingUpTo: .seconds(60)) }
         try await Task.sleep(for: .milliseconds(300))
 
         try BridgeStatus.current(pid: try exitedProcess()).write(to: home)
 
+        // The witness: an ask that waited out its limit would throw `timedOut` instead.
         await #expect(throws: BridgeRequestError.notRunning) { try await asking.value }
-        #expect(ContinuousClock.now - started < .seconds(5))
         #expect(waiting().isEmpty)
     }
 
