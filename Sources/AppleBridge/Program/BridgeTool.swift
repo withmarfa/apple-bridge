@@ -44,7 +44,8 @@ struct BridgeTool: Sendable {
 
         Plugins: \(BridgePlugin.allCases.map(\.rawValue).joined(separator: ", "))
         Permissions: \(BridgePermission.allCases.map(\.rawValue).joined(separator: ", "))
-        The bridge's folder is \(BridgeHome.environmentVariable) when it is set.
+        The bridge's folder is \(BridgeHome.environmentVariable) when it is set, except in a release build of
+        the bridge's app.
 
         """
 
@@ -53,14 +54,29 @@ struct BridgeTool: Sendable {
     let errors: @Sendable (String) -> Void
     var host = HostSystem.live
     var serviceSystem = ServiceSystem.live
+    var program = BridgeProgram.running()
+    #if DEBUG
+        var debugBuild = true
+    #else
+        var debugBuild = false
+    #endif
 
-    var home: BridgeHome { BridgeHome.resolve(environment: environment) }
+    // A release build of the helper app holds the person's permissions, so it lends them to no other folder.
+    var home: BridgeHome {
+        program.bundle == nil || debugBuild
+            ? BridgeHome.resolve(environment: environment) : BridgeHome.resolve(environment: [:])
+    }
     var service: BridgeService { BridgeService(home: home, system: serviceSystem) }
 
     func run(_ arguments: [String]) async -> Exit {
         guard let command = arguments.first else {
             errors(Self.usage)
             return .usage
+        }
+        if home != BridgeHome.resolve(environment: environment) {
+            errors(
+                "apple-bridge: a release build of the bridge's app ignores \(BridgeHome.environmentVariable) and "
+                    + "uses \(home.folder.path).\n")
         }
         let operands = Array(arguments.dropFirst())
         switch (command, operands.count) {
@@ -450,7 +466,6 @@ struct BridgeTool: Sendable {
         do {
             switch operands {
             case ["on"], ["on", "--replace"]:
-                let program = BridgeProgram.running()
                 guard program.bundle != nil else {
                     errors(
                         "apple-bridge: only the bridge's helper app runs as a service. To run this program, use "
@@ -470,7 +485,7 @@ struct BridgeTool: Sendable {
                 try await service.turnOff()
                 errors("The bridge is off. It doesn't start at login until it's turned on again.\n")
             case ["restart"]:
-                let status = try await service.restart(BridgeProgram.running())
+                let status = try await service.restart(program)
                 report(status, started: "The bridge started again.")
             default:
                 errors(Self.usage)
@@ -554,7 +569,6 @@ struct BridgeTool: Sendable {
             }
             failing = "\(error)"
         }
-        let program = BridgeProgram.running()
         let host = BridgeHost(
             configuration: BridgeConfiguration(
                 home: home, port: settings.port,

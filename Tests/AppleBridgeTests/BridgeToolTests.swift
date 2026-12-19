@@ -230,6 +230,23 @@ final class Captured: Sendable {
         #expect(launchd.calls.isEmpty)
     }
 
+    @Test func onlyADevelopmentBuildOfTheHelperUsesAnotherHome() async throws {
+        let captured = Captured()
+        var tool = captured.tool(home: home)
+        tool.program = try HelperFixture.write(at: temporary.url.appending(path: "Bridge.app"), contents: "1")
+        tool.debugBuild = false
+
+        #expect(tool.home == BridgeHome.resolve(environment: [:]))
+        #expect(await tool.run(["help"]) == .success)
+        #expect(captured.errors.contains("ignores APPLE_BRIDGE_HOME"))
+
+        tool.debugBuild = true
+        #expect(tool.home.folder.path == home.path)
+        tool.program = BridgeProgram(bareExecutable: temporary.url.appending(path: "apple-bridge"))
+        tool.debugBuild = false
+        #expect(tool.home.folder.path == home.path)
+    }
+
     @Test func turningTheServiceOffAndUninstalling() async throws {
         let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
         let carried = temporary.url.appending(path: "Carrier.app/Contents/Helpers/Marfa Apple Bridge.app")
