@@ -255,6 +255,12 @@ final class FakeHost: Sendable {
         #expect(held.port == other.port)
     }
 
+    @Test func onlyTheJobsOwnProcessIsStartedByLaunchd() {
+        #expect(HostSystem.startedByLaunchd(environment: ["XPC_SERVICE_NAME": BridgeService.label]))
+        #expect(!HostSystem.startedByLaunchd(environment: ["XPC_SERVICE_NAME": "0"]))
+        #expect(!HostSystem.startedByLaunchd(environment: [:]))
+    }
+
     @Test func aHomeThatIsALinkIsRefused() async throws {
         let elsewhere = try temporary.folder("Elsewhere")
         try FileManager.default.createSymbolicLink(at: home.folder, withDestinationURL: elsewhere)

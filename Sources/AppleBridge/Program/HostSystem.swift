@@ -90,7 +90,12 @@ struct HostSystem: Sendable {
         },
         probeHere: AccessProbe.here,
         ask: askLive,
-        startedByLaunchd: { getppid() == 1 })
+        startedByLaunchd: { startedByLaunchd(environment: ProcessInfo.processInfo.environment) })
+
+    // launchd names the job in XPC_SERVICE_NAME; a process it reparented after its parent exited has another.
+    static func startedByLaunchd(environment: [String: String]) -> Bool {
+        environment["XPC_SERVICE_NAME"] == BridgeService.label
+    }
 
     private static func askLive(_ permission: BridgePermission, program: BridgeProgram) async -> String? {
         switch permission {
