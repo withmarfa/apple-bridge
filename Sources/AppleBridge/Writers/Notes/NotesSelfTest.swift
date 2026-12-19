@@ -51,7 +51,9 @@ struct NotesSelfTest {
         guard installed?.contains(BridgePermission.notesShortcutName) == true else {
             record(
                 "The shortcut \(BridgePermission.notesShortcutName) is in Shortcuts", false,
-                installed == nil ? "Shortcuts didn't answer" : "Add it with Add Notes Shortcut in the bridge's menu")
+                installed == nil
+                    ? "Shortcuts didn't answer"
+                    : "Add it in the app that runs the bridge, or run apple-bridge allow notes-shortcut")
             return false
         }
         let automation = system.automation(true)

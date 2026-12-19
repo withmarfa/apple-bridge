@@ -14,7 +14,7 @@ public struct AvailabilityMessages: Sendable {
             .fullDiskAccess,
             message: "The bridge can't read \(app.displayName)' data. Turn on Full Disk Access for \(programName) "
                 + "in System Settings > Privacy & Security > Full Disk Access, or allow its access to "
-                + "\(app.displayName)' app data in Privacy & Security, then quit and reopen the bridge."
+                + "\(app.displayName)' app data in Privacy & Security."
         )
     }
 

@@ -31,7 +31,7 @@
       "notApplied" : [
         {
           "code" : "capability_off",
-          "message" : "The bridge stopped writing the flag, because a change it made didn't show in Reminders. To turn it on again, run apple-bridge test reminders, or quit and reopen the bridge.",
+          "message" : "The bridge stopped writing the flag, because a change it made didn't show in Reminders. To turn it on again, run apple-bridge test reminders, or restart the bridge.",
           "part" : "flagged"
         }
       ],

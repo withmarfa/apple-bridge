@@ -6,7 +6,7 @@ This page is the reference for the HTTP protocol the Apple bridge serves to Marf
 
 - The bridge listens on `127.0.0.1` only, never on another interface. The port is 47219 unless the owner sets another with `apple-bridge port <n>`.
 - The bridge speaks HTTP/1.1 only, with no TLS.
-- The bridge never moves to another port on its own. If another program holds the port, the bridge doesn't start, and its menu says so.
+- The bridge never moves to another port on its own. If another program holds the port, the bridge serves nothing, reports the port as in use in `apple-bridge status` and to the app that carries it, and tries the same port again every 30 seconds.
 
 ## Limits
 
@@ -205,28 +205,28 @@ A `503` answer says why the bridge can't read the app or write to it, so a clien
 
 | `reason` | `retry` | Meaning |
 | --- | --- | --- |
-| `full_disk_access` | `false` | The program running the bridge can't read the app's data. The owner turns on Full Disk Access for it, or allows its access to the app's data in Privacy & Security, then quits and reopens it. |
+| `full_disk_access` | `false` | The program running the bridge can't read the app's data. The owner turns on Full Disk Access for it, or allows its access to the app's data in Privacy & Security. A bridge that runs as a service starts again on its own to use it; one run with `apple-bridge serve` must be started again. |
 | `store_missing` | `false` | The app has no data on this Mac yet. For Voice Memos, there is no `CloudRecordings.db`. |
 | `store_shape` | `false` | A database has a shape this bridge doesn't know, such as after a macOS update, or the bridge can't list the stores folder for a reason other than permission. The message names the macOS version and build. |
 | `store_busy` | `true` | A database stayed locked for 2 seconds, a store file vanished while the bridge was reading, as when macOS replaces its stores, or the databases kept changing while the bridge read the library. For Voice Memos, the database kept changing while the bridge read the library, three times in a row; a change to an audio file never causes this. For Notes, the database's state kept changing while the bridge read the library, or the bridge is still computing the SHA-256 of attachment files (see [Notes attachment fields](#notes-attachment-fields)). For Music, Music is still loading its library, iTunesLibrary can't read it, or Music's scripting and iTunesLibrary count more than 5 library songs apart. The same request may succeed soon. |
 | `no_account` | `false` | The app has no account on this Mac. |
 | `not_supported` | `false` | A write to an app the bridge isn't set up to write to, such as a Notes write when the bridge runs without Notes writes turned on, or any Music route when the bridge runs without Music. |
-| `reminders_access` | `false` | A write only. The bridge doesn't have full access to Reminders, which every write needs. Reads carry on without it. The owner allows it in Privacy & Security, or with **Request Reminders Access** in the bridge's menu. |
+| `reminders_access` | `false` | A write only. The bridge doesn't have full access to Reminders, which every write needs. Reads carry on without it. The owner allows it in the app that carries the bridge, with `apple-bridge allow reminders`, or in Privacy & Security. |
 | `sharing_unknown` | `false` | A write only. The bridge can't check, inside its own process, whether a list the write touches is shared, so it writes nothing. |
 | `write_failed` | `true` | A write only. Every save of the write returned an error, or the bridge couldn't read or keep its own records of writes before it saved. The message says which. For Notes, macOS refused to start the shortcut, or a script's checks, before it changed anything, found no note or folder with the identifier the bridge sent. For Music, Music refused to make a playlist, or the bridge can't read or keep `music-journal.json` or `music-deleted.json`, or can't read `music-baseline.json`; a Music read that can't read `music-journal.json` or `music-baseline.json` is `write_failed` too. Nothing was written. A write whose save returned is never `write_failed`: if the bridge can't show its result, the answer is [`504 outcome_unknown`](#outcome-unknown). |
 | `write_busy` | `true` | A write only. Another write to the same app held the bridge for the whole write deadline, so this one never started. Nothing was written. |
-| `shortcut_missing` | `false` | A Notes write only. Shortcuts doesn't hold the shortcut "Apple Bridge Notes 1". The owner adds it with **Add Notes Shortcut** in the bridge's menu. Nothing was written. |
+| `shortcut_missing` | `false` | A Notes write only. Shortcuts doesn't hold the shortcut "Apple Bridge Notes 1". The owner adds it in the app that carries the bridge, or with `apple-bridge allow notes-shortcut`. Nothing was written. |
 | `notes_starting` | `true` | A Notes write only. Notes wasn't running, so the bridge opened it in the background. For a write through the shortcut, also when Notes has been running for less than 30 seconds, since Shortcuts may not find notes yet. Nothing was written. The same request succeeds once Notes has run for 30 seconds. |
 | `note_settling` | `true` | A Notes write through the shortcut only. The note's creation time in Notes' database is less than 5 seconds from now, before or after, and Shortcuts can't yet find a note that new. Nothing was written. The same request succeeds once that time is 5 seconds past. |
-| `notes_automation` | `false` | A move, a delete or a restore only. The bridge may not control Notes with Apple events. The owner allows it with **Allow Control of Notes** in the bridge's menu, or turns on Notes under the bridge in Privacy & Security > Automation. Nothing was written. |
+| `notes_automation` | `false` | A move, a delete or a restore only. The bridge may not control Notes with Apple events. The owner allows it in the app that carries the bridge, or with `apple-bridge allow notes`, or turns on Notes under the bridge in Privacy & Security > Automation. Nothing was written. |
 | `music_signed_out` | `false` | Music isn't signed in to an Apple Account on this Mac. |
 | `music_starting` | `true` | Music wasn't running, or quit while the bridge asked it something, so the bridge opened it in the background; or Music is still opening and macOS can't yet say whether the bridge may control it. Nothing was written. |
-| `music_automation` | `false` | The bridge may not control Music with Apple events, which every Music read and write needs. The owner allows it with **Allow Control of Music** in the bridge's menu, or turns on Music under the bridge in Privacy & Security > Automation. Nothing was written. |
+| `music_automation` | `false` | The bridge may not control Music with Apple events, which every Music read and write needs. The owner allows it in the app that carries the bridge, or with `apple-bridge allow music`, or turns on Music under the bridge in Privacy & Security > Automation. Nothing was written. |
 | `music_busy` | `true` | Music didn't answer a script within its time limit, or answered one the bridge can't read. Nothing was written. |
 | `music_writing` | `true` | The bridge is finishing a playlist change it started and didn't finish, such as one a restart cut short, or it tried and Music didn't finish it. See [What every Music write has in common](#what-every-music-write-has-in-common). |
 | `music_library_shrank` | `false` | Music holds fewer than half the songs of the largest library the bridge has read, and at least 500 fewer, counting either every song in the library or those held in iCloud Music Library; a write counts every song in the library. This happens when Music is signed out of iCloud Music Library, so the bridge serves nothing that would look like the songs were removed, and writes nothing that would take them out of a playlist. Once the songs are back, the same request succeeds. If they were removed on purpose, the owner runs `apple-bridge accept music`. |
 
-`message` names the program that holds the permissions, such as "Apple Bridge WithMarfa (Dev)". A client shows it to the owner as it is.
+`message` names the program that holds the permissions, such as "Marfa Apple Bridge". A client shows it to the owner as it is.
 
 ## Hello
 
