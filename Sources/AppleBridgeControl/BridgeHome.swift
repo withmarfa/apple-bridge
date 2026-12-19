@@ -65,14 +65,28 @@ public struct BridgeHome: Sendable, Equatable {
         try withLock(lockFile, body)
     }
 
+    // Held while a plugin's key changes, from before the key is made until it is saved.
+    package func approveLockFile(_ plugin: BridgePlugin) -> URL {
+        folder.appending(path: ".approve-\(plugin.rawValue)", directoryHint: .notDirectory)
+    }
+
     package func withLock<T>(_ lock: URL, _ body: () throws -> T) throws -> T {
+        let descriptor = try hold(lock)
+        defer { close(descriptor) }
+        return try body()
+    }
+
+    // Waits until nothing else holds `lock`; closing the returned descriptor lets it go.
+    package func hold(_ lock: URL) throws -> Int32 {
         try prepare()
         let descriptor = open(lock.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw BridgeFileError.system("open", lock.path, errno) }
-        defer { close(descriptor) }
-        guard flock(descriptor, LOCK_EX) == 0 else { throw BridgeFileError.system("flock", lock.path, errno) }
-        defer { flock(descriptor, LOCK_UN) }
-        return try body()
+        guard flock(descriptor, LOCK_EX) == 0 else {
+            let code = errno
+            close(descriptor)
+            throw BridgeFileError.system("flock", lock.path, code)
+        }
+        return descriptor
     }
 
     package func writeAtomically(_ data: Data, to url: URL) throws {

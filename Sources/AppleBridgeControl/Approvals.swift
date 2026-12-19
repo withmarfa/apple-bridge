@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// A plugin the owner approved, with its key.
@@ -27,21 +28,32 @@ public struct Approvals: Sendable {
     ///
     /// Refuses when `plugins.json` is not valid, so a hand-edited file is never overwritten.
     public func approve(_ plugin: BridgePlugin, now: Date = Date()) throws -> BridgeKey {
-        try home.withLock {
-            var approvals = try load()
-            let key = BridgeKey.generate()
-            approvals[plugin] = Approval(plugin: plugin, key: key, approvedAt: now)
-            try save(approvals)
-            return key
+        try home.withLock(home.approveLockFile(plugin)) {
+            try home.withLock {
+                var approvals = try load()
+                let key = BridgeKey.generate()
+                approvals[plugin] = Approval(plugin: plugin, key: key, approvedAt: now)
+                try save(approvals)
+                return key
+            }
         }
     }
 
     /// Mints a new key for `plugin`, gives it to `store`, and puts it in force only once `store` returns.
     ///
-    /// Until then the plugin's old key keeps working, so a `store` that throws changes nothing here.
+    /// Until then the plugin's old key keeps working, so a `store` that throws changes nothing here. Another
+    /// approval or revocation of `plugin` waits until this one is done.
     public func approve(
         _ plugin: BridgePlugin, now: Date = Date(), storingKeyWith store: (BridgeKey) async throws -> Void
     ) async throws {
+        let lock = home.approveLockFile(plugin)
+        // flock blocks its thread, so it waits on one of its own rather than one of the cooperative pool.
+        let descriptor = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try home.hold(lock) })
+            }
+        }
+        defer { close(descriptor) }
         _ = try load()
         let key = BridgeKey.generate()
         try await store(key)
@@ -55,11 +67,13 @@ public struct Approvals: Sendable {
     /// Deletes the key of `plugin`, and returns whether it had one.
     @discardableResult
     public func revoke(_ plugin: BridgePlugin) throws -> Bool {
-        try home.withLock {
-            var approvals = try load()
-            guard approvals.removeValue(forKey: plugin) != nil else { return false }
-            try save(approvals)
-            return true
+        try home.withLock(home.approveLockFile(plugin)) {
+            try home.withLock {
+                var approvals = try load()
+                guard approvals.removeValue(forKey: plugin) != nil else { return false }
+                try save(approvals)
+                return true
+            }
         }
     }
 

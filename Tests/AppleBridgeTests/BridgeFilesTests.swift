@@ -1,5 +1,6 @@
 import AppleBridgeControl
 import Foundation
+import Synchronization
 import Testing
 
 @testable import AppleBridge
@@ -29,7 +30,7 @@ import Testing
         #expect(try mode(home.folder) == 0o700)
         #expect(try mode(home.approvalsFile) == 0o600)
         #expect(try Approvals(home: home).load()[.appleReminders]?.key == key)
-        #expect(try folderEntries() == [".lock", "plugins.json"])
+        #expect(try folderEntries() == [".approve-apple-reminders", ".lock", "plugins.json"])
     }
 
     @Test func anExistingLooseFolderIsMadePrivate() throws {
@@ -52,7 +53,7 @@ import Testing
         #expect(first != second)
         #expect(loaded[.appleReminders]?.key == second)
         #expect(loaded[.appleNotes]?.key == notes)
-        #expect(try folderEntries() == [".lock", "plugins.json"])
+        #expect(try folderEntries() == [".approve-apple-notes", ".approve-apple-reminders", ".lock", "plugins.json"])
     }
 
     @Test func aNewKeyIsInForceOnlyOnceMarfaHasStoredIt() async throws {
@@ -77,6 +78,30 @@ import Testing
         let now = try approvals.load()[.appleReminders]?.key
         #expect(now != nil && now == stored)
         #expect(now != old)
+    }
+
+    @Test func overlappingApprovalsLeaveMarfaWithTheKeyTheBridgeHolds() async throws {
+        let approvals = Approvals(home: home)
+        let marfa = Mutex<BridgeKey?>(nil)
+        let (storing, inStore) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let first = Task {
+            try await approvals.approve(.appleNotes) { key in
+                marfa.withLock { $0 = key }
+                inStore.yield()
+                for await _ in released { break }
+            }
+        }
+        for await _ in storing { break }
+        let second = Task {
+            try await approvals.approve(.appleNotes) { key in marfa.withLock { $0 = key } }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        release.yield()
+        try await first.value
+        try await second.value
+
+        #expect(try approvals.load()[.appleNotes]?.key == marfa.withLock(\.self))
     }
 
     @Test func aCarrierFindsTheHelperWhoseExecutableIsTheBridge() throws {
