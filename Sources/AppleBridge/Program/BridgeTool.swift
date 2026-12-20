@@ -112,8 +112,7 @@ struct BridgeTool: Sendable {
         }
     }
 
-    // Opened as an app, as System Settings does after it quits the bridge to apply a permission, the helper starts
-    // its job; launchd never runs a second bridge.
+    // System Settings opens the helper with no arguments after it quits the bridge to apply a permission.
     private func opened() async -> Exit {
         do {
             if try await service.startIfStopped(program) { return .success }
@@ -630,8 +629,7 @@ struct BridgeTool: Sendable {
         }
     }
 
-    // launchd starts the bridge again only after an exit other than 0, so a quit that isn't the session ending,
-    // such as System Settings quitting it to apply a permission, must not end it with 0.
+    // A quit that isn't the session ending, such as System Settings applying a permission, must not leave it stopped.
     static func exit(after outcome: BridgeHost.Outcome, requested: StopSignal.Request?, underLaunchd: Bool) -> Exit {
         switch outcome {
         case .restart: .restart
