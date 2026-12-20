@@ -12,12 +12,29 @@ public enum AppleBridgeProgram {
             environment: ProcessInfo.processInfo.environment,
             output: { FileHandle.standardOutput.write(Data($0.utf8)) },
             errors: { FileHandle.standardError.write(Data($0.utf8)) })
+        let stops = tool.stops
         Task.detached { exit(await tool.run(arguments).rawValue) }
         // The served bridge is an app with no window, so macOS can show its permission requests.
         if arguments.first == "serve" {
+            let delegate = ServedBridge(stops: stops)
+            NSApplication.shared.delegate = delegate
             NSApplication.shared.setActivationPolicy(.accessory)
-            NSApplication.shared.run()
+            withExtendedLifetime(delegate) { NSApplication.shared.run() }
         }
         dispatchMain()
+    }
+}
+
+@MainActor private final class ServedBridge: NSObject, NSApplicationDelegate {
+    let stops: StopSignal
+
+    init(stops: StopSignal) {
+        self.stops = stops
+    }
+
+    // The bridge exits once it has stopped, as on SIGTERM, so AppKit must not end the process itself.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        stops.request(StopSignal.Request(quitEvent: NSAppleEventManager.shared().currentAppleEvent))
+        return .terminateLater
     }
 }

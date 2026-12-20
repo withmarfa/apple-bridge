@@ -265,6 +265,71 @@ final class Captured: Sendable {
         #expect(tool.launchdFailure == nil)
     }
 
+    private func openedWithoutACommand(
+        _ program: BridgeProgram, launchd: FakeLaunchd, arguments: [String] = []
+    ) async -> (BridgeTool.Exit, Captured) {
+        let captured = Captured()
+        var tool = captured.tool(home: home, launchd: launchd)
+        tool.program = program
+        return (await tool.run(arguments), captured)
+    }
+
+    @Test func openingTheHelperStartsItsJobWithoutStoppingARunningBridge() async throws {
+        let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
+        let carried = temporary.url.appending(path: "Carrier.app/Contents/Helpers/Marfa Apple Bridge.app")
+        let helper = try HelperFixture.write(at: carried, contents: "1")
+        try await BridgeService(home: BridgeHome(folder: home), system: launchd.system).turnOn(helper)
+        let copy = try #require(BridgeProgram(helperAt: BridgeHome(folder: home).installedProgram))
+
+        for (program, arguments) in [(copy, []), (copy, ["-psn_0_1234567"]), (helper, [])] {
+            launchd.forgetCalls()
+            let (exit, captured) = await openedWithoutACommand(program, launchd: launchd, arguments: arguments)
+
+            #expect(exit == .success, "\(arguments)")
+            #expect(captured.output.isEmpty && captured.errors.isEmpty, "\(arguments)")
+            let starts = launchd.calls.map(\.arguments).filter { $0.first == "kickstart" }
+            #expect(starts == [["kickstart", "gui/test/\(BridgeService.label)"]], "\(arguments)")
+            #expect(!launchd.commands.contains("bootout") && !launchd.commands.contains("bootstrap"))
+        }
+    }
+
+    @Test func openingTheHelperWhileTheBridgeIsOffShowsTheUsage() async throws {
+        let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
+        let carried = temporary.url.appending(path: "Carrier.app/Contents/Helpers/Marfa Apple Bridge.app")
+        let helper = try HelperFixture.write(at: carried, contents: "1")
+        let service = BridgeService(home: BridgeHome(folder: home), system: launchd.system)
+        try await service.turnOn(helper)
+        try await service.turnOff()
+        launchd.forgetCalls()
+
+        for arguments in [[], ["-psn_0_1234567"]] {
+            let (exit, captured) = await openedWithoutACommand(helper, launchd: launchd, arguments: arguments)
+
+            #expect(exit == .usage, "\(arguments)")
+            #expect(captured.errors.contains("usage: apple-bridge <command>"), "\(arguments)")
+        }
+        #expect(!launchd.commands.contains("kickstart") && !launchd.commands.contains("bootstrap"))
+    }
+
+    @Test func openingAnotherProgramShowsTheUsageAndLeavesTheJob() async throws {
+        let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
+        let carried = temporary.url.appending(path: "Carrier.app/Contents/Helpers/Marfa Apple Bridge.app")
+        try await BridgeService(home: BridgeHome(folder: home), system: launchd.system)
+            .turnOn(try HelperFixture.write(at: carried, contents: "1"))
+        let another = try HelperFixture.write(
+            at: temporary.url.appending(path: "Other.app"), contents: "1", identifier: "com.example.other")
+        let bare = BridgeProgram(bareExecutable: temporary.url.appending(path: "apple-bridge"))
+        launchd.forgetCalls()
+
+        for program in [another, bare] {
+            let (exit, captured) = await openedWithoutACommand(program, launchd: launchd)
+
+            #expect(exit == .usage, "\(program.executable.path)")
+            #expect(captured.errors.contains("usage: apple-bridge <command>"))
+        }
+        #expect(!launchd.commands.contains("kickstart"))
+    }
+
     @Test func turningTheServiceOffAndUninstalling() async throws {
         let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
         let carried = temporary.url.appending(path: "Carrier.app/Contents/Helpers/Marfa Apple Bridge.app")

@@ -7,7 +7,8 @@ This guide shows how to carry the Apple bridge in your own Mac app, so your app 
 When launchd runs a helper nested inside your app, macOS credits the helper's privacy permissions, such as Full Disk Access or access to Reminders, to your app, and its permission requests name your app. So your app carries the bridge as a signed helper app, and the package runs a copy of it from outside your app:
 
 - Turning the bridge on installs a copy of the helper at `~/Library/Application Support/WithMarfa/Apple Bridge/Marfa Apple Bridge.app`, writes the launchd job `~/Library/LaunchAgents/so.marfa.apple-bridge.plist`, which runs the copy's executable, and starts it.
-- The copy holds its own permissions, keeps running when your app quits, starts at login, and starts again after a crash.
+- The copy holds its own permissions, keeps running when your app quits, starts at login, and starts again after a crash. It also starts again when System Settings quits it to apply a permission, or when another app quits it, unless the person is logging out, restarting, or shutting down.
+- Opening the copy, or the helper your app carries, with no arguments, as System Settings does after it quits the bridge or as a double-click in Finder does, starts the bridge when it's on and not running. It never starts a second bridge. When the bridge is off, the program prints its usage and exits.
 - When the helper your app carries differs from the copy, turning the bridge on or restarting it replaces the copy: the package stops the bridge, copies the helper beside the old copy, checks the new copy's signature, swaps it in with one rename, and starts the bridge again. A copy of a newer build stays.
 - The package installs only a helper whose signature checks out, and never replaces a copy whose designated requirement your helper doesn't meet, such as one signed by another team, unless you ask. A failed check leaves the running copy as it was. The package checks a signature when it installs a copy, not each time launchd runs it.
 - Turning the bridge off stops it and removes the launchd job. The copy stays until the person removes the bridge.
@@ -127,7 +128,7 @@ if let message = reply.message {
 }
 ```
 
-For Full Disk Access, the bridge opens System Settings at Full Disk Access and shows its copy in Finder, so the person can turn it on or drag the copy into the list. A bridge run by launchd starts again on its own once it sees a new Full Disk Access or Reminders grant, since a running process can't use one. It checks soon after each request, then less and less often, and at least once an hour, so ask `.refresh` to have it check at once. For the Notes shortcut, the bridge opens the shortcut in Shortcuts.
+For Full Disk Access, the bridge opens System Settings at Full Disk Access and shows its copy in Finder, so the person can turn it on or drag the copy into the list. A bridge run by launchd starts again on its own once it sees a new Full Disk Access or Reminders grant, since a running process can't use one, or when the person chooses **Quit & Reopen** in System Settings. It checks soon after each request, then less and less often, and at least once an hour, so ask `.refresh` to have it check at once. For the Notes shortcut, the bridge opens the shortcut in Shortcuts.
 
 The reply carries the bridge's status, checked in a new process, so it shows a grant the person has just made. Ask `.refresh` when the person comes back from System Settings, and `.selfTest(_:)` to run a self-test. `ask(_:waitingUpTo:)` throws `BridgeRequestError.notRunning` at once when no bridge is running.
 
