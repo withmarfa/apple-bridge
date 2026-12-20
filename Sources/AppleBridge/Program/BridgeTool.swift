@@ -54,6 +54,7 @@ struct BridgeTool: Sendable {
     var host = HostSystem.live
     var serviceSystem = ServiceSystem.live
     var program = BridgeProgram.running()
+    var stops = StopSignal()
     #if DEBUG
     var debugBuild = true
     #else
@@ -76,10 +77,9 @@ struct BridgeTool: Sendable {
     }
 
     func run(_ arguments: [String]) async -> Exit {
-        guard let command = arguments.first else {
-            errors(Self.usage)
-            return .usage
-        }
+        // Launch Services can add a process serial number when it opens an app.
+        let arguments = arguments.filter { !$0.hasPrefix("-psn_") }
+        guard let command = arguments.first else { return await opened() }
         if home != BridgeHome.resolve(environment: environment) {
             errors(
                 "apple-bridge: a release build of the bridge ignores \(BridgeHome.environmentVariable) and "
@@ -110,6 +110,19 @@ struct BridgeTool: Sendable {
             errors(Self.usage)
             return .usage
         }
+    }
+
+    // Opened as an app, as System Settings does after it quits the bridge to apply a permission, the helper starts
+    // its job; launchd never runs a second bridge.
+    private func opened() async -> Exit {
+        do {
+            if try await service.startIfStopped(program) { return .success }
+        } catch {
+            errors("apple-bridge: \(describe(error))\n")
+            return .failure
+        }
+        errors(Self.usage)
+        return .usage
     }
 
     private func plugin(named name: String) -> BridgePlugin? {
@@ -596,24 +609,34 @@ struct BridgeTool: Sendable {
                 return .failure(error)
             }
         }
-        let stops = [SIGTERM, SIGINT].map { signal in
+        stops.whenRequested { running.cancel() }
+        let signals = [SIGTERM, SIGINT].map { signal in
             Darwin.signal(signal, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: signal, queue: .global())
-            source.setEventHandler { running.cancel() }
+            source.setEventHandler { [stops] in stops.request(.stop) }
             source.resume()
             return source
         }
-        defer { stops.forEach { $0.cancel() } }
+        defer { signals.forEach { $0.cancel() } }
         switch await running.value {
-        case .success(.stopped): return .success
-        case .success(.restart): return .restart
-        case .success(.failed): return .failure
+        case .success(let outcome):
+            return Self.exit(after: outcome, requested: stops.requested, underLaunchd: self.host.startedByLaunchd())
         case .failure(.anotherRunning):
             errors("apple-bridge: another bridge is running with the folder \(home.folder.path).\n")
             return .failure
         case .failure(.file(let error)):
             errors("apple-bridge: \(error)\n")
             return .failure
+        }
+    }
+
+    // launchd starts the bridge again only after an exit other than 0, so a quit that isn't the session ending,
+    // such as System Settings quitting it to apply a permission, must not end it with 0.
+    static func exit(after outcome: BridgeHost.Outcome, requested: StopSignal.Request?, underLaunchd: Bool) -> Exit {
+        switch outcome {
+        case .restart: .restart
+        case .failed: .failure
+        case .stopped: requested == .restart && underLaunchd ? .restart : .success
         }
     }
 }

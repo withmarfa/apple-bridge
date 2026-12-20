@@ -137,6 +137,18 @@ public struct BridgeService: Sendable {
         }
     }
 
+    // Starts the job when it runs a copy of `program`'s helper and is stopped, and returns whether it runs one.
+    // `kickstart` without `-k` leaves a running bridge, or one launchd is starting again, as it is.
+    package func startIfStopped(_ program: BridgeProgram) async throws(BridgeServiceError) -> Bool {
+        try await detached { () throws(BridgeServiceError) -> Bool in
+            guard let identifier = program.bundleIdentifier, let runs = jobProgram(),
+                Self.program(running: runs)?.bundleIdentifier == identifier, isLoaded()
+            else { return false }
+            try launchctl(["kickstart", target])
+            return true
+        }
+    }
+
     public static func openLoginItemsSettings() {
         SMAppService.openSystemSettingsLoginItems()
     }
