@@ -44,10 +44,10 @@ Don't link the library `AppleBridge` to your app. It's the bridge itself, and on
    | Key | Value |
    | --- | --- |
    | `CFBundleExecutable` | `apple-bridge`. The package finds the helper by this name. |
-   | `CFBundleIdentifier` | Your own, such as your app's identifier followed by `.apple-bridge`. |
+   | `CFBundleIdentifier` | One that names the bridge, not your app, such as `so.marfa.apple-bridge`. macOS keeps the bridge's permissions for this identifier and your team, so every app your team signs that carries the bridge shares one copy and its permissions. Give a development build its own identifier. |
    | `CFBundleName` and `CFBundleDisplayName` | `Marfa Apple Bridge`. System Settings lists the bridge by this name. |
    | `CFBundlePackageType` | `APPL` |
-   | `CFBundleShortVersionString` and `CFBundleVersion` | Your app's version and build. |
+   | `CFBundleShortVersionString` and `CFBundleVersion` | The version of apple-bridge you pin, such as `0.0.6`. The package compares `CFBundleVersion` to keep the newer bridge when two apps carry it. |
    | `LSMinimumSystemVersion` | `27.0` |
    | `LSUIElement` | `YES`, so the bridge shows no Dock icon. |
    | `NSRemindersFullAccessUsageDescription` | "Marfa Apple Bridge changes your reminders for the Marfa plugins you approve." |
