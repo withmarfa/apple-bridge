@@ -142,7 +142,7 @@ try await Approvals(home: service.home).approve(.appleReminders) { key in
 }
 ```
 
-The new key is in force only once the closure returns. If it throws, the plugin's old key keeps working. When the bridge's port isn't 47219, store it in the plugin's setting `apple_bridge_port` too. `revoke(_:)` deletes a plugin's key.
+The new key is in force only once the closure returns. If it throws, the plugin's old key keeps working. The plugin takes the bridge's port from the bridge's own settings, so store nothing else. `revoke(_:)` deletes a plugin's key.
 
 ## Run the bridge for development
 
