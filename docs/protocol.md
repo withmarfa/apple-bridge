@@ -5,6 +5,7 @@ This page is the reference for the HTTP protocol the Apple bridge serves to Marf
 ## Transport
 
 - The bridge listens on `127.0.0.1` only, never on another interface. The port is 47219 unless the owner sets another with `apple-bridge port <n>`.
+- A client finds the port in the bridge's own settings, and takes it from nowhere else: `port`, a whole number from 1024 to 65535, in the JSON object in `~/Library/Application Support/WithMarfa/Apple Bridge/bridge.json`. When there is no such file, the port is 47219. Marfa's connector host reads the file for the connectors it runs, whose sandbox keeps them from it, and tells each one the port.
 - The bridge speaks HTTP/1.1 only, with no TLS.
 - The bridge never moves to another port on its own. If another program holds the port, the bridge serves nothing, reports the port as in use in `apple-bridge status` and to the app that carries it, and tries the same port again every 30 seconds.
 

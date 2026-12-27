@@ -55,7 +55,7 @@ The tests use synthetic databases in a temporary folder. They never read Apple's
 
 An app that carries the bridge turns it on, and the bridge then runs from its own copy as a service that starts at login. To carry the bridge in your app, see [Carry the Apple bridge in a Mac app](docs/carrying-the-bridge.md).
 
-The service runs for each person on the Mac who turns it on, but the port belongs to the Mac. With two people logged in, the second person's bridge finds the port in use and doesn't serve, and its status says so. To run a bridge for each, set another port for one of them with `apple-bridge port`, and store that port in their plugins' `apple_bridge_port` setting.
+The service runs for each person on the Mac who turns it on, but the port belongs to the Mac. With two people logged in, the second person's bridge finds the port in use and doesn't serve, and its status says so. To run a bridge for each, set another port for one of them with `apple-bridge port`. Their plugins find it in the bridge's settings.
 
 For development, run the bridge in a terminal. It has the permissions of the terminal app, and keeps its files in `APPLE_BRIDGE_HOME`, apart from the bridge you use:
 
