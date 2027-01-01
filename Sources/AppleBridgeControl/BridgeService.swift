@@ -77,7 +77,9 @@ public struct BridgeService: Sendable {
                     }
                     return run.installation
                 case .off, .turnedOffInLoginItems, .carriedByAnother(nil):
-                    let placed = try place(program, replacingAnother: false, replacingNewer: false)
+                    // Nothing documents that turning it off in Login Items stops a bridge that runs.
+                    let placed = try place(
+                        program, replacingAnother: false, replacingNewer: false, stopping: bootout)
                     if let previous = placed.previous { try? FileManager.default.removeItem(at: previous) }
                     return placed.installation
                 }
@@ -334,7 +336,7 @@ public struct BridgeService: Sendable {
     // so the installed copy is always either the old one or the new one, whole.
     private func place(
         _ program: BridgeProgram, replacingAnother: Bool, replacingNewer: Bool,
-        stopping: () throws(BridgeServiceError) -> Void = {}
+        stopping: () throws(BridgeServiceError) -> Void
     ) throws(BridgeServiceError) -> Placement {
         guard let source = program.bundle else { throw .notAnApp }
         removeTemporaries()

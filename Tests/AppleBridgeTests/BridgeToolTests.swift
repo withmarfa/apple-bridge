@@ -216,7 +216,7 @@ final class Captured: Sendable {
         #expect(try await install("2").0 == .success)
         let (older, kept) = try await install("1")
         #expect(older == .success && kept.errors.contains("is newer than this one"))
-        #expect(launchd.calls.isEmpty)
+        #expect(!launchd.commands.contains("bootstrap"))
 
         let service = BridgeService(home: BridgeHome(folder: home), system: launchd.system)
         try await service.turnOn(try #require(service.installedCopy))

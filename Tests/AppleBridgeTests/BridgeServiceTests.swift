@@ -590,9 +590,23 @@ import Testing
 
         #expect(installed() == "2")
         #expect(leftovers().isEmpty)
-        #expect(launchd.calls.isEmpty)
+        #expect(!launchd.commands.contains("bootstrap"))
         #expect(!exists(service.plistFile))
         #expect(await service.state() == .off)
+    }
+
+    @Test func installingWhileTurnedOffInLoginItemsStopsABridgeThatStillRuns() async throws {
+        try await service.turnOn(try helper("1"))
+        launchd.refuseInLoginItems(true)
+        launchd.forgetCalls()
+
+        #expect(try await service.install(try helper("2")) == .installed)
+
+        let changes = launchd.calls.filter { $0.arguments[0] != "print" }
+        #expect(changes.map(\.arguments.first) == ["bootout"])
+        #expect(changes.map(\.installed) == ["1"])
+        #expect(!launchd.isLoaded)
+        #expect(installed() == "2")
     }
 
     @Test func anInstallStoppedBeforeItsSwapLeavesAWholeCopyAndTheNextOneFinishes() async throws {
