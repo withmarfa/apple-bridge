@@ -61,6 +61,9 @@ public struct BridgeService: Sendable {
 
     /// Installs or updates the copy of `program`, and never turns the bridge on.
     ///
+    /// The copy it replaces stays until the new one has reported, which while the bridge is off means until it is
+    /// next turned on.
+    ///
     /// While the bridge is on, it starts the new copy and waits for it to report, as
     /// ``turnOn(_:replacingAnother:replacingNewer:)`` does. Refuses while the job runs another app's bridge or the
     /// copy has another signer.
@@ -78,10 +81,7 @@ public struct BridgeService: Sendable {
                     return run.installation
                 case .off, .turnedOffInLoginItems, .carriedByAnother(nil):
                     // Nothing documents that turning it off in Login Items stops a bridge that runs.
-                    let placed = try place(
-                        program, replacingAnother: false, replacingNewer: false, stopping: bootout)
-                    if let previous = placed.previous { try? FileManager.default.removeItem(at: previous) }
-                    return placed.installation
+                    return try place(program, replacingAnother: false, replacingNewer: false, stopping: bootout)
                 }
             }
         }
@@ -93,8 +93,8 @@ public struct BridgeService: Sendable {
     /// and keeps a copy of a newer build unless `replacingNewer`. Never installs a helper whose signature does not
     /// check out, nor as the first copy one that ``BridgeProgram/teamIdentifier`` didn't sign, except in a debug build.
     ///
-    /// Returns the bridge's status once it reports, or `nil` when it doesn't within 30 seconds. When a new copy
-    /// doesn't start or report, it puts the copy before it back, starts that, and throws
+    /// Returns the bridge's status once it reports, or `nil` when it doesn't within 30 seconds. When a copy that
+    /// hasn't reported since it was installed doesn't, it puts the copy before it back, starts that, and throws
     /// ``BridgeServiceError/putBack(after:runs:)``.
     @discardableResult
     public func turnOn(_ program: BridgeProgram, replacingAnother: Bool = false, replacingNewer: Bool = false)
@@ -139,6 +139,7 @@ public struct BridgeService: Sendable {
                 if another == nil { try stopAndRemoveJob() }
                 let copy = home.installedProgram
                 if linkTarget(system.commandLink) == executable(in: copy) { unlink(system.commandLink.path) }
+                discardPrevious()
                 removeTemporaries()
                 // tccutil finds the identifier through Launch Services, which loses it with the copy (macOS 27.2).
                 var forgot = false
@@ -260,35 +261,33 @@ public struct BridgeService: Sendable {
         var installation: Installation
         // When the bridge was started, or `nil` when it was left running.
         var began: Date?
-        // Set once a copy that replaced another has reported.
+        // Set once a copy with a previous one to go back to has reported.
         var status: BridgeStatus?
     }
 
-    // Keeps the replaced copy until the new one reports, so the service lock must be held until this returns.
+    // Also finishes an update that was stopped before its copy reported, which the previous copy still there shows.
     private func run(
         _ program: BridgeProgram, replacingAnother: Bool, replacingNewer: Bool, restarting: Bool
     ) throws(BridgeServiceError) -> Run {
         var loaded = isLoaded()
         var stopped = false
-        var previous: URL?
+        var placed = false
         do throws(BridgeServiceError) {
-            let placed = try place(
+            let installation = try place(
                 program, replacingAnother: replacingAnother, replacingNewer: replacingNewer,
                 stopping: { () throws(BridgeServiceError) in
                     stopped = loaded
                     if loaded { try bootout() }
                     loaded = false
                 })
-            previous = placed.previous
+            placed = true
             let began = try startCopy(loaded: loaded, restarting: restarting)
-            guard let previous, let began else {
-                return Run(installation: placed.installation, began: began, status: nil)
-            }
-            guard let status = waitForStatus(since: began) else { throw .didNotReport }
-            try? FileManager.default.removeItem(at: previous)
-            return Run(installation: placed.installation, began: began, status: status)
+            guard hasPrevious else { return Run(installation: installation, began: began, status: nil) }
+            guard let status = waitForStatus(since: began ?? .distantPast) else { throw .didNotReport }
+            discardPrevious()
+            return Run(installation: installation, began: began, status: status)
         } catch {
-            if let previous { throw .putBack(after: error, runs: try putBack(previous)) }
+            if placed, hasPrevious { throw .putBack(after: error, runs: try putBack()) }
             if stopped { try? bootstrap() }
             throw error
         }
@@ -312,13 +311,16 @@ public struct BridgeService: Sendable {
     }
 
     // Returns whether the copy that is back reports.
-    private func putBack(_ previous: URL) throws(BridgeServiceError) -> Bool {
+    private func putBack() throws(BridgeServiceError) -> Bool {
         try? bootout()
         let installed = home.installedProgram
-        guard renamex_np(previous.path, installed.path, UInt32(RENAME_SWAP)) == 0 else {
+        // Swapping the previous copy itself would leave the failed one under its name if this process stopped there.
+        let copy = (try? temporaryCopy(of: home.previousProgram)) ?? home.previousProgram
+        guard renamex_np(copy.path, installed.path, UInt32(RENAME_SWAP)) == 0 else {
             throw .file(.system("rename", installed.path, errno))
         }
-        try? FileManager.default.removeItem(at: previous)
+        discardPrevious()
+        removeTemporaries()
         system.register(installed)
         if let copy = installedCopy { _ = try? writeJob(for: copy) }
         let began = Date()
@@ -326,18 +328,13 @@ public struct BridgeService: Sendable {
         return waitForStatus(since: began) != nil
     }
 
-    private struct Placement {
-        var installation: Installation
-        // The copy it replaced, whole, for the caller to put back or remove.
-        var previous: URL?
-    }
-
     // Copies `program` beside the installed copy, checks the copy's signature, and swaps it in with one rename,
-    // so the installed copy is always either the old one or the new one, whole.
+    // so the installed copy is always either the old one or the new one, whole. The last copy that reported stays
+    // as the previous one.
     private func place(
         _ program: BridgeProgram, replacingAnother: Bool, replacingNewer: Bool,
         stopping: () throws(BridgeServiceError) -> Void
-    ) throws(BridgeServiceError) -> Placement {
+    ) throws(BridgeServiceError) -> Installation {
         guard let source = program.bundle else { throw .notAnApp }
         removeTemporaries()
         let installed = home.installedProgram
@@ -348,15 +345,15 @@ public struct BridgeService: Sendable {
         case .invalid(let reason): throw .signature("\(source.path): \(reason)")
         }
         if source.resolvingSymlinksInPath() == installed.resolvingSymlinksInPath() {
-            return Placement(installation: .current)
+            return .current
         }
         let replaced = installedCopy
         if let replaced {
-            if system.checkCode(installed) == wanted { return Placement(installation: .current) }
+            if system.checkCode(installed) == wanted { return .current }
             if isAnothers(replaced, carrying: program) {
                 guard replacingAnother else { throw .carriedByAnother(replaced) }
             } else if Self.isNewer(replaced, than: program), !replacingNewer {
-                return Placement(installation: .keptNewer)
+                return .keptNewer
             }
         } else if !system.acceptsFirstInstall(source) {
             throw .notSignedByTeam(team)
@@ -364,19 +361,14 @@ public struct BridgeService: Sendable {
         if team == nil, inStandardHome, !replacingAnother { throw .signedWithoutTeam }
         let exists = FileManager.default.fileExists(atPath: installed.path)
         try prepareHome()
-        let copy = home.folder.appending(
-            path: "\(Self.temporaryPrefix)\(UUID().uuidString).app", directoryHint: .isDirectory)
-        guard copyfile(source.path, copy.path, nil, copyfile_flags_t(COPYFILE_CLONE | COPYFILE_RECURSIVE)) == 0 else {
-            let code = errno
-            try? FileManager.default.removeItem(at: copy)
-            throw .file(.system("copyfile", copy.path, code))
-        }
+        let copy = try temporaryCopy(of: source)
         removeQuarantine(from: copy)
         guard system.checkCode(copy) == wanted else {
             try? FileManager.default.removeItem(at: copy)
             throw .signature("\(copy.path): the copy doesn't match the signed helper it was copied from")
         }
         do {
+            if replaced != nil { try keepPrevious() }
             try stopping()
         } catch {
             try? FileManager.default.removeItem(at: copy)
@@ -391,11 +383,41 @@ public struct BridgeService: Sendable {
             throw .file(.system("rename", installed.path, code))
         }
         system.register(installed)
-        guard replaced != nil else {
-            if exists { try? FileManager.default.removeItem(at: copy) }
-            return Placement(installation: .installed)
+        if exists { try? FileManager.default.removeItem(at: copy) }
+        return .installed
+    }
+
+    private var hasPrevious: Bool { FileManager.default.fileExists(atPath: home.previousProgram.path) }
+
+    // Leaves a previous copy that is already there while the installed one hasn't reported.
+    private func keepPrevious() throws(BridgeServiceError) {
+        if report(since: .distantPast) != nil { discardPrevious() }
+        guard !hasPrevious else { return }
+        let copy = try temporaryCopy(of: home.installedProgram)
+        guard rename(copy.path, home.previousProgram.path) == 0 else {
+            throw .file(.system("rename", home.previousProgram.path, errno))
         }
-        return Placement(installation: .installed, previous: copy)
+    }
+
+    // Renamed first, so a removal that is stopped halfway never leaves a part to go back to.
+    private func discardPrevious() {
+        let discarded = temporaryBundle()
+        rename(home.previousProgram.path, discarded.path)
+        try? FileManager.default.removeItem(at: discarded)
+    }
+
+    private func temporaryBundle() -> URL {
+        home.folder.appending(path: "\(Self.temporaryPrefix)\(UUID().uuidString).app", directoryHint: .isDirectory)
+    }
+
+    private func temporaryCopy(of bundle: URL) throws(BridgeServiceError) -> URL {
+        let copy = temporaryBundle()
+        guard copyfile(bundle.path, copy.path, nil, copyfile_flags_t(COPYFILE_CLONE | COPYFILE_RECURSIVE)) == 0 else {
+            let code = errno
+            try? FileManager.default.removeItem(at: copy)
+            throw .file(.system("copyfile", copy.path, code))
+        }
+        return copy
     }
 
     // Launch Services can run a quarantined app from a random read-only folder, where it isn't the program the job
@@ -412,7 +434,7 @@ public struct BridgeService: Sendable {
 
     static let temporaryPrefix = ".Marfa Apple Bridge."
 
-    // A copy or an old copy that a stopped install left behind; the installed copy itself never matches.
+    // Neither the installed copy nor the previous one matches.
     private func removeTemporaries() {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: home.folder.path)) ?? []
         for name in names where name.hasPrefix(Self.temporaryPrefix) && name.hasSuffix(".app") {
@@ -530,14 +552,17 @@ public struct BridgeService: Sendable {
         return nil
     }
 
+    private func report(since began: Date) -> BridgeStatus? {
+        guard let status = BridgeStatus.read(home: home), status.isCurrent(), status.server != .starting,
+            status.startedAt >= began.addingTimeInterval(-1)
+        else { return nil }
+        return status
+    }
+
     private func waitForStatus(since began: Date) -> BridgeStatus? {
         let deadline = Date().addingTimeInterval(system.statusWait)
         while true {
-            if let status = BridgeStatus.read(home: home), status.isCurrent(), status.server != .starting,
-                status.startedAt >= began.addingTimeInterval(-1)
-            {
-                return status
-            }
+            if let status = report(since: began) { return status }
             guard Date() < deadline else { return nil }
             Thread.sleep(forTimeInterval: 0.25)
         }

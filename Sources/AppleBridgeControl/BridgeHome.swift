@@ -33,6 +33,10 @@ public struct BridgeHome: Sendable, Equatable {
     public var installedProgram: URL {
         folder.appending(path: "Marfa Apple Bridge.app", directoryHint: .isDirectory)
     }
+    // The copy to go back to, kept until the installed one has reported.
+    package var previousProgram: URL {
+        folder.appending(path: ".Marfa Apple Bridge (previous).app", directoryHint: .isDirectory)
+    }
     package var requestsFolder: URL { folder.appending(path: "requests", directoryHint: .isDirectory) }
     package var repliesFolder: URL { folder.appending(path: "replies", directoryHint: .isDirectory) }
     package var journalFile: URL { folder.appending(path: "journal.json", directoryHint: .notDirectory) }
