@@ -282,8 +282,10 @@ public struct BridgeService: Sendable {
                 })
             placed = true
             let began = try startCopy(loaded: loaded, restarting: restarting)
-            guard hasPrevious else { return Run(installation: installation, began: began, status: nil) }
-            guard let status = waitForStatus(since: began ?? .distantPast) else { throw .didNotReport }
+            guard hasPrevious, let began else {
+                return Run(installation: installation, began: began, status: nil)
+            }
+            guard let status = waitForStatus(since: began) else { throw .didNotReport }
             discardPrevious()
             return Run(installation: installation, began: began, status: status)
         } catch {
@@ -298,7 +300,8 @@ public struct BridgeService: Sendable {
         guard let copy = installedCopy else { throw .notAnApp }
         let jobChanged = try writeJob(for: copy)
         linkCommand(to: copy.executable)
-        if loaded, !jobChanged {
+        // With a previous copy still there, what runs can be a bridge that a stopped command was stopping.
+        if loaded, !jobChanged, !hasPrevious {
             guard restarting || runningPID() == nil else { return nil }
             let began = Date()
             try launchctl(restarting ? ["kickstart", "-k", target] : ["kickstart", target])

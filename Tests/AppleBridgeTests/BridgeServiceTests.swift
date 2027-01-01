@@ -678,6 +678,17 @@ import Testing
         #expect(leftovers().isEmpty)
     }
 
+    @Test func aBridgeThatAStoppedUpdateWasStoppingIsStartedAgain() async throws {
+        try await service.turnOn(try helper("1"))
+        try HelperFixture.write(at: home.previousProgram, contents: "0")
+        launchd.takesToStop(0.5)
+        _ = launchd.system.launchctl(["bootout", "gui/test/\(BridgeService.label)"])
+
+        #expect(try await service.turnOn(try helper("1")) != nil)
+
+        #expect(installed() == "1" && launchd.isLoaded)
+    }
+
     @Test func aCopyThatNeverReportedIsNotTheOneToGoBackTo() async throws {
         try await stopAnInstallAfterItsSwap()
         launchd.breaks("2")
