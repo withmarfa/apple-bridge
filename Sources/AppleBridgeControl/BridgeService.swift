@@ -505,10 +505,11 @@ public struct BridgeService: Sendable {
         try waitUntilStopped()
     }
 
-    // Exit 3 (ESRCH) and 113 ("Could not find specified service", macOS 27) mean the job wasn't loaded.
+    // Exit 3 (ESRCH), 112 ("Could not find domain", with no login session, macOS 27) and 113 ("Could not find specified
+    // service") mean the job wasn't loaded.
     private func requestStop() throws(BridgeServiceError) {
         let result = system.launchctl(["bootout", target])
-        guard [0, 3, 113].contains(result.status) else { throw .launchd(result.output) }
+        guard [0, 3, 112, 113].contains(result.status) else { throw .launchd(result.output) }
     }
 
     // `bootout` returns at once, and launchd lists the job until its process has exited (macOS 27.3). `bootout --wait`

@@ -29,6 +29,7 @@ final class FakeLaunchd: Sendable {
         var refusedBootstraps = 0
         var stopTime: TimeInterval = 0.1
         var loginItemsRefuse = false
+        var loggedIn = true
         var corruptCopies = false
         var reports = true
         // Programs that stop as soon as they start, by what their executable holds.
@@ -83,6 +84,7 @@ final class FakeLaunchd: Sendable {
     func takesToStop(_ seconds: TimeInterval) { state.withLock { $0.stopTime = seconds } }
     func refuseBootstraps(_ count: Int) { state.withLock { $0.refusedBootstraps = count } }
     func refuseInLoginItems(_ refuse: Bool) { state.withLock { $0.loginItemsRefuse = refuse } }
+    func logOut() { state.withLock { ($0.loggedIn, $0.loaded, $0.pid) = (false, false, nil) } }
     func corruptCopies(_ corrupt: Bool) { state.withLock { $0.corruptCopies = corrupt } }
     func reports(_ reports: Bool) { state.withLock { $0.reports = reports } }
     func breaks(_ contents: String) { state.withLock { _ = $0.broken.insert(contents) } }
@@ -113,6 +115,7 @@ final class FakeLaunchd: Sendable {
                 state.loaded = false
                 state.pid = nil
             }
+            guard state.loggedIn else { return ((112, "Could not find domain for user gui: 501"), false) }
             switch arguments.first {
             case "print":
                 guard state.loaded else { return ((113, "Could not find service"), false) }

@@ -618,6 +618,17 @@ import Testing
         #expect(installed() == "2")
     }
 
+    @Test func installingAndRemovingNeedNoLoginSession() async throws {
+        launchd.logOut()
+
+        #expect(try await service.install(try helper("1")) == .installed)
+        #expect(installed() == "1")
+
+        try await service.turnOff()
+        try await service.uninstall()
+        #expect(!exists(home.installedProgram))
+    }
+
     @Test func anInstallStoppedBeforeItsSwapLeavesAWholeCopyAndTheNextOneFinishes() async throws {
         try await service.turnOn(try helper("1"))
         // What it leaves when it is stopped then: the job unloaded but still written, and a part of the new copy.
