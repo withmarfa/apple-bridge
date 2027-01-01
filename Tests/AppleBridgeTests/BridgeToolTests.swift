@@ -189,6 +189,26 @@ final class Captured: Sendable {
         #expect(plugins.count { $0["approved"] as? Bool == true } == 1)
     }
 
+    @Test func aServerStateOfANewerBridgeIsUnknownAndTheRestStays() async throws {
+        let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
+        let helper = try HelperFixture.write(at: temporary.url.appending(path: "Bridge.app"), contents: "7")
+        let bridgeHome = BridgeHome(folder: home)
+        try await BridgeService(home: bridgeHome, system: launchd.system).turnOn(helper)
+        var newer = try #require(try bridgeHome.object(in: bridgeHome.statusFile))
+        newer["server"] = ["paused": [String: String]()]
+        newer["permissions"] = ["reminders": "granted"]
+        try bridgeHome.store(newer, in: bridgeHome.statusFile)
+
+        let status = try await json(launchd)
+
+        #expect(status["running"] as? Bool == true)
+        #expect(status["server"] as? NSDictionary == ["state": "unknown"])
+        let permissions = try #require(status["permissions"] as? [[String: String]])
+        #expect(permissions.first { $0["name"] == "reminders" }?["state"] == "granted")
+        let (exit, captured) = await run("status", launchd: launchd)
+        #expect(exit == .failure && captured.output.contains("Bridge: running, in a state this version doesn't know\n"))
+    }
+
     @Test func statusAsJSONReportsAFileItCantRead() async throws {
         let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
         try BridgeHome(folder: home).writeAtomically(Data("{".utf8), to: BridgeHome(folder: home).approvalsFile)

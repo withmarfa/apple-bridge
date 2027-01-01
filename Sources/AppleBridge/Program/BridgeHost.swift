@@ -249,7 +249,7 @@ final class BridgeHost: Sendable {
                     + "\(configuration.portRetryInterval.components.seconds) seconds.\n")
             Task { await self.checkWhoHolds(port) }
         case .failed(let reason): say("apple-bridge: the server stopped: \(reason)\n")
-        case .starting: break
+        case .starting, .unknown: break
         }
     }
 

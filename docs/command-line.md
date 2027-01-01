@@ -90,7 +90,7 @@ A field that is unknown or doesn't apply is left out. Later versions can add fie
 | `service` | `on`; `off`; `turnedOffInLoginItems`, when the person turned it off in System Settings; or `anotherProgram`, when the launchd job runs something other than this copy. |
 | `running` | Whether the bridge runs and reported in the last 45 seconds. A bridge that is on can take a few seconds to start. |
 | `server` | What the running bridge says of its server. Left out when the bridge isn't running. |
-| `server.state` | `starting`; `running`, with `port`; `portInUse`, with `port` and with `byBridge`, which is `true` when another Apple bridge holds the port; or `failed`, with `reason`. |
+| `server.state` | `starting`; `running`, with `port`; `portInUse`, with `port` and with `byBridge`, which is `true` when another Apple bridge holds the port; `failed`, with `reason`; or `unknown`, when a bridge of another version is in a state this version doesn't know. |
 | `port` | The port in the bridge's settings. Left out when the settings can't be read. |
 | `permissions` | Each permission the bridge can hold: its `name`, as `allow` takes it, and its `state`. |
 | `permissions[].state` | `granted`; `addOnly`, when Reminders allows only adding; `denied`; `restricted`, when this Mac's settings or a profile don't allow it; `notAsked`; or `unknown`, when the bridge isn't running, hasn't checked yet or can't tell. |

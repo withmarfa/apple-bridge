@@ -316,6 +316,9 @@ struct BridgeTool: Sendable {
         case .failed(let reason)?:
             output("Bridge: not serving: \(reason)\n")
             return .failure
+        case .unknown?:
+            output("Bridge: running, in a state this version doesn't know\n")
+            return .failure
         case .running(let serving)?:
             port = serving
         }
@@ -580,7 +583,7 @@ struct BridgeTool: Sendable {
         switch status.server {
         case .running(let port): errors("\(started) It serves on 127.0.0.1:\(port).\n")
         case .portInUse(let port, _): errors("\(started) Port \(port) is in use by another program.\n")
-        case .starting, .failed: errors("\(started)\n")
+        case .starting, .failed, .unknown: errors("\(started)\n")
         }
         return .success
     }

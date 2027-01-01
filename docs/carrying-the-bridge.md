@@ -127,7 +127,7 @@ Everything else on this page works the same way with that copy: its state, statu
 `BridgeStatus.read(home:)` returns what the running bridge last wrote: its program, port, server state, permissions and approved plugins. The bridge rewrites it every 10 seconds.
 
 - `isCurrent()` is `false` when the bridge stopped, even though its last status is still there.
-- `server` is `.failed(reason:)` while the bridge runs but can't serve, such as when it can't read `bridge.json`. The bridge serves once the file can be read again; `setPort(_:)` replaces it.
+- `server` is `.failed(reason:)` while the bridge runs but can't serve, such as when it can't read `bridge.json`. The bridge serves once the file can be read again; `setPort(_:)` replaces it. It's `.unknown` when a newer bridge runs in a state your version of the package doesn't know.
 - `keepsStopping()` is `true` when the bridge started 5 times or more in 2 minutes.
 - `permissions` are the bridge's own. Never check a permission in your own process: your app's permissions aren't the bridge's.
 

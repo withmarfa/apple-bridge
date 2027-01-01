@@ -22,6 +22,7 @@ struct StatusReport: Encodable {
             case running
             case portInUse
             case failed
+            case unknown
         }
 
         let state: State
@@ -74,6 +75,7 @@ struct StatusReport: Encodable {
             case .running(let port): Server(state: .running, port: port)
             case .portInUse(let port, let byBridge): Server(state: .portInUse, port: port, byBridge: byBridge)
             case .failed(let reason): Server(state: .failed, reason: reason)
+            case .unknown: Server(state: .unknown)
             }
         }
         permissions = BridgePermission.allCases.map { permission in
