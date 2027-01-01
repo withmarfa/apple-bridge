@@ -6,6 +6,10 @@ struct BridgeTool: Sendable {
         case success = 0
         case failure = 1
         case usage = 2
+        // The program isn't one the bridge takes, or the bridge is another app's.
+        case refused = 3
+        case putBack = 4
+        case turnedOffInLoginItems = 5
         // launchd starts the bridge again after it exits with anything but 0.
         case restart = 75
     }
@@ -19,6 +23,7 @@ struct BridgeTool: Sendable {
           plugins            List the plugins the bridge knows and which are approved.
           status             Show the bridge's folder, service, port, permissions and approvals, and what a
                              running bridge reports.
+          status --json      Print where the bridge stands as JSON, for a program.
           port [<number>]    Show the port, or set it (1024 to 65535) and restart a bridge that runs as a service.
           allow <permission> Ask the running bridge to request a permission, or open where to give it.
           limit apple-reminders --lists <id>...
@@ -34,6 +39,7 @@ struct BridgeTool: Sendable {
           test notes         Run the running bridge's self-test of every Notes write.
           test music         Run the running bridge's self-test of every Music write.
           accept music       Serve the Music library at its size now, after songs were removed on purpose.
+          install            Install or update the bridge's copy from this app. Never turns the bridge on.
           service on [--replace]
                              Run the bridge from its own copy as a service that starts at login. With
                              --replace, take over from another app's bridge or replace a newer one.
@@ -91,6 +97,7 @@ struct BridgeTool: Sendable {
         case ("revoke", 1): return revoke(operands[0])
         case ("plugins", 0): return plugins()
         case ("status", 0): return await status()
+        case ("status", 1) where operands[0] == "--json": return await statusJSON()
         case ("port", 0): return showPort()
         case ("port", 1): return await setPort(operands[0])
         case ("serve", 0): return await serve()
@@ -100,6 +107,7 @@ struct BridgeTool: Sendable {
         case ("test", 1) where operands[0] == "music": return await selfTest(.music)
         case ("accept", 1) where operands[0] == "music": return acceptMusic()
         case ("allow", 1): return await allow(operands[0])
+        case ("install", 0): return await install()
         case ("service", 1...): return await service(operands)
         case ("uninstall", 0): return await uninstall()
         case ("probe-access", _): return probeAccess(operands)
@@ -210,7 +218,7 @@ struct BridgeTool: Sendable {
             if let status {
                 errors("The bridge restarted, and it uses port \(status.port).\n")
             } else if wasOn {
-                errors("The bridge uses port \(port) once it restarts. It didn't report within 15 seconds.\n")
+                errors("The bridge uses port \(port) once it restarts. It didn't report within 30 seconds.\n")
             } else {
                 errors(
                     "The bridge uses port \(port) from its next start. A bridge in a terminal uses it once it's run "
@@ -219,6 +227,22 @@ struct BridgeTool: Sendable {
             return .success
         } catch {
             errors("apple-bridge: \(describe(error))\n")
+            return .failure
+        }
+    }
+
+    private var currentStatus: BridgeStatus? {
+        BridgeStatus.read(home: home).flatMap { $0.isCurrent() ? $0 : nil }
+    }
+
+    private func statusJSON() async -> Exit {
+        let report = StatusReport(
+            home: home, state: await service.state(), installed: service.installedCopy, status: currentStatus)
+        do {
+            output(try report.json())
+            return .success
+        } catch {
+            errors("apple-bridge: \(error)\n")
             return .failure
         }
     }
@@ -238,7 +262,7 @@ struct BridgeTool: Sendable {
             output(
                 "Service: runs \(program.map { $0.bundle?.path ?? $0.executable.path } ?? "a program that's gone")\n")
         }
-        let status = BridgeStatus.read(home: home).flatMap { $0.isCurrent() ? $0 : nil }
+        let status = currentStatus
         if let status {
             let version = [status.program.version, status.program.build.map { "(\($0))" }].compactMap(\.self)
             output(
@@ -291,6 +315,9 @@ struct BridgeTool: Sendable {
             return .failure
         case .failed(let reason)?:
             output("Bridge: not serving: \(reason)\n")
+            return .failure
+        case .unknown?:
+            output("Bridge: running, in a state this version doesn't know\n")
             return .failure
         case .running(let serving)?:
             port = serving
@@ -481,8 +508,37 @@ struct BridgeTool: Sendable {
         return .success
     }
 
-    private func service(_ operands: [String]) async -> Exit {
+    private func install() async -> Exit {
+        guard program.bundle != nil else {
+            errors("apple-bridge: only the bridge's app installs itself.\n")
+            return .failure
+        }
         do {
+            let installation = try await service.install(program)
+            let version = service.installedCopy?.version ?? "with no version"
+            switch installation {
+            case .installed: errors("Installed the bridge \(version) at \(home.installedProgram.path).\n")
+            case .current: errors("The bridge \(version) is already installed.\n")
+            case .keptNewer: errors("The installed bridge \(version) is newer than this one, so it stays.\n")
+            }
+            return .success
+        } catch {
+            errors("apple-bridge: \(describe(error))\n")
+            return exit(after: error)
+        }
+    }
+
+    private func exit(after error: BridgeServiceError) -> Exit {
+        switch error {
+        case .carriedByAnother, .signedWithoutTeam, .notSignedByTeam, .signature: .refused
+        case .putBack: .putBack
+        case .turnedOffInLoginItems: .turnedOffInLoginItems
+        case .notOn, .notAnApp, .didNotReport, .didNotStop, .launchd, .file: .failure
+        }
+    }
+
+    private func service(_ operands: [String]) async -> Exit {
+        do throws(BridgeServiceError) {
             switch operands {
             case ["on"], ["on", "--replace"]:
                 guard program.bundle != nil else {
@@ -494,18 +550,20 @@ struct BridgeTool: Sendable {
                 let replacing = operands.count == 2
                 let status = try await service.turnOn(
                     program, replacingAnother: replacing, replacingNewer: replacing)
-                report(status, started: "The bridge runs as a service from \(home.installedProgram.path).")
+                let reported = report(
+                    status, started: "The bridge runs as a service from \(home.installedProgram.path).")
                 if case .newerInstalled(let copy) = await service.state(carrying: program) {
                     errors(
                         "It runs build \(copy.build ?? "") already installed, which is newer than this one. To run "
                             + "this one instead, use apple-bridge service on --replace.\n")
                 }
+                return reported
             case ["off"]:
                 try await service.turnOff()
                 errors("The bridge is off. It doesn't start at login until it's turned on again.\n")
             case ["restart"]:
                 let status = try await service.restart(program)
-                report(status, started: "The bridge started again.")
+                return report(status, started: "The bridge started again.")
             default:
                 errors(Self.usage)
                 return .usage
@@ -513,24 +571,25 @@ struct BridgeTool: Sendable {
             return .success
         } catch {
             errors("apple-bridge: \(describe(error))\n")
-            return .failure
+            return exit(after: error)
         }
     }
 
-    private func report(_ status: BridgeStatus?, started: String) {
+    private func report(_ status: BridgeStatus?, started: String) -> Exit {
         guard let status else {
-            errors("\(started) It didn't report within 15 seconds; check apple-bridge status.\n")
-            return
+            errors("apple-bridge: \(describe(BridgeServiceError.didNotReport))\n")
+            return .failure
         }
         switch status.server {
         case .running(let port): errors("\(started) It serves on 127.0.0.1:\(port).\n")
         case .portInUse(let port, _): errors("\(started) Port \(port) is in use by another program.\n")
-        case .starting, .failed: errors("\(started)\n")
+        case .starting, .failed, .unknown: errors("\(started)\n")
         }
+        return .success
     }
 
     private func uninstall() async -> Exit {
-        do {
+        do throws(BridgeServiceError) {
             if try await service.uninstall() {
                 errors(
                     "The bridge is off, its copy is gone, and macOS was asked to forget its permissions. If System "
@@ -542,7 +601,7 @@ struct BridgeTool: Sendable {
             return .success
         } catch {
             errors("apple-bridge: \(describe(error))\n")
-            return .failure
+            return exit(after: error)
         }
     }
 
@@ -575,6 +634,16 @@ struct BridgeTool: Sendable {
                 + "it anyway, use apple-bridge service on --replace."
         case BridgeServiceError.signature(let reason):
             "the bridge's signature doesn't check out, so it didn't run: \(reason)"
+        case BridgeServiceError.notSignedByTeam(let team):
+            "this bridge is signed by \(team.map { "the team \($0)" } ?? "no team"), and the first bridge installed on a "
+                + "Mac must be signed by the team \(BridgeProgram.teamIdentifier)."
+        case BridgeServiceError.didNotReport:
+            "the bridge is on, but it hasn't reported that it runs. Check apple-bridge status."
+        case BridgeServiceError.didNotStop:
+            "the bridge that was running didn't stop, so it can't start again yet. Try again in a minute."
+        case BridgeServiceError.putBack(let cause, let runs):
+            "the new bridge didn't start, so the one before it is back, \(runs ? "and it runs" : "but it didn't report"). "
+                + "What went wrong: \(describe(cause))"
         case BridgeServiceError.launchd(let output):
             "launchd refused: \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
         case BridgeServiceError.file(let error): "\(error)"

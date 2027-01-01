@@ -14,6 +14,8 @@ public struct BridgeStatus: Sendable, Codable, Equatable {
         /// `byBridge`: what holds the port answers as an Apple bridge.
         case portInUse(port: Int, byBridge: Bool)
         case failed(reason: String)
+        /// The bridge runs and says something this version doesn't know.
+        case unknown
     }
 
     let format: Int
@@ -88,10 +90,14 @@ public struct BridgeStatus: Sendable, Codable, Equatable {
         recentStarts = try container.decode([Date].self, forKey: .recentStarts)
         program = try container.decode(BridgeProgram.self, forKey: .program)
         port = try container.decode(Int.self, forKey: .port)
-        server = try container.decode(Server.self, forKey: .server)
-        permissions = try container.decode([BridgePermission: PermissionState].self, forKey: .permissions)
+        // A newer bridge can hold a server state, permission or plugin this version doesn't know.
+        server = (try? container.decode(Server.self, forKey: .server)) ?? .unknown
+        permissions = try container.decode([String: String].self, forKey: .permissions).reduce(into: [:]) {
+            guard let permission = BridgePermission(rawValue: $1.key) else { return }
+            $0[permission] = PermissionState(rawValue: $1.value) ?? .unknown
+        }
         musicSignedIn = try container.decodeIfPresent(Bool.self, forKey: .musicSignedIn)
-        approved = try container.decode([BridgePlugin].self, forKey: .approved)
+        approved = try container.decode([String].self, forKey: .approved).compactMap(BridgePlugin.init(rawValue:))
     }
 
     private static let encoder: JSONEncoder = {

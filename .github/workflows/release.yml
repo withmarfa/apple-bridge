@@ -1,42 +1,92 @@
 name: Release
 
-# A release is a tag on the head of main and a GitHub release with generated notes. SwiftPM reads
-# versions from the tags. There are no binary assets.
+# A pushed tag `v<version>` publishes a GitHub release that holds the signed and notarized app, its checksums and the
+# Sigstore bundle of the build attestation. SwiftPM reads the package's versions from the same tags. A manual run is
+# the dry run: it builds and checks the next version's app, signed ad hoc, and publishes nothing.
+#
+# The connector host trusts a release by this file's path, the tag and the `push` event, so keep all three.
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: Name the release and check the build, without tagging or publishing it
-        type: boolean
-        default: true
 
 concurrency:
-  # A dry run has a group of its own, so it never cancels the real run waiting behind another.
-  group: release-${{ inputs.dry_run }}
+  # A dry run never waits for a release or holds one up.
+  group: release-${{ github.event_name == 'push' && 'publish' || github.run_id }}
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  build:
-    name: Build and name the release
-    runs-on: xcode-27
-    timeout-minutes: 30
+  # A tag pushed before its commit's CI run finished is released by running this workflow's failed jobs again.
+  allow:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
-      sha: ${{ steps.head.outputs.sha }}
     steps:
-      - name: Refuse any branch but main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require a commit on main
+        if: ${{ github.event_name == 'push' }}
         run: |
-          if [[ "${GITHUB_REF}" != refs/heads/main ]]; then
-            echo "::error::A release is made from main only, and this run is on ${GITHUB_REF}."
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The tag isn't on main. Tag a commit that has been merged."
             exit 1
           fi
 
-      - uses: actions/checkout@v7
+      # A squash merge leaves a pull request's head off main, so only a run that a push to main started counts.
+      - name: Require a green CI run on main for this commit
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub's `status=success` filter can miss a run that passed on a rerun.
+          green='[.workflow_runs[] | select(.conclusion == "success" and .event == "push" and .head_branch == "main")] | length'
+          runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=$(git rev-parse HEAD)&per_page=100" --jq "${green}")"
+          if ((runs < 1)); then
+            echo "::error::No CI run on main has passed for this commit. Once one has, run this workflow's failed jobs again."
+            exit 1
+          fi
+
+      - name: Name the version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "${EVENT}" == push ]]; then
+            scripts/release.sh check "${REF_NAME}"
+            tag="${REF_NAME}"
+          else
+            tag="$(scripts/release.sh version)"
+          fi
+          echo "version=${tag#v}" >> "${GITHUB_OUTPUT}"
+
+  app:
+    name: Build the app
+    needs: allow
+    runs-on: xcode-27
+    timeout-minutes: 60
+    # Only a tag's run reads the signing secrets, which the environment gives to no branch.
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.allow.outputs.version }}
+      IDENTITY: ${{ github.event_name == 'push' && 'Developer ID Application' || '-' }}
+      MODE: ${{ github.event_name == 'push' && 'signed' || 'adhoc' }}
+      APP: ${{ github.workspace }}/app/Marfa Apple Bridge.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Select Xcode
@@ -47,57 +97,78 @@ jobs:
           fi
           echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
 
-      - name: Test the release steps
-        run: scripts/release.test.sh
+      # The packages compile here, before the signing identity is on the machine.
+      - name: Build the app
+        run: scripts/build-app.sh "${VERSION}" - app
 
-      - id: head
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Name the release
-        id: version
-        run: echo "version=$(scripts/release.sh version)" >> "$GITHUB_OUTPUT"
-
-      - name: Build and test
-        run: |
-          swift build -Xswiftc -warnings-as-errors
-          swift test
-
-      - name: Summarize
+      - name: Import the Developer ID identity
+        if: ${{ github.event_name == 'push' }}
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          SHA: ${{ steps.head.outputs.sha }}
-        run: echo "${VERSION} at ${SHA}" >> "$GITHUB_STEP_SUMMARY"
+          APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+        run: scripts/signing-keychain.sh import
+
+      - name: Sign the app
+        if: ${{ github.event_name == 'push' }}
+        run: scripts/build-app.sh "${VERSION}" "${IDENTITY}" app
+
+      - name: Remove the signing keychain
+        if: ${{ always() && github.event_name == 'push' }}
+        run: scripts/signing-keychain.sh remove
+
+      - name: Notarize and staple the app
+        if: ${{ github.event_name == 'push' }}
+        env:
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: scripts/notarize.sh "${APP}"
+
+      - name: Pack the app
+        run: |
+          mkdir files
+          ditto -c -k --keepParent "${APP}" "files/marfa-apple-bridge-${VERSION}.zip"
+          cd files
+          shasum -a 256 -- *.zip > checksums.txt
+          cat checksums.txt >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Check the packed app
+        run: |
+          ditto -x -k "files/marfa-apple-bridge-${VERSION}.zip" unpacked
+          scripts/check-app.sh "unpacked/Marfa Apple Bridge.app" "${VERSION}" "${MODE}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: files/
+          if-no-files-found: error
+          retention-days: 7
 
   publish:
-    name: Tag and publish
-    needs: build
-    if: ${{ !inputs.dry_run }}
+    name: Publish
+    needs: app
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: release
     permissions:
       contents: write
-    env:
-      VERSION: ${{ needs.build.outputs.version }}
-      SHA: ${{ needs.build.outputs.sha }}
-      GH_TOKEN: ${{ github.token }}
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-
-      - name: Check the version and the commit
-        run: |
-          if [[ "$(scripts/release.sh version)" != "${VERSION}" ]]; then
-            echo "::error::A tag was made since the build named ${VERSION}."
-            exit 1
-          fi
-          if [[ "$(git rev-parse HEAD)" != "${SHA}" ]]; then
-            echo "::error::main moved since the build, so ${VERSION} would not be the commit that was built."
-            exit 1
-          fi
-
-      # The release creates the tag at the commit, so a failure leaves neither.
-      - name: Tag the commit and publish the release
-        run: gh release create "${VERSION}" --target "${SHA}" --title "${VERSION}" --generate-notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: files
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: files/*
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: scripts/publish-release.sh "${TAG}" files "${BUNDLE}"

@@ -55,7 +55,7 @@ jobs:
           persist-credentials: false
       - run: scripts/lint.sh --portable
 
-  # On every change, drafts included: `release.yml` runs only from main.
+  # On every change, drafts included: `release.yml` runs only on a tag.
   lint-workflows:
     name: Lint workflows
     if: ${{ !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
@@ -92,6 +92,7 @@ jobs:
         run: |
           scripts/test-verdict.test.sh
           scripts/release.test.sh
+          scripts/publish-release.test.sh
           scripts/check-vendor.test.sh
           scripts/check-comments.test.sh
       - name: Test which changes run the Mac job

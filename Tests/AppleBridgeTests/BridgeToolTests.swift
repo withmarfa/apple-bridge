@@ -149,6 +149,105 @@ final class Captured: Sendable {
         #expect(captured.output.contains("Bridge: not running\n"))
     }
 
+    private func json(_ launchd: FakeLaunchd) async throws -> NSDictionary {
+        let (exit, captured) = await run("status", "--json", launchd: launchd)
+        #expect(exit == .success)
+        #expect(captured.errors.isEmpty)
+        return try #require(try JSONSerialization.jsonObject(with: Data(captured.output.utf8)) as? NSDictionary)
+    }
+
+    @Test func statusAsJSONSaysWhereTheBridgeStandsOnOrOff() async throws {
+        let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
+
+        let nothing = try await json(launchd)
+        #expect(nothing["service"] as? String == "off" && nothing["running"] as? Bool == false)
+        #expect(nothing["installed"] == nil && nothing["server"] == nil)
+        #expect(!FileManager.default.fileExists(atPath: home.path))
+
+        let helper = try HelperFixture.write(at: temporary.url.appending(path: "Bridge.app"), contents: "7")
+        try await BridgeService(home: BridgeHome(folder: home), system: launchd.system).turnOn(helper)
+        _ = await run("approve", "apple-notes")
+        let on = try await json(launchd)
+
+        #expect(
+            on["installed"] as? [String: String] == [
+                "version": "1.0", "build": "7", "path": BridgeHome(folder: home).installedProgram.path,
+            ])
+        #expect(on["service"] as? String == "on" && on["running"] as? Bool == true)
+        #expect(on["server"] as? NSDictionary == ["state": "running", "port": 54321])
+        #expect(on["port"] as? Int == 47219)
+        let permissions = try #require(on["permissions"] as? [[String: String]])
+        #expect(permissions.map { $0["name"] } == BridgePermission.allCases.map(\.rawValue))
+        #expect(permissions.allSatisfy { $0["state"] == "unknown" })
+        // The test program carries no shortcut.
+        #expect(permissions.filter { $0["allowURL"] == nil }.map { $0["name"] } == ["notes-shortcut"])
+        let plugins = try #require(on["plugins"] as? [[String: Any]])
+        let notes = try #require(plugins.first { $0["name"] as? String == "apple-notes" })
+        #expect(notes["approved"] as? Bool == true && notes["approvedAt"] != nil)
+        #expect(notes["readNeeds"] as? [String] == ["full-disk-access"])
+        #expect(notes["changeNeeds"] as? [String] == ["notes-shortcut", "notes"])
+        #expect(plugins.count { $0["approved"] as? Bool == true } == 1)
+    }
+
+    @Test func aServerStateOfANewerBridgeIsUnknownAndTheRestStays() async throws {
+        let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
+        let helper = try HelperFixture.write(at: temporary.url.appending(path: "Bridge.app"), contents: "7")
+        let bridgeHome = BridgeHome(folder: home)
+        try await BridgeService(home: bridgeHome, system: launchd.system).turnOn(helper)
+        var newer = try #require(try bridgeHome.object(in: bridgeHome.statusFile))
+        newer["server"] = ["paused": [String: String]()]
+        newer["permissions"] = ["reminders": "granted"]
+        try bridgeHome.store(newer, in: bridgeHome.statusFile)
+
+        let status = try await json(launchd)
+
+        #expect(status["running"] as? Bool == true)
+        #expect(status["server"] as? NSDictionary == ["state": "unknown"])
+        let permissions = try #require(status["permissions"] as? [[String: String]])
+        #expect(permissions.first { $0["name"] == "reminders" }?["state"] == "granted")
+        let (exit, captured) = await run("status", launchd: launchd)
+        #expect(exit == .failure && captured.output.contains("Bridge: running, in a state this version doesn't know\n"))
+    }
+
+    @Test func statusAsJSONReportsAFileItCantRead() async throws {
+        let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
+        try BridgeHome(folder: home).writeAtomically(Data("{".utf8), to: BridgeHome(folder: home).approvalsFile)
+
+        let status = try await json(launchd)
+
+        let problems = try #require(status["problems"] as? [String])
+        #expect(problems.count == 1 && problems[0].contains("plugins.json"))
+        #expect(try #require(status["plugins"] as? [[String: Any]]).allSatisfy { $0["approved"] == nil })
+    }
+
+    @Test func installingFromTheAppExitsByWhatHappened() async throws {
+        let launchd = FakeLaunchd(home: BridgeHome(folder: home), root: temporary.url)
+        let app = temporary.url.appending(path: "Download.app", directoryHint: .isDirectory)
+        func install(_ contents: String, team: String = "EXAMPLE123") async throws -> (BridgeTool.Exit, Captured) {
+            let captured = Captured()
+            var tool = captured.tool(home: home, launchd: launchd)
+            tool.program = try HelperFixture.write(at: app, contents: contents, team: team)
+            return (await tool.run(["install"]), captured)
+        }
+
+        #expect(await run("install", launchd: launchd).0 == .failure, "not run from the app")
+        launchd.takesFirst(from: "EXAMPLE123")
+        #expect(try await install("2", team: "OTHER45678").0 == .refused)
+        #expect(try await install("2").0 == .success)
+        let (older, kept) = try await install("1")
+        #expect(older == .success && kept.errors.contains("is newer than this one"))
+        #expect(!launchd.commands.contains("bootstrap"))
+
+        let service = BridgeService(home: BridgeHome(folder: home), system: launchd.system)
+        try await service.turnOn(try #require(service.installedCopy))
+        launchd.breaks("3")
+        let (broken, back) = try await install("3")
+        #expect(broken == .putBack && back.errors.contains("the one before it is back, and it runs"))
+        launchd.refuseInLoginItems(true)
+        #expect(try await install("4").0 == .success)
+        #expect(await run("service", "on", launchd: launchd).0 == .failure, "not run from the app")
+    }
+
     @Test func statusAsksARunningBridge() async throws {
         let stores = try temporary.folder("Stores")
         let store = try ReminderStore(folder: stores, name: "Data-\(UUID().uuidString).sqlite")

@@ -4,6 +4,8 @@ import Foundation
 /// A bridge program: a helper app whose executable is `apple-bridge`, or the bare executable.
 public struct BridgeProgram: Sendable, Equatable, Codable {
     public static let executableName = "apple-bridge"
+    /// The team that signs the bridge's releases; a fork that signs its own puts its team here.
+    public static let teamIdentifier = "JCVH9W76MS"
 
     /// The helper app, or `nil` for an executable outside any app.
     public let bundle: URL?

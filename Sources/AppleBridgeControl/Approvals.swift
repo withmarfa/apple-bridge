@@ -10,7 +10,8 @@ public struct Approval: Sendable, Equatable {
 
 /// The owner's approved plugins, kept in `plugins.json`.
 ///
-/// A file that is not valid makes every request refused; it is never read as "everyone approved".
+/// A file that is not valid makes every request refused; it is never read as "everyone approved". A plugin or a
+/// field this version doesn't know is left out of what it reads, and kept in the file by every change.
 public struct Approvals: Sendable {
     public let home: BridgeHome
 
@@ -20,8 +21,8 @@ public struct Approvals: Sendable {
 
     /// The approved plugins, or a ``BridgeFileError`` naming the file and what is wrong with it.
     public func load() throws -> [BridgePlugin: Approval] {
-        guard let data = try readPrivateFile(home.approvalsFile) else { return [:] }
-        return try Self.decode(data, path: home.approvalsFile.path)
+        guard let object = try home.object(in: home.approvalsFile) else { return [:] }
+        return try decode(object)
     }
 
     /// Mints a new key for `plugin`, replacing any it had, and returns it.
@@ -30,10 +31,8 @@ public struct Approvals: Sendable {
     public func approve(_ plugin: BridgePlugin, now: Date = Date()) throws -> BridgeKey {
         try home.withLock(home.approveLockFile(plugin)) {
             try home.withLock {
-                var approvals = try load()
                 let key = BridgeKey.generate()
-                approvals[plugin] = Approval(plugin: plugin, key: key, approvedAt: now)
-                try save(approvals)
+                try save(key, for: plugin, at: now)
                 return key
             }
         }
@@ -57,11 +56,7 @@ public struct Approvals: Sendable {
         _ = try load()
         let key = BridgeKey.generate()
         try await store(key)
-        try home.withLock {
-            var approvals = try load()
-            approvals[plugin] = Approval(plugin: plugin, key: key, approvedAt: now)
-            try save(approvals)
-        }
+        try home.withLock { try save(key, for: plugin, at: now) }
     }
 
     /// Deletes the key of `plugin`, and returns whether it had one.
@@ -69,53 +64,47 @@ public struct Approvals: Sendable {
     public func revoke(_ plugin: BridgePlugin) throws -> Bool {
         try home.withLock(home.approveLockFile(plugin)) {
             try home.withLock {
-                var approvals = try load()
-                guard approvals.removeValue(forKey: plugin) != nil else { return false }
-                try save(approvals)
+                guard try load()[plugin] != nil else { return false }
+                try change { $0[plugin.rawValue] = nil }
                 return true
             }
         }
     }
 
-    private func save(_ approvals: [BridgePlugin: Approval]) throws {
-        var plugins: [String: FileEntry] = [:]
-        for (plugin, approval) in approvals {
-            plugins[plugin.rawValue] = FileEntry(key: approval.key.text, approvedAt: approval.approvedAt)
+    private func save(_ key: BridgeKey, for plugin: BridgePlugin, at now: Date) throws {
+        try change { plugins in
+            var entry = plugins[plugin.rawValue] as? [String: Any] ?? [:]
+            entry["key"] = key.text
+            entry["approvedAt"] = now.ISO8601Format()
+            plugins[plugin.rawValue] = entry
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .iso8601
-        try home.writeAtomically(encoder.encode(FileContents(plugins: plugins)), to: home.approvalsFile)
     }
 
-    static func decode(_ data: Data, path: String) throws -> [BridgePlugin: Approval] {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let contents: FileContents
-        do {
-            contents = try decoder.decode(FileContents.self, from: data)
-        } catch {
+    private func change(_ body: (inout [String: Any]) -> Void) throws {
+        var object = try home.object(in: home.approvalsFile) ?? ["plugins": [String: Any]()]
+        _ = try decode(object)
+        var plugins = object["plugins"] as? [String: Any] ?? [:]
+        body(&plugins)
+        object["plugins"] = plugins
+        try home.store(object, in: home.approvalsFile)
+    }
+
+    private func decode(_ object: [String: Any]) throws -> [BridgePlugin: Approval] {
+        let path = home.approvalsFile.path
+        guard let plugins = object["plugins"] as? [String: Any] else {
             throw BridgeFileError.invalid(path, "not the JSON the bridge writes")
         }
         var approvals: [BridgePlugin: Approval] = [:]
-        for (name, entry) in contents.plugins {
-            guard let plugin = BridgePlugin(rawValue: name) else {
-                throw BridgeFileError.invalid(path, "\"\(name)\" is not a plugin the bridge knows")
+        for plugin in BridgePlugin.allCases {
+            guard let value = plugins[plugin.rawValue] else { continue }
+            guard let entry = value as? [String: Any], let text = entry["key"] as? String,
+                let approvedAt = (entry["approvedAt"] as? String).flatMap({ try? Date($0, strategy: .iso8601) })
+            else { throw BridgeFileError.invalid(path, "not the JSON the bridge writes") }
+            guard let key = BridgeKey(text: text) else {
+                throw BridgeFileError.invalid(path, "the key for \(plugin.rawValue) is malformed")
             }
-            guard let key = BridgeKey(text: entry.key) else {
-                throw BridgeFileError.invalid(path, "the key for \(name) is malformed")
-            }
-            approvals[plugin] = Approval(plugin: plugin, key: key, approvedAt: entry.approvedAt)
+            approvals[plugin] = Approval(plugin: plugin, key: key, approvedAt: approvedAt)
         }
         return approvals
-    }
-
-    private struct FileContents: Codable {
-        let plugins: [String: FileEntry]
-    }
-
-    private struct FileEntry: Codable {
-        let key: String
-        let approvedAt: Date
     }
 }

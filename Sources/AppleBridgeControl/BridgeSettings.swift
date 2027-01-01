@@ -25,18 +25,19 @@ public struct BridgeSettings: Sendable, Equatable {
         return BridgeSettings(port: contents.port)
     }
 
-    /// Saves the settings; refuses a port outside ``portRange``.
+    /// Saves the settings, keeping what else the file holds; refuses a port outside ``portRange``.
     public func save(to home: BridgeHome) throws {
         guard Self.portRange.contains(port) else {
             throw BridgeFileError.invalid(home.settingsFile.path, "the port must be from 1024 to 65535")
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(FileContents(port: port))
-        try home.withLock { try home.writeAtomically(data, to: home.settingsFile) }
+        try home.withLock {
+            var object = (try? home.object(in: home.settingsFile)) ?? [:]
+            object["port"] = port
+            try home.store(object, in: home.settingsFile)
+        }
     }
 
-    private struct FileContents: Codable {
+    private struct FileContents: Decodable {
         let port: Int
     }
 }

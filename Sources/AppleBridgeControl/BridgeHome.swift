@@ -33,6 +33,10 @@ public struct BridgeHome: Sendable, Equatable {
     public var installedProgram: URL {
         folder.appending(path: "Marfa Apple Bridge.app", directoryHint: .isDirectory)
     }
+    // The copy to go back to, kept until the installed one has reported.
+    package var previousProgram: URL {
+        folder.appending(path: ".Marfa Apple Bridge (previous).app", directoryHint: .isDirectory)
+    }
     package var requestsFolder: URL { folder.appending(path: "requests", directoryHint: .isDirectory) }
     package var repliesFolder: URL { folder.appending(path: "replies", directoryHint: .isDirectory) }
     package var journalFile: URL { folder.appending(path: "journal.json", directoryHint: .notDirectory) }
@@ -88,6 +92,20 @@ public struct BridgeHome: Sendable, Equatable {
             throw BridgeFileError.system("flock", lock.path, code)
         }
         return descriptor
+    }
+
+    // The JSON object a private file holds, as a dictionary, so a change to it keeps what this version doesn't know.
+    package func object(in file: URL) throws -> [String: Any]? {
+        guard let data = try readPrivateFile(file) else { return nil }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw BridgeFileError.invalid(file.path, "not the JSON the bridge writes")
+        }
+        return object
+    }
+
+    package func store(_ object: [String: Any], in file: URL) throws {
+        let options: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try writeAtomically(JSONSerialization.data(withJSONObject: object, options: options), to: file)
     }
 
     package func writeAtomically(_ data: Data, to url: URL) throws {

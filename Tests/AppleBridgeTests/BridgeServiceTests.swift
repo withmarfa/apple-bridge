@@ -329,10 +329,17 @@ import Testing
     @Test func aSwapThatFailsStartsTheOldCopyAgain() async throws {
         try await service.turnOn(try helper("1"))
         let newer = try helper("2")
-        #expect(chflags(home.installedProgram.path, UInt32(UF_IMMUTABLE)) == 0)
-        defer { chflags(home.installedProgram.path, 0) }
+        // Locked only once the bridge stops, because a copy of a locked app is locked too.
+        let app = home.installedProgram.path
+        var system = launchd.system
+        system.launchctl = { [launchctl = system.launchctl] arguments in
+            if arguments[0] == "bootout" { chflags(app, UInt32(UF_IMMUTABLE)) }
+            return launchctl(arguments)
+        }
+        defer { chflags(app, 0) }
+        let locked = BridgeService(home: home, system: system)
 
-        let error = await refusal { () throws(BridgeServiceError) in try await service.turnOn(newer) }
+        let error = await refusal { () throws(BridgeServiceError) in try await locked.turnOn(newer) }
 
         guard case .file(.system("rename", _, _)) = error else {
             Issue.record("the swap didn't fail: \(String(describing: error))")
@@ -397,12 +404,14 @@ import Testing
 
     @Test func uninstallingRemovesTheCopyAndItsLinkAndKeepsTheHome() async throws {
         try await service.turnOn(try helper("1"))
+        try HelperFixture.write(at: home.previousProgram, contents: "0")
         _ = try Approvals(home: home).approve(.appleReminders)
 
         let forgot = try await service.uninstall()
 
         #expect(forgot)
         #expect(!exists(home.installedProgram))
+        #expect(!exists(home.previousProgram))
         #expect(!exists(service.plistFile))
         #expect(!exists(link))
         #expect(!launchd.isLoaded)
@@ -410,7 +419,7 @@ import Testing
         #expect(try Approvals(home: home).load()[.appleReminders] != nil)
     }
 
-    @Test func aJobThatCantBeWrittenAfterTheSwapStartsTheBridgeAgain() async throws {
+    @Test func aJobThatCantBeWrittenAfterTheSwapPutsTheOldCopyBack() async throws {
         try HelperFixture.write(at: home.installedProgram, contents: "1")
         try launchd.load(installedExecutable, plist: service.plistFile)
         let program = try helper("2")
@@ -421,10 +430,9 @@ import Testing
 
         let error = await refusal { () throws(BridgeServiceError) in try await service.turnOn(program) }
 
-        #expect(error == .file(.invalid(service.plistFile.path, "it can't be written")))
-        #expect(installed() == "2")
-        let stops = launchd.calls.filter { ["bootout", "bootstrap"].contains($0.arguments[0]) }
-        #expect(stops.map(\.arguments.first) == ["bootout", "bootstrap"])
+        let unwritten = BridgeServiceError.file(.invalid(service.plistFile.path, "it can't be written"))
+        #expect(error == .putBack(after: unwritten, runs: true))
+        #expect(installed() == "1")
         #expect(launchd.isLoaded)
     }
 
@@ -499,6 +507,294 @@ import Testing
         #expect(leftovers().isEmpty)
     }
 
+    private func approvedAndOn(_ contents: String) async throws -> BridgeKey {
+        try await service.turnOn(try helper(contents))
+        return try Approvals(home: home).approve(.appleReminders)
+    }
+
+    @Test func installingWhileOnRunsTheNewCopyFromTheSamePathWithItsApprovals() async throws {
+        let key = try await approvedAndOn("1")
+        let before = try Data(contentsOf: service.plistFile)
+
+        #expect(try await service.install(try helper("2")) == .installed)
+
+        #expect(installed() == "2")
+        #expect(service.installedCopy?.build == "2")
+        #expect(try Data(contentsOf: service.plistFile) == before)
+        #expect(launchd.isLoaded)
+        #expect(try Approvals(home: home).load()[.appleReminders]?.key == key)
+        #expect(leftovers().isEmpty)
+        #expect(try await service.install(try helper("2")) == .current)
+    }
+
+    @Test(arguments: [false, true])
+    func aNewCopyThatDoesntStartIsReplacedByTheOneBefore(launchdRefuses: Bool) async throws {
+        _ = try await approvedAndOn("1")
+        if launchdRefuses { launchd.refuseBootstraps(5) } else { launchd.breaks("2") }
+        let newer = try helper("2")
+
+        let error = await refusal { () throws(BridgeServiceError) in _ = try await service.install(newer) }
+
+        guard case .putBack(let cause, runs: true) = error else {
+            Issue.record("it wasn't put back: \(String(describing: error))")
+            return
+        }
+        #expect(cause == (launchdRefuses ? .launchd("Bootstrap failed: 5: Input/output error") : .didNotReport))
+        #expect(installed() == "1")
+        #expect(launchd.isLoaded)
+        #expect(BridgeStatus.read(home: home)?.isCurrent() == true)
+        #expect(leftovers().isEmpty)
+    }
+
+    @Test func aBridgeThatIsSlowToStopIsStartedAgainWhetherOrNotTheNewCopyReports() async throws {
+        _ = try await approvedAndOn("1")
+        launchd.takesToStop(0.6)
+
+        #expect(try await service.install(try helper("2")) == .installed)
+        #expect(installed() == "2" && launchd.isLoaded)
+
+        launchd.breaks("3")
+        let newer = try helper("3")
+        let error = await refusal { () throws(BridgeServiceError) in _ = try await service.install(newer) }
+
+        #expect(error == .putBack(after: .didNotReport, runs: true))
+        #expect(installed() == "2" && launchd.isLoaded)
+    }
+
+    @Test func aBridgeThatNeverStopsKeepsItsCopy() async throws {
+        _ = try await approvedAndOn("1")
+        launchd.takesToStop(60)
+        let newer = try helper("2")
+
+        let error = await refusal { () throws(BridgeServiceError) in _ = try await service.install(newer) }
+
+        #expect(error == .didNotStop)
+        #expect(installed() == "1")
+        #expect(leftovers().isEmpty)
+    }
+
+    @Test func turningOnAndRestartingPutTheOldCopyBackToo() async throws {
+        _ = try await approvedAndOn("1")
+        launchd.breaks("2")
+        let newer = try helper("2")
+
+        for start in [
+            { () async throws(BridgeServiceError) in _ = try await service.turnOn(newer) },
+            { () async throws(BridgeServiceError) in _ = try await service.restart(newer) },
+        ] {
+            #expect(await refusal(start) == .putBack(after: .didNotReport, runs: true))
+            #expect(installed() == "1")
+        }
+    }
+
+    @Test func installingWhileOffOnlyPlacesTheCopy() async throws {
+        #expect(try await service.install(try helper("1")) == .installed)
+        #expect(installed() == "1")
+
+        try await service.turnOn(try helper("1"))
+        try await service.turnOff()
+        launchd.forgetCalls()
+        #expect(try await service.install(try helper("2")) == .installed)
+        #expect(try await service.install(try helper("1")) == .keptNewer)
+
+        #expect(installed() == "2")
+        #expect(leftovers().isEmpty)
+        #expect(!launchd.commands.contains("bootstrap"))
+        #expect(!exists(service.plistFile))
+        #expect(await service.state() == .off)
+    }
+
+    @Test func installingWhileTurnedOffInLoginItemsStopsABridgeThatStillRuns() async throws {
+        try await service.turnOn(try helper("1"))
+        launchd.refuseInLoginItems(true)
+        launchd.forgetCalls()
+
+        #expect(try await service.install(try helper("2")) == .installed)
+
+        let changes = launchd.calls.filter { $0.arguments[0] != "print" }
+        #expect(changes.map(\.arguments.first) == ["bootout"])
+        #expect(changes.map(\.installed) == ["1"])
+        #expect(!launchd.isLoaded)
+        #expect(installed() == "2")
+    }
+
+    @Test func installingAndRemovingNeedNoLoginSession() async throws {
+        launchd.logOut()
+
+        #expect(try await service.install(try helper("1")) == .installed)
+        #expect(installed() == "1")
+
+        try await service.turnOff()
+        try await service.uninstall()
+        #expect(!exists(home.installedProgram))
+    }
+
+    @Test func anInstallStoppedBeforeItsSwapLeavesAWholeCopyAndTheNextOneFinishes() async throws {
+        try await service.turnOn(try helper("1"))
+        // What it leaves when it is stopped then: the job unloaded but still written, and a part of the new copy.
+        _ = launchd.system.launchctl(["bootout", "gui/test/\(BridgeService.label)"])
+        let part = home.folder.appending(path: ".Marfa Apple Bridge.\(UUID().uuidString).app/Contents")
+        try FileManager.default.createDirectory(at: part, withIntermediateDirectories: true)
+        #expect(installed() == "1")
+
+        #expect(try await service.install(try helper("2")) == .installed)
+
+        #expect(installed() == "2")
+        #expect(launchd.isLoaded)
+        #expect(leftovers().isEmpty)
+    }
+
+    private func keptContents() -> String? {
+        try? String(
+            contentsOf: home.previousProgram.appending(path: "Contents/MacOS/apple-bridge"), encoding: .utf8)
+    }
+
+    // What an install of "2" over "1" leaves when it is stopped after the swap: the job unloaded but still written.
+    private func stopAnInstallAfterItsSwap() async throws {
+        try await service.turnOn(try helper("1"))
+        _ = launchd.system.launchctl(["bootout", "gui/test/\(BridgeService.label)"])
+        try await Task.sleep(for: .milliseconds(200))
+        try FileManager.default.moveItem(at: home.installedProgram, to: home.previousProgram)
+        try HelperFixture.write(at: home.installedProgram, contents: "2")
+    }
+
+    private func finishers(_ program: BridgeProgram) -> [() async throws(BridgeServiceError) -> Void] {
+        [
+            { () async throws(BridgeServiceError) in _ = try await service.install(program) },
+            { () async throws(BridgeServiceError) in _ = try await service.turnOn(program) },
+            { () async throws(BridgeServiceError) in _ = try await service.restart(program) },
+        ]
+    }
+
+    @Test(arguments: 0..<3)
+    func anUpdateStoppedAfterItsSwapIsFinishedByTheNextCommand(command: Int) async throws {
+        try await stopAnInstallAfterItsSwap()
+
+        try await finishers(try helper("2"))[command]()
+
+        #expect(installed() == "2" && launchd.isLoaded)
+        #expect(!exists(home.previousProgram))
+    }
+
+    @Test(arguments: 0..<3)
+    func anUpdateStoppedAfterItsSwapIsPutBackWhenItDoesntReport(command: Int) async throws {
+        try await stopAnInstallAfterItsSwap()
+        launchd.breaks("2")
+        let newer = try helper("2")
+
+        #expect(await refusal(finishers(newer)[command]) == .putBack(after: .didNotReport, runs: true))
+
+        #expect(installed() == "1" && launchd.isLoaded)
+        #expect(!exists(home.previousProgram))
+        #expect(leftovers().isEmpty)
+    }
+
+    @Test func aBridgeThatAStoppedUpdateWasStoppingIsStartedAgain() async throws {
+        try await service.turnOn(try helper("1"))
+        try HelperFixture.write(at: home.previousProgram, contents: "0")
+        launchd.takesToStop(0.5)
+        _ = launchd.system.launchctl(["bootout", "gui/test/\(BridgeService.label)"])
+
+        #expect(try await service.turnOn(try helper("1")) != nil)
+
+        #expect(installed() == "1" && launchd.isLoaded)
+    }
+
+    @Test func aCopyThatNeverReportedIsNotTheOneToGoBackTo() async throws {
+        try await stopAnInstallAfterItsSwap()
+        launchd.breaks("2")
+        launchd.breaks("3")
+        let newest = try helper("3")
+
+        let error = await refusal { () throws(BridgeServiceError) in _ = try await service.install(newest) }
+
+        #expect(error == .putBack(after: .didNotReport, runs: true))
+        #expect(installed() == "1" && launchd.isLoaded)
+    }
+
+    @Test func aCopyThatReportedSinceIsTheOneToGoBackTo() async throws {
+        try await stopAnInstallAfterItsSwap()
+        _ = launchd.system.launchctl(["bootstrap", "gui/test", service.plistFile.path])
+        launchd.breaks("3")
+        let newest = try helper("3")
+
+        let error = await refusal { () throws(BridgeServiceError) in _ = try await service.install(newest) }
+
+        #expect(error == .putBack(after: .didNotReport, runs: true))
+        #expect(installed() == "2" && launchd.isLoaded)
+    }
+
+    @Test func aCopyPlacedWhileOffHasTheOneBeforeToGoBackToOnceItIsTurnedOn() async throws {
+        try await service.turnOn(try helper("1"))
+        try await service.turnOff()
+        _ = try await service.install(try helper("2"))
+        _ = try await service.install(try helper("3"))
+        #expect(installed() == "3" && keptContents() == "1")
+        launchd.breaks("3")
+        let copy = try #require(service.installedCopy)
+
+        let error = await refusal { () throws(BridgeServiceError) in try await service.turnOn(copy) }
+
+        #expect(error == .putBack(after: .didNotReport, runs: true))
+        #expect(installed() == "1" && launchd.isLoaded)
+        #expect(!exists(home.previousProgram))
+    }
+
+    @Test func anInstalledCopyIsTurnedOnWithNoHelperCarried() async throws {
+        #expect(service.installedCopy == nil)
+        _ = try await service.install(try helper("1"))
+        try FileManager.default.removeItem(at: carried)
+
+        #expect(try await service.turnOn(try #require(service.installedCopy)) != nil)
+
+        #expect(await service.state() == .on(pid: 1000))
+        #expect(installed() == "1")
+    }
+
+    @Test func aFirstInstallTakesOnlyTheTeamsProgram() async throws {
+        launchd.takesFirst(from: "EXAMPLE123")
+        for team in [nil, "OTHER45678"] {
+            let program = try HelperFixture.write(at: carried, contents: "1", team: team)
+            for install in [
+                { () async throws(BridgeServiceError) in _ = try await service.install(program) },
+                { () async throws(BridgeServiceError) in _ = try await service.turnOn(program, replacingAnother: true)
+                },
+            ] {
+                #expect(await refusal(install) == .notSignedByTeam(team))
+                #expect(!exists(home.installedProgram))
+            }
+        }
+
+        #expect(try await service.install(try helper("1")) == .installed)
+    }
+
+    @Test func installingLeavesACopyAnotherTeamSigned() async throws {
+        let theirs = try HelperFixture.write(at: home.installedProgram, contents: "0", team: "OTHER45678")
+        let program = try helper("1")
+
+        let error = await refusal { () throws(BridgeServiceError) in _ = try await service.install(program) }
+
+        #expect(error == .carriedByAnother(theirs))
+        #expect(installed() == "0")
+    }
+
+    @Test func aQuarantinedDownloadInAFolderWithSpacesIsInstalledWithoutItsQuarantine() async throws {
+        let downloaded = temporary.url.appending(
+            path: "My Downloads/New folder (2)/Marfa Apple Bridge.app", directoryHint: .isDirectory)
+        let program = try HelperFixture.write(at: downloaded, contents: "1")
+        let mark = Array("0083;00000000;Browser;".utf8)
+        for file in [downloaded, program.executable] {
+            #expect(setxattr(file.path, "com.apple.quarantine", mark, mark.count, 0, 0) == 0)
+        }
+
+        #expect(try await service.install(program) == .installed)
+
+        for file in [home.installedProgram, installedExecutable] {
+            #expect(getxattr(file.path, "com.apple.quarantine", nil, 0, 0, 0) == -1 && errno == ENOATTR)
+        }
+        #expect(getxattr(downloaded.path, "com.apple.quarantine", nil, 0, 0, 0) == mark.count)
+    }
+
     // Ad hoc, so no identity or keychain is involved.
     private func signedHelper(running tool: String) throws -> BridgeProgram {
         let program = try helper("1")
@@ -530,6 +826,7 @@ import Testing
         try await service.turnOn(program)
 
         #expect(ServiceSystem.checkSignature(home.installedProgram) == signed)
+        #expect(!ServiceSystem.isSigned(carried, byTeam: BridgeProgram.teamIdentifier))
 
         try Data("added".utf8).write(to: carried.appending(path: "Contents/added.txt"))
         let error = await refusal { () throws(BridgeServiceError) in try await service.restart(program) }

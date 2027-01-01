@@ -20,14 +20,21 @@ final class FakeLaunchd: Sendable {
 
     private struct State {
         var loaded = false
+        // While the old process is stopping, the job stays listed and launchd refuses to load it again.
+        var stopping: Date?
         var program: URL?
         var pid: Int32?
         var nextPID: Int32 = 1000
         var calls: [Call] = []
         var refusedBootstraps = 0
+        var stopTime: TimeInterval = 0.1
         var loginItemsRefuse = false
+        var loggedIn = true
         var corruptCopies = false
         var reports = true
+        // Programs that stop as soon as they start, by what their executable holds.
+        var broken: Set<String> = []
+        var firstInstallTeam: String?
         var registered: [URL] = []
         var forgotten: [Forgotten] = []
     }
@@ -50,6 +57,10 @@ final class FakeLaunchd: Sendable {
                 return self.state.withLock(\.corruptCopies) && temporary ? .invalid("tampered") : Self.check(bundle)
             },
             sameSigner: Self.sameSigner,
+            acceptsFirstInstall: { bundle in
+                guard let team = self.state.withLock(\.firstInstallTeam) else { return true }
+                return HelperFixture.info(bundle)?[HelperFixture.teamKey] as? String == team
+            },
             forgetPermissions: { identifier in
                 let copyThere = FileManager.default.fileExists(atPath: self.home.installedProgram.path)
                 self.state.withLock { $0.forgotten.append(Forgotten(identifier: identifier, copyThere: copyThere)) }
@@ -60,6 +71,7 @@ final class FakeLaunchd: Sendable {
             domain: "gui/test")
         system.statusWait = 2
         system.bootstrapWait = 0.01
+        system.stopWait = 2
         return system
     }
 
@@ -69,10 +81,14 @@ final class FakeLaunchd: Sendable {
     var forgotten: [Forgotten] { state.withLock(\.forgotten) }
     var isLoaded: Bool { state.withLock(\.loaded) }
 
+    func takesToStop(_ seconds: TimeInterval) { state.withLock { $0.stopTime = seconds } }
     func refuseBootstraps(_ count: Int) { state.withLock { $0.refusedBootstraps = count } }
     func refuseInLoginItems(_ refuse: Bool) { state.withLock { $0.loginItemsRefuse = refuse } }
+    func logOut() { state.withLock { ($0.loggedIn, $0.loaded, $0.pid) = (false, false, nil) } }
     func corruptCopies(_ corrupt: Bool) { state.withLock { $0.corruptCopies = corrupt } }
     func reports(_ reports: Bool) { state.withLock { $0.reports = reports } }
+    func breaks(_ contents: String) { state.withLock { _ = $0.broken.insert(contents) } }
+    func takesFirst(from team: String) { state.withLock { $0.firstInstallTeam = team } }
     func forgetCalls() { state.withLock { $0.calls = [] } }
 
     // A job another program loaded, running `executable`.
@@ -94,6 +110,12 @@ final class FakeLaunchd: Sendable {
             contentsOf: home.installedProgram.appending(path: "Contents/MacOS/apple-bridge"), encoding: .utf8)
         let (result, started) = state.withLock { state -> ((status: Int32, output: String), Bool) in
             state.calls.append(Call(arguments: arguments, installed: installed))
+            if let stopping = state.stopping, stopping <= Date() {
+                state.stopping = nil
+                state.loaded = false
+                state.pid = nil
+            }
+            guard state.loggedIn else { return ((112, "Could not find domain for user gui: 501"), false) }
             switch arguments.first {
             case "print":
                 guard state.loaded else { return ((113, "Could not find service"), false) }
@@ -102,8 +124,9 @@ final class FakeLaunchd: Sendable {
                 return ((0, "\(BridgeService.label) = {\n\tstate = running\n\(pid)}\n"), false)
             case "bootout":
                 guard state.loaded else { return ((113, "Could not find service"), false) }
-                state.loaded = false
-                state.pid = nil
+                if state.stopping == nil { state.stopping = Date().addingTimeInterval(state.stopTime) }
+                // As the bridge does when it stops.
+                unlink(home.statusFile.path)
                 return ((0, ""), false)
             case "bootstrap":
                 if state.refusedBootstraps > 0 || state.loaded {
@@ -128,7 +151,7 @@ final class FakeLaunchd: Sendable {
         guard let program = state.program, access(program.path, X_OK) == 0 else { return false }
         state.pid = state.nextPID
         state.nextPID += 1
-        return state.reports
+        return state.reports && !state.broken.contains((try? String(contentsOf: program, encoding: .utf8)) ?? "")
     }
 
     private func writeStatus() {
