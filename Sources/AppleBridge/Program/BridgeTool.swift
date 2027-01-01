@@ -530,7 +530,7 @@ struct BridgeTool: Sendable {
         case .carriedByAnother, .signedWithoutTeam, .notSignedByTeam, .signature: .refused
         case .putBack: .putBack
         case .turnedOffInLoginItems: .turnedOffInLoginItems
-        case .notOn, .notAnApp, .didNotReport, .launchd, .file: .failure
+        case .notOn, .notAnApp, .didNotReport, .didNotStop, .launchd, .file: .failure
         }
     }
 
@@ -636,6 +636,8 @@ struct BridgeTool: Sendable {
                 + "Mac must be signed by the team \(BridgeProgram.teamIdentifier)."
         case BridgeServiceError.didNotReport:
             "the bridge is on, but it hasn't reported that it runs. Check apple-bridge status."
+        case BridgeServiceError.didNotStop:
+            "the bridge that was running didn't stop, so it can't start again yet. Try again in a minute."
         case BridgeServiceError.putBack(let cause, let runs):
             "the new bridge didn't start, so the one before it is back, \(runs ? "and it runs" : "but it didn't report"). "
                 + "What went wrong: \(describe(cause))"

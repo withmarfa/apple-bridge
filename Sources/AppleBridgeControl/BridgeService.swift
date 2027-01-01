@@ -273,8 +273,8 @@ public struct BridgeService: Sendable {
             let placed = try place(
                 program, replacingAnother: replacingAnother, replacingNewer: replacingNewer,
                 stopping: { () throws(BridgeServiceError) in
-                    if loaded { try bootout() }
                     stopped = loaded
+                    if loaded { try bootout() }
                     loaded = false
                 })
             previous = placed.previous
@@ -405,6 +405,9 @@ public struct BridgeService: Sendable {
         }
     }
 
+    // How long launchd waits after SIGTERM before it kills the bridge.
+    static let exitTimeOut = 30
+
     static let temporaryPrefix = ".Marfa Apple Bridge."
 
     // A copy or an old copy that a stopped install left behind; the installed copy itself never matches.
@@ -438,7 +441,7 @@ public struct BridgeService: Sendable {
             "KeepAlive": ["SuccessfulExit": false],
             "LimitLoadToSessionType": "Aqua",
             "ProcessType": "Standard",
-            "ExitTimeOut": 30,
+            "ExitTimeOut": Self.exitTimeOut,
         ]
         if let identifier = copy.bundleIdentifier { job["AssociatedBundleIdentifiers"] = [identifier] }
         if !inStandardHome {
@@ -462,19 +465,36 @@ public struct BridgeService: Sendable {
     }
 
     private func stopAndRemoveJob() throws(BridgeServiceError) {
-        try bootout()
+        try requestStop()
+        // Before the wait, so the bridge stays off at login if this process is stopped meanwhile.
         guard unlink(plistFile.path) == 0 || errno == ENOENT else {
             throw .file(.system("unlink", plistFile.path, errno))
         }
+        try waitUntilStopped()
+    }
+
+    private func bootout() throws(BridgeServiceError) {
+        try requestStop()
+        try waitUntilStopped()
     }
 
     // Exit 3 (ESRCH) and 113 ("Could not find specified service", macOS 27) mean the job wasn't loaded.
-    private func bootout() throws(BridgeServiceError) {
+    private func requestStop() throws(BridgeServiceError) {
         let result = system.launchctl(["bootout", target])
         guard [0, 3, 113].contains(result.status) else { throw .launchd(result.output) }
     }
 
-    // launchd can refuse a bootstrap with error 5 for a moment just after a bootout.
+    // `bootout` returns at once, and launchd lists the job until its process has exited (macOS 27.3). `bootout --wait`
+    // can wait forever.
+    private func waitUntilStopped() throws(BridgeServiceError) {
+        let deadline = Date().addingTimeInterval(system.stopWait)
+        while isLoaded() {
+            guard Date() < deadline else { throw .didNotStop }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+    }
+
+    // launchd refuses with error 5 while the job's old process is still stopping (macOS 27.3).
     private func bootstrap() throws(BridgeServiceError) {
         var result = system.launchctl(["bootstrap", system.domain, plistFile.path])
         var tries = 1
@@ -610,6 +630,8 @@ public enum BridgeServiceError: Error, Sendable, Equatable {
     case notSignedByTeam(String?)
     /// The bridge was started and didn't report within 30 seconds.
     case didNotReport
+    /// The bridge's process outlived launchd's time to stop it, so launchd doesn't start the bridge again.
+    case didNotStop
     /// A new copy didn't start, for the error `after`, so the copy before it is back; `runs` is whether it reports.
     indirect case putBack(after: BridgeServiceError, runs: Bool)
 }
@@ -635,6 +657,7 @@ package struct ServiceSystem: Sendable {
     package var statusWait: TimeInterval = 30
     package var bootstrapTries = 5
     package var bootstrapWait: TimeInterval = 1
+    package var stopWait = TimeInterval(BridgeService.exitTimeOut + 15)
 
     package init(
         launchctl: @escaping @Sendable (_ arguments: [String]) -> (status: Int32, output: String),

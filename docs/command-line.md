@@ -26,7 +26,7 @@ Of these commands, only `allow` raises a dialog. Messages for the person go to s
 `install` and `service on` treat the copy that is already there the same way:
 
 - A copy of a newer build stays, and the command succeeds.
-- When the bridge is on, the command stops it, swaps the new copy in, starts it, and waits up to 30 seconds for it to report. If it doesn't, the command puts the previous copy back, starts that, and waits up to 30 seconds again. Stopping the bridge can take up to 30 seconds each time, so give the command 3 minutes before you stop it.
+- When the bridge is on, the command stops it, swaps the new copy in, starts it, and waits up to 30 seconds for it to report. If it doesn't, the command puts the previous copy back, starts that, and waits up to 30 seconds again. Before each start, it waits up to 45 seconds for the bridge that was running to stop, because macOS refuses to start a bridge while the old one is stopping. An update that goes wrong can take 2 minutes and 40 seconds, and copying and checking the app add a few seconds, so give the command 4 minutes before you stop it.
 - When the bridge is off, or turned off in Login Items, `install` only places the copy.
 - When there is no copy yet, the command accepts only a program that WithMarfa's team signed, except in a debug build.
 - Whatever stops the command, the copy in place is always whole, and running the command again finishes the work.

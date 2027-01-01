@@ -537,6 +537,33 @@ import Testing
         #expect(leftovers().isEmpty)
     }
 
+    @Test func aBridgeThatIsSlowToStopIsStartedAgainWhetherOrNotTheNewCopyReports() async throws {
+        _ = try await approvedAndOn("1")
+        launchd.takesToStop(0.6)
+
+        #expect(try await service.install(try helper("2")) == .installed)
+        #expect(installed() == "2" && launchd.isLoaded)
+
+        launchd.breaks("3")
+        let newer = try helper("3")
+        let error = await refusal { () throws(BridgeServiceError) in _ = try await service.install(newer) }
+
+        #expect(error == .putBack(after: .didNotReport, runs: true))
+        #expect(installed() == "2" && launchd.isLoaded)
+    }
+
+    @Test func aBridgeThatNeverStopsKeepsItsCopy() async throws {
+        _ = try await approvedAndOn("1")
+        launchd.takesToStop(60)
+        let newer = try helper("2")
+
+        let error = await refusal { () throws(BridgeServiceError) in _ = try await service.install(newer) }
+
+        #expect(error == .didNotStop)
+        #expect(installed() == "1")
+        #expect(leftovers().isEmpty)
+    }
+
     @Test func turningOnAndRestartingPutTheOldCopyBackToo() async throws {
         _ = try await approvedAndOn("1")
         launchd.breaks("2")

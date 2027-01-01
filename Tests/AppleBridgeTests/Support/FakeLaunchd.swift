@@ -20,11 +20,14 @@ final class FakeLaunchd: Sendable {
 
     private struct State {
         var loaded = false
+        // While the old process is stopping, the job stays listed and launchd refuses to load it again.
+        var stopping: Date?
         var program: URL?
         var pid: Int32?
         var nextPID: Int32 = 1000
         var calls: [Call] = []
         var refusedBootstraps = 0
+        var stopTime: TimeInterval = 0.1
         var loginItemsRefuse = false
         var corruptCopies = false
         var reports = true
@@ -67,6 +70,7 @@ final class FakeLaunchd: Sendable {
             domain: "gui/test")
         system.statusWait = 2
         system.bootstrapWait = 0.01
+        system.stopWait = 2
         return system
     }
 
@@ -76,6 +80,7 @@ final class FakeLaunchd: Sendable {
     var forgotten: [Forgotten] { state.withLock(\.forgotten) }
     var isLoaded: Bool { state.withLock(\.loaded) }
 
+    func takesToStop(_ seconds: TimeInterval) { state.withLock { $0.stopTime = seconds } }
     func refuseBootstraps(_ count: Int) { state.withLock { $0.refusedBootstraps = count } }
     func refuseInLoginItems(_ refuse: Bool) { state.withLock { $0.loginItemsRefuse = refuse } }
     func corruptCopies(_ corrupt: Bool) { state.withLock { $0.corruptCopies = corrupt } }
@@ -103,6 +108,11 @@ final class FakeLaunchd: Sendable {
             contentsOf: home.installedProgram.appending(path: "Contents/MacOS/apple-bridge"), encoding: .utf8)
         let (result, started) = state.withLock { state -> ((status: Int32, output: String), Bool) in
             state.calls.append(Call(arguments: arguments, installed: installed))
+            if let stopping = state.stopping, stopping <= Date() {
+                state.stopping = nil
+                state.loaded = false
+                state.pid = nil
+            }
             switch arguments.first {
             case "print":
                 guard state.loaded else { return ((113, "Could not find service"), false) }
@@ -111,8 +121,7 @@ final class FakeLaunchd: Sendable {
                 return ((0, "\(BridgeService.label) = {\n\tstate = running\n\(pid)}\n"), false)
             case "bootout":
                 guard state.loaded else { return ((113, "Could not find service"), false) }
-                state.loaded = false
-                state.pid = nil
+                if state.stopping == nil { state.stopping = Date().addingTimeInterval(state.stopTime) }
                 // As the bridge does when it stops.
                 unlink(home.statusFile.path)
                 return ((0, ""), false)
