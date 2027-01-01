@@ -160,7 +160,6 @@ import Testing
 
     @Test(arguments: [
         "{ not json",
-        #"{"plugins":{"apple-calendar":{"key":"mab1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8","approvedAt":"2026-12-05T00:00:00Z"}}}"#,
         #"{"plugins":{"apple-reminders":{"key":"short","approvedAt":"2026-12-05T00:00:00Z"}}}"#,
         #"{"plugins":{"apple-reminders":{"key":"mab1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"}}}"#,
         #"{"plugins":[]}"#,
@@ -176,6 +175,52 @@ import Testing
         #expect(throws: BridgeFileError.self) { try approvals.approve(.appleReminders) }
         #expect(throws: BridgeFileError.self) { try approvals.revoke(.appleReminders) }
         #expect(try Data(contentsOf: home.approvalsFile) == Data(contents.utf8))
+    }
+
+    @Test func whatANewerVersionWroteSurvivesEveryChange() throws {
+        let calendar = #""apple-calendar":{"key":"another form","scopes":["a",1,1.5,true,null]}"#
+        let approvedAt = #""approvedAt":"2026-12-05T00:00:00Z""#
+        let key = "mab1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        try home.prepare()
+        try home.writeAtomically(
+            Data(
+                #"{"format":2,"plugins":{\#(calendar),"apple-notes":{"key":"\#(key)",\#(approvedAt),"note":"x"}}}"#.utf8
+            ),
+            to: home.approvalsFile)
+        let approvals = Approvals(home: home)
+        func held() throws -> [String: Any] { try #require(try home.object(in: home.approvalsFile)) }
+        func newer(_ object: [String: Any]) -> NSDictionary? {
+            (object["plugins"] as? [String: Any])?["apple-calendar"] as? NSDictionary
+        }
+        let before = try #require(newer(try held()))
+
+        #expect(try approvals.load().keys.map(\.rawValue) == ["apple-notes"])
+        _ = try approvals.approve(.appleReminders)
+        _ = try approvals.approve(.appleNotes)
+        #expect(try approvals.revoke(.appleReminders))
+
+        let after = try held()
+        #expect(newer(after) == before)
+        #expect(after["format"] as? Int == 2)
+        let notes = (after["plugins"] as? [String: Any])?["apple-notes"] as? [String: Any]
+        #expect(notes?["note"] as? String == "x")
+        #expect(try approvals.load()[.appleNotes]?.key.text == notes?["key"] as? String)
+        #expect(notes?["key"] as? String != key)
+    }
+
+    @Test func aLimitAndASettingANewerVersionWroteSurviveAChange() throws {
+        try home.prepare()
+        try home.writeAtomically(
+            Data(#"{"limits":{"apple-calendar":{"calendars":["x"]}}}"#.utf8), to: home.limitsFile)
+        try home.writeAtomically(Data(#"{"port":50000,"host":"x"}"#.utf8), to: home.settingsFile)
+
+        try WriteLimits(home: home).set([], for: .appleReminders)
+        try BridgeSettings(port: 50_001).save(to: home)
+
+        #expect(try WriteLimits(home: home).lists(for: .appleReminders) == [])
+        let limits = try home.object(in: home.limitsFile)?["limits"] as? [String: Any]
+        #expect(limits?["apple-calendar"] as? [String: [String]] == ["calendars": ["x"]])
+        #expect(try home.object(in: home.settingsFile) as? NSDictionary == ["port": 50_001, "host": "x"])
     }
 
     @Test func aFileOthersCanReadIsRefused() throws {

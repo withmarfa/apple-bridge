@@ -38,7 +38,16 @@ check "the latest counts, whatever came before; a prerelease does not" "$(next)"
 tag v01.0.0
 check "a leading zero is not a version" "$(next)" v0.1.1
 
+checks() { (cd "${repo}" && "${release}" check "$@" >/dev/null) && echo yes || echo no; }
+check "the next version is taken before its tag is there" "$(checks v0.1.1)" yes
+tag v0.1.1
+check "the next version is taken once its tag is there" "$(checks v0.1.1)" yes
+check "a version left out is refused" "$(checks v0.1.3)" no
+check "an earlier version is refused" "$(checks v0.0.10)" no
+check "a tag that is not a version is refused" "$(checks v0.2.0-rc.1)" no
+check "no tag is refused" "$(checks)" no
+
 out="$(cd "${repo}" && "${release}" bogus 2>&1)" && status=0 || status=$?
-check "an unknown step is refused with usage" "${status}:${out}" "2:usage: scripts/release.sh version"
+check "an unknown step is refused with usage" "${status}:${out}" "2:usage: scripts/release.sh version | check <tag>"
 
 exit "${failed}"

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Marfa Apple Bridge</string>
+	<key>CFBundleExecutable</key>
+	<string>apple-bridge</string>
+	<key>CFBundleIdentifier</key>
+	<string>so.marfa.apple-bridge</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Marfa Apple Bridge</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>MacOSX</string>
+	</array>
+	<key>LSMinimumSystemVersion</key>
+	<string>27.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Marfa Apple Bridge moves, deletes, and restores notes, and reads and changes playlists and songs in Music, for the Marfa plugins you approve.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Marfa Apple Bridge reads your music library for the Marfa plugins you approve.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Marfa Apple Bridge changes your reminders for the Marfa plugins you approve.</string>
+</dict>
+</plist>

@@ -29,6 +29,22 @@ import Testing
         #expect(BridgeStatus.read(home: home) == nil)
     }
 
+    @Test func aNewerBridgesStatusIsReadWithoutWhatThisVersionDoesntKnow() throws {
+        let status = BridgeStatus.current()
+        try status.write(to: home)
+        var newer = try #require(try home.object(in: home.statusFile))
+        newer["mood"] = "fine"
+        newer["approved"] = ["apple-reminders", "apple-calendar"]
+        newer["permissions"] = ["reminders": "granted", "calendars": "granted", "notes": "sometimes"]
+        try home.store(newer, in: home.statusFile)
+
+        let read = try #require(BridgeStatus.read(home: home))
+
+        #expect(read.isCurrent() && read.server == status.server)
+        #expect(read.approved == [.appleReminders])
+        #expect(read.permissions == [.remindersFullAccess: .granted, .notesControl: .unknown])
+    }
+
     @Test func aStatusIsCurrentWhileItsProcessRunsItsProgramAndItIsRecent() throws {
         #expect(BridgeStatus.current().isCurrent())
         #expect(!BridgeStatus.current(pid: try exitedProcess()).isCurrent())

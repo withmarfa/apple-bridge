@@ -1,6 +1,6 @@
 # Carry the Apple bridge in a Mac app
 
-This guide shows how to carry the Apple bridge in your own Mac app, so your app can turn the bridge on, show its status and permissions, and approve plugins. The bridge has no app of its own: an app carries it, and the person turns it on from there.
+This guide shows how to carry the Apple bridge in your own Mac app, so your app can turn the bridge on, show its status and permissions, and approve plugins. Each release also publishes the bridge as [an app of its own](../README.md#install-the-bridge), and both ways share one copy. If your app leaves installing the bridge to that, see [Look after a bridge your app doesn't carry](#look-after-a-bridge-your-app-doesnt-carry).
 
 ## How a carried bridge runs
 
@@ -9,7 +9,8 @@ When launchd runs a helper nested inside your app, macOS credits the helper's pr
 - Turning the bridge on installs a copy of the helper at `~/Library/Application Support/WithMarfa/Apple Bridge/Marfa Apple Bridge.app`, writes the launchd job `~/Library/LaunchAgents/so.marfa.apple-bridge.plist`, which runs the copy's executable, and starts it.
 - The copy holds its own permissions, keeps running when your app quits, starts at login, and starts again after a crash. It also starts again when System Settings quits it to apply a permission, or when another app quits it, unless the person is logging out, restarting, or shutting down.
 - Opening the copy, or the helper your app carries, with no arguments, as System Settings does after it quits the bridge or as a double-click in Finder does, starts the bridge when it's on and not running. It never starts a second bridge. When the bridge is off, the program prints its usage and exits.
-- When the helper your app carries differs from the copy, turning the bridge on or restarting it replaces the copy: the package stops the bridge, copies the helper beside the old copy, checks the new copy's signature, swaps it in with one rename, and starts the bridge again. A copy of a newer build stays.
+- When the helper your app carries differs from the copy, turning the bridge on or restarting it replaces the copy: the package stops the bridge, copies the helper beside the old copy, checks the new copy's signature, swaps it in with one rename, and starts the bridge again. If the new copy doesn't start or report within 30 seconds, the package puts the old copy back and starts that. A copy of a newer build stays.
+- When there's no copy yet, a release build of the package installs only a helper signed by the team in `BridgeProgram.teamIdentifier`, which is WithMarfa's. A debug build installs any. To carry the bridge in an app that another team signs, fork the package and set your team there.
 - The package installs only a helper whose signature checks out, and never replaces a copy whose designated requirement your helper doesn't meet, such as one signed by another team, unless you ask. A failed check leaves the running copy as it was. The package checks a signature when it installs a copy, not each time launchd runs it.
 - Turning the bridge off stops it and removes the launchd job. The copy stays until the person removes the bridge.
 - macOS checks a permission against the app's designated requirement, not one build. A Developer ID build's requirement names the team, so a new build signed by the same team keeps the copy's permissions. An Apple Development build's requirement names the signing certificate, by its subject, so only a build signed with the same certificate keeps them. A build signed ad hoc has no such requirement, so macOS asks for every permission again after each one.
@@ -19,7 +20,7 @@ Your app and the bridge talk through files in the bridge's home: the bridge writ
 ## Before you begin
 
 - Xcode 27 and macOS 27. The bridge runs on macOS 27 only.
-- An Apple Development or Developer ID signing identity. Use the same team for every build.
+- An Apple Development or Developer ID signing identity of the team in `BridgeProgram.teamIdentifier`. Use the same team for every build.
 
 ## Add the package
 
@@ -97,7 +98,8 @@ case .newerInstalled:
 }
 ```
 
-- `turnOn(_:replacingAnother:replacingNewer:)` installs or updates the copy, writes the job, starts the bridge, and returns its status once it reports. It refuses while another app's bridge runs, or while your helper doesn't meet the copy's designated requirement, such as when another team signed the copy, unless `replacingAnother` is `true`. It keeps a newer build of the copy, unless `replacingNewer` is `true`. In the person's own home, it throws `BridgeServiceError.signedWithoutTeam` for a helper signed by no team, such as one signed ad hoc, unless `replacingAnother` is `true`.
+- `turnOn(_:replacingAnother:replacingNewer:)` installs or updates the copy, writes the job, starts the bridge, and returns its status once it reports, or `nil` when it doesn't within 30 seconds. When a new copy doesn't start, it throws `BridgeServiceError.putBack(after:runs:)`, with the old copy back in place. It refuses while another app's bridge runs, or while your helper doesn't meet the copy's designated requirement, such as when another team signed the copy, unless `replacingAnother` is `true`. It keeps a newer build of the copy, unless `replacingNewer` is `true`. In the person's own home, it throws `BridgeServiceError.signedWithoutTeam` for a helper signed by no team, such as one signed ad hoc, unless `replacingAnother` is `true`. In a release build, it throws `BridgeServiceError.notSignedByTeam(_:)` for a first copy that the team in `BridgeProgram.teamIdentifier` didn't sign, whatever you pass.
+- `install(_:)` installs or updates the copy without turning the bridge on. When the bridge is on, it starts the new copy and waits for it, as `turnOn(_:replacingAnother:replacingNewer:)` does.
 - Call `turnOn(_:)` each time your app starts while the bridge is on, so an update of your app updates the bridge. It changes nothing when the copy is current or newer.
 - `restart(_:)` updates the copy the same way and starts the bridge again. It never replaces a newer build.
 - `turnOff()` stops the bridge and keeps it from starting at login. Approvals and settings stay in the home.
@@ -107,6 +109,18 @@ case .newerInstalled:
 Don't turn the service on from a debug build. There is one bridge service for each person, so a debug build's helper would replace the copy the person uses, and if it's signed by another identity, macOS asks for every permission again. In a debug build, use a test home, `BridgeHome(folder:)`, and run the bridge with `swift run apple-bridge serve`, or a debug build of your helper, with `APPLE_BRIDGE_HOME` set to that folder. A release build of the helper ignores `APPLE_BRIDGE_HOME` and serves the person's own home. When launchd runs it with another folder, it doesn't serve, and says why in its status.
 
 When the bridge is on, the package links `~/.local/bin/apple-bridge` to the copy, unless something else is already there, so the person can use the bridge's command line.
+
+## Look after a bridge your app doesn't carry
+
+When something else installs the bridge, such as Marfa's connector host, your app needs no helper. `BridgeService.installedCopy` is the copy in the bridge's home, and turning it on runs it as it is:
+
+```swift
+let service = BridgeService()
+guard let copy = service.installedCopy else { return }
+try await service.turnOn(copy)
+```
+
+Everything else on this page works the same way with that copy: its state, status, permissions and approvals. Your app and the bridge can be of different versions. Each leaves out what it doesn't know of the other's approvals and status, and keeps it in the approvals file.
 
 ## Show the bridge's status
 

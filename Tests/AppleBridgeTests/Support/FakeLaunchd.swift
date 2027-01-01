@@ -28,6 +28,9 @@ final class FakeLaunchd: Sendable {
         var loginItemsRefuse = false
         var corruptCopies = false
         var reports = true
+        // Programs that stop as soon as they start, by what their executable holds.
+        var broken: Set<String> = []
+        var firstInstallTeam: String?
         var registered: [URL] = []
         var forgotten: [Forgotten] = []
     }
@@ -50,6 +53,10 @@ final class FakeLaunchd: Sendable {
                 return self.state.withLock(\.corruptCopies) && temporary ? .invalid("tampered") : Self.check(bundle)
             },
             sameSigner: Self.sameSigner,
+            acceptsFirstInstall: { bundle in
+                guard let team = self.state.withLock(\.firstInstallTeam) else { return true }
+                return HelperFixture.info(bundle)?[HelperFixture.teamKey] as? String == team
+            },
             forgetPermissions: { identifier in
                 let copyThere = FileManager.default.fileExists(atPath: self.home.installedProgram.path)
                 self.state.withLock { $0.forgotten.append(Forgotten(identifier: identifier, copyThere: copyThere)) }
@@ -73,6 +80,8 @@ final class FakeLaunchd: Sendable {
     func refuseInLoginItems(_ refuse: Bool) { state.withLock { $0.loginItemsRefuse = refuse } }
     func corruptCopies(_ corrupt: Bool) { state.withLock { $0.corruptCopies = corrupt } }
     func reports(_ reports: Bool) { state.withLock { $0.reports = reports } }
+    func breaks(_ contents: String) { state.withLock { _ = $0.broken.insert(contents) } }
+    func takesFirst(from team: String) { state.withLock { $0.firstInstallTeam = team } }
     func forgetCalls() { state.withLock { $0.calls = [] } }
 
     // A job another program loaded, running `executable`.
@@ -104,6 +113,8 @@ final class FakeLaunchd: Sendable {
                 guard state.loaded else { return ((113, "Could not find service"), false) }
                 state.loaded = false
                 state.pid = nil
+                // As the bridge does when it stops.
+                unlink(home.statusFile.path)
                 return ((0, ""), false)
             case "bootstrap":
                 if state.refusedBootstraps > 0 || state.loaded {
@@ -128,7 +139,7 @@ final class FakeLaunchd: Sendable {
         guard let program = state.program, access(program.path, X_OK) == 0 else { return false }
         state.pid = state.nextPID
         state.nextPID += 1
-        return state.reports
+        return state.reports && !state.broken.contains((try? String(contentsOf: program, encoding: .utf8)) ?? "")
     }
 
     private func writeStatus() {

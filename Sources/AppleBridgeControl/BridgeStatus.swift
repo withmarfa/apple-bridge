@@ -89,9 +89,13 @@ public struct BridgeStatus: Sendable, Codable, Equatable {
         program = try container.decode(BridgeProgram.self, forKey: .program)
         port = try container.decode(Int.self, forKey: .port)
         server = try container.decode(Server.self, forKey: .server)
-        permissions = try container.decode([BridgePermission: PermissionState].self, forKey: .permissions)
+        // A newer bridge can hold a permission, state or plugin this version doesn't know.
+        permissions = try container.decode([String: String].self, forKey: .permissions).reduce(into: [:]) {
+            guard let permission = BridgePermission(rawValue: $1.key) else { return }
+            $0[permission] = PermissionState(rawValue: $1.value) ?? .unknown
+        }
         musicSignedIn = try container.decodeIfPresent(Bool.self, forKey: .musicSignedIn)
-        approved = try container.decode([BridgePlugin].self, forKey: .approved)
+        approved = try container.decode([String].self, forKey: .approved).compactMap(BridgePlugin.init(rawValue:))
     }
 
     private static let encoder: JSONEncoder = {

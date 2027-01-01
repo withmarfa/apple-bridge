@@ -410,7 +410,7 @@ import Testing
         #expect(try Approvals(home: home).load()[.appleReminders] != nil)
     }
 
-    @Test func aJobThatCantBeWrittenAfterTheSwapStartsTheBridgeAgain() async throws {
+    @Test func aJobThatCantBeWrittenAfterTheSwapPutsTheOldCopyBack() async throws {
         try HelperFixture.write(at: home.installedProgram, contents: "1")
         try launchd.load(installedExecutable, plist: service.plistFile)
         let program = try helper("2")
@@ -421,10 +421,9 @@ import Testing
 
         let error = await refusal { () throws(BridgeServiceError) in try await service.turnOn(program) }
 
-        #expect(error == .file(.invalid(service.plistFile.path, "it can't be written")))
-        #expect(installed() == "2")
-        let stops = launchd.calls.filter { ["bootout", "bootstrap"].contains($0.arguments[0]) }
-        #expect(stops.map(\.arguments.first) == ["bootout", "bootstrap"])
+        let unwritten = BridgeServiceError.file(.invalid(service.plistFile.path, "it can't be written"))
+        #expect(error == .putBack(after: unwritten, runs: true))
+        #expect(installed() == "1")
         #expect(launchd.isLoaded)
     }
 
@@ -499,6 +498,146 @@ import Testing
         #expect(leftovers().isEmpty)
     }
 
+    private func approvedAndOn(_ contents: String) async throws -> BridgeKey {
+        try await service.turnOn(try helper(contents))
+        return try Approvals(home: home).approve(.appleReminders)
+    }
+
+    @Test func installingWhileOnRunsTheNewCopyFromTheSamePathWithItsApprovals() async throws {
+        let key = try await approvedAndOn("1")
+        let before = try Data(contentsOf: service.plistFile)
+
+        #expect(try await service.install(try helper("2")) == .installed)
+
+        #expect(installed() == "2")
+        #expect(service.installedCopy?.build == "2")
+        #expect(try Data(contentsOf: service.plistFile) == before)
+        #expect(launchd.isLoaded)
+        #expect(try Approvals(home: home).load()[.appleReminders]?.key == key)
+        #expect(leftovers().isEmpty)
+        #expect(try await service.install(try helper("2")) == .current)
+    }
+
+    @Test(arguments: [false, true])
+    func aNewCopyThatDoesntStartIsReplacedByTheOneBefore(launchdRefuses: Bool) async throws {
+        _ = try await approvedAndOn("1")
+        if launchdRefuses { launchd.refuseBootstraps(5) } else { launchd.breaks("2") }
+        let newer = try helper("2")
+
+        let error = await refusal { () throws(BridgeServiceError) in _ = try await service.install(newer) }
+
+        guard case .putBack(let cause, runs: true) = error else {
+            Issue.record("it wasn't put back: \(String(describing: error))")
+            return
+        }
+        #expect(cause == (launchdRefuses ? .launchd("Bootstrap failed: 5: Input/output error") : .didNotReport))
+        #expect(installed() == "1")
+        #expect(launchd.isLoaded)
+        #expect(BridgeStatus.read(home: home)?.isCurrent() == true)
+        #expect(leftovers().isEmpty)
+    }
+
+    @Test func turningOnAndRestartingPutTheOldCopyBackToo() async throws {
+        _ = try await approvedAndOn("1")
+        launchd.breaks("2")
+        let newer = try helper("2")
+
+        for start in [
+            { () async throws(BridgeServiceError) in _ = try await service.turnOn(newer) },
+            { () async throws(BridgeServiceError) in _ = try await service.restart(newer) },
+        ] {
+            #expect(await refusal(start) == .putBack(after: .didNotReport, runs: true))
+            #expect(installed() == "1")
+        }
+    }
+
+    @Test func installingWhileOffOnlyPlacesTheCopy() async throws {
+        #expect(try await service.install(try helper("1")) == .installed)
+        #expect(installed() == "1")
+
+        try await service.turnOn(try helper("1"))
+        try await service.turnOff()
+        launchd.forgetCalls()
+        #expect(try await service.install(try helper("2")) == .installed)
+        #expect(try await service.install(try helper("1")) == .keptNewer)
+
+        #expect(installed() == "2")
+        #expect(leftovers().isEmpty)
+        #expect(launchd.calls.isEmpty)
+        #expect(!exists(service.plistFile))
+        #expect(await service.state() == .off)
+    }
+
+    @Test func anInstallStoppedBeforeItsSwapLeavesAWholeCopyAndTheNextOneFinishes() async throws {
+        try await service.turnOn(try helper("1"))
+        // What it leaves when it is stopped then: the job unloaded but still written, and a part of the new copy.
+        _ = launchd.system.launchctl(["bootout", "gui/test/\(BridgeService.label)"])
+        let part = home.folder.appending(path: ".Marfa Apple Bridge.\(UUID().uuidString).app/Contents")
+        try FileManager.default.createDirectory(at: part, withIntermediateDirectories: true)
+        #expect(installed() == "1")
+
+        #expect(try await service.install(try helper("2")) == .installed)
+
+        #expect(installed() == "2")
+        #expect(launchd.isLoaded)
+        #expect(leftovers().isEmpty)
+    }
+
+    @Test func anInstalledCopyIsTurnedOnWithNoHelperCarried() async throws {
+        #expect(service.installedCopy == nil)
+        _ = try await service.install(try helper("1"))
+        try FileManager.default.removeItem(at: carried)
+
+        #expect(try await service.turnOn(try #require(service.installedCopy)) != nil)
+
+        #expect(await service.state() == .on(pid: 1000))
+        #expect(installed() == "1")
+    }
+
+    @Test func aFirstInstallTakesOnlyTheTeamsProgram() async throws {
+        launchd.takesFirst(from: "EXAMPLE123")
+        for team in [nil, "OTHER45678"] {
+            let program = try HelperFixture.write(at: carried, contents: "1", team: team)
+            for install in [
+                { () async throws(BridgeServiceError) in _ = try await service.install(program) },
+                { () async throws(BridgeServiceError) in _ = try await service.turnOn(program, replacingAnother: true)
+                },
+            ] {
+                #expect(await refusal(install) == .notSignedByTeam(team))
+                #expect(!exists(home.installedProgram))
+            }
+        }
+
+        #expect(try await service.install(try helper("1")) == .installed)
+    }
+
+    @Test func installingLeavesACopyAnotherTeamSigned() async throws {
+        let theirs = try HelperFixture.write(at: home.installedProgram, contents: "0", team: "OTHER45678")
+        let program = try helper("1")
+
+        let error = await refusal { () throws(BridgeServiceError) in _ = try await service.install(program) }
+
+        #expect(error == .carriedByAnother(theirs))
+        #expect(installed() == "0")
+    }
+
+    @Test func aQuarantinedDownloadInAFolderWithSpacesIsInstalledWithoutItsQuarantine() async throws {
+        let downloaded = temporary.url.appending(
+            path: "My Downloads/New folder (2)/Marfa Apple Bridge.app", directoryHint: .isDirectory)
+        let program = try HelperFixture.write(at: downloaded, contents: "1")
+        let mark = Array("0083;00000000;Browser;".utf8)
+        for file in [downloaded, program.executable] {
+            #expect(setxattr(file.path, "com.apple.quarantine", mark, mark.count, 0, 0) == 0)
+        }
+
+        #expect(try await service.install(program) == .installed)
+
+        for file in [home.installedProgram, installedExecutable] {
+            #expect(getxattr(file.path, "com.apple.quarantine", nil, 0, 0, 0) == -1 && errno == ENOATTR)
+        }
+        #expect(getxattr(downloaded.path, "com.apple.quarantine", nil, 0, 0, 0) == mark.count)
+    }
+
     // Ad hoc, so no identity or keychain is involved.
     private func signedHelper(running tool: String) throws -> BridgeProgram {
         let program = try helper("1")
@@ -530,6 +669,7 @@ import Testing
         try await service.turnOn(program)
 
         #expect(ServiceSystem.checkSignature(home.installedProgram) == signed)
+        #expect(!ServiceSystem.isSigned(carried, byTeam: BridgeProgram.teamIdentifier))
 
         try Data("added".utf8).write(to: carried.appending(path: "Contents/added.txt"))
         let error = await refusal { () throws(BridgeServiceError) in try await service.restart(program) }

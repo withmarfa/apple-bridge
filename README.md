@@ -6,12 +6,13 @@ Marfa's connectors run in a sandbox that can't read Apple's databases or ask for
 
 This repository holds:
 
-- `AppleBridgeControl`, a Swift library for an app that carries the bridge: it turns the bridge on and off, reads its status, asks it for permissions, and approves and revokes plugins.
+- `Marfa Apple Bridge.app`, the bridge as each release publishes it, signed and notarized.
+- `AppleBridgeControl`, a Swift library for an app that looks after the bridge: it installs the bridge, turns it on and off, reads its status, asks it for permissions, and approves and revokes plugins.
 - `AppleBridge`, a Swift library that is the bridge itself: the server, the request signing, the permission checks, the readers for Reminders, Notes, Voice Memos and Music, and the writers for Reminders, Notes and Music. `AppleBridgeProgram.main()` runs it.
 - `AppleBridgeObjC`, a small Objective-C library that holds every call to Apple's private ReminderKit framework and catches the exceptions it can raise.
 - `apple-bridge`, the bridge's command-line tool, which runs the bridge, approves and revokes plugins, limits what a plugin may write, tests the writers and reports the bridge's status.
 
-The bridge has no app of its own. An app carries it as a helper app, and the bridge runs from a copy of that helper, with its own permissions, as [Carry the Apple bridge in a Mac app](docs/carrying-the-bridge.md) explains. The wire protocol is in [docs/protocol.md](docs/protocol.md).
+There is one copy of the bridge for each person on a Mac, whatever installed it, and that copy holds its own permissions. An app can also carry the bridge, as [Carry the Apple bridge in a Mac app](docs/carrying-the-bridge.md) explains. The wire protocol is in [docs/protocol.md](docs/protocol.md), and what another program can run and read is in [docs/command-line.md](docs/command-line.md).
 
 ## Status
 
@@ -35,25 +36,53 @@ The bridge protects the owner's Apple data from other programs that can reach `1
 - **Any program that runs as you can use the permissions you gave the bridge.** Once the bridge holds Full Disk Access and Apple's permissions, and the programs you use don't, the bridge's keys and its copy are what such a program would reach for:
   - It can read a plugin's key from `plugins.json`, or approve a plugin itself, and call the bridge as that plugin.
   - It can start the bridge's copy, which then serves your bridge's folder with the bridge's permissions, and still needs a key from that folder. A release build of the bridge's helper ignores `APPLE_BRIDGE_HOME`, so it never serves another folder with its permissions.
-  - It can ask the running bridge for a permission, by leaving a request in `requests/`, and macOS then asks you in the bridge's name. Allow a request only when you asked for it yourself, from the app that carries the bridge or with `apple-bridge allow`.
+  - It can ask the running bridge for a permission, by leaving a request in `requests/`, and macOS then asks you in the bridge's name. Allow a request only when you asked for it yourself, from an app that looks after the bridge or with `apple-bridge allow`.
   - With Full Disk Access of its own, it can read Apple's data the same way the bridge does.
 
 The bridge reads Apple's databases read only. It writes to Reminders only through Apple's own frameworks, to Notes only through Notes' own Shortcuts actions and AppleScript, and to Music only through Music's scripting, never to a database. It logs no item's content and no key, and sends nothing anywhere.
 
-## Build the package
+## Install the bridge
 
-You need Xcode 27 on macOS 27.
+You need a Mac with Apple silicon and macOS 27.
 
-```sh
-swift build
-swift test
-```
+A version of Marfa's connector host that looks after the bridge installs it for you: it downloads the release, checks who built and signed it, and runs the same command as the following steps. An app that carries the bridge installs it when you turn the bridge on there.
 
-The tests use synthetic databases in a temporary folder. They never read Apple's real data, use the login keychain or launchd, or raise a permission prompt.
+To install the bridge yourself:
+
+1. From the [latest release](https://github.com/withmarfa/apple-bridge/releases/latest), download `marfa-apple-bridge-<version>.zip`, and open it to get `Marfa Apple Bridge.app`.
+1. Optional: to check that this repository's release workflow built the file, run the following command, with the version you downloaded:
+
+   ```sh
+   gh attestation verify ~/Downloads/marfa-apple-bridge-<version>.zip --repo withmarfa/apple-bridge
+   ```
+
+1. Install the copy that runs as a service:
+
+   ```sh
+   ~/Downloads/Marfa\ Apple\ Bridge.app/Contents/MacOS/apple-bridge install
+   ```
+
+   It puts the copy in `~/Library/Application Support/WithMarfa/Apple Bridge`, and doesn't turn the bridge on. The first time, it accepts only an app that WithMarfa signed.
+1. Turn the bridge on:
+
+   ```sh
+   ~/Library/Application\ Support/WithMarfa/Apple\ Bridge/Marfa\ Apple\ Bridge.app/Contents/MacOS/apple-bridge service on
+   ```
+
+   The bridge runs, and starts at login. The command also links `~/.local/bin/apple-bridge` to the copy, unless something else is already there.
+
+You can then delete the app you downloaded.
+
+## Update the bridge
+
+What installed the bridge also updates it. To update it yourself, download the new release and run its `install` command again, as in [Install the bridge](#install-the-bridge).
+
+- The bridge keeps its permissions, approvals and settings.
+- If the bridge is on, it restarts as the new version. If the new version doesn't start, the command puts the previous one back and says so.
+- If the bridge is off, it stays off.
+- If a newer version is already installed, it stays.
 
 ## Run the bridge
-
-An app that carries the bridge turns it on, and the bridge then runs from its own copy as a service that starts at login. To carry the bridge in your app, see [Carry the Apple bridge in a Mac app](docs/carrying-the-bridge.md).
 
 The service runs for each person on the Mac who turns it on, but the port belongs to the Mac. With two people logged in, the second person's bridge finds the port in use and doesn't serve, and its status says so. To run a bridge for each, set another port for one of them with `apple-bridge port`. Their plugins find it in the bridge's settings.
 
@@ -66,7 +95,7 @@ swift run apple-bridge serve
 
 ## Set up the bridge
 
-The app that carries the bridge walks you through its permissions. From the command line, `apple-bridge allow` asks the running bridge for each one, so the permission goes to the bridge and not to your terminal:
+An app that looks after the bridge walks you through its permissions. From the command line, `apple-bridge allow` asks the running bridge for each one, so the permission goes to the bridge and not to your terminal:
 
 1. Run `apple-bridge allow full-disk-access`. System Settings opens at Full Disk Access, and Finder shows the bridge. Turn on Full Disk Access for Marfa Apple Bridge, or drag it into the list. A bridge that runs as a service checks for the grant soon after you ask, then less often, and at least once an hour, and starts again on its own once it sees it. To use the grant at once, run `apple-bridge service restart`. Stop and start a bridge you run with `apple-bridge serve`.
 1. To let the bridge write to Reminders, run `apple-bridge allow reminders`, and allow it when macOS asks. Reads need only Full Disk Access.
@@ -84,7 +113,7 @@ The bridge asks for control of Notes or Music on its own only in `apple-bridge t
 
 ## Approve a plugin
 
-The app that carries the bridge approves a plugin from the plugin's page in Marfa. From the command line, `apple-bridge approve` makes a new key for a plugin, prints it once on standard output, and prints nothing else there. Pipe it straight into Marfa, so the key never appears on screen or in your shell's history:
+An app that looks after the bridge approves a plugin from the plugin's page. From the command line, `apple-bridge approve` makes a new key for a plugin, prints it once on standard output, and prints nothing else there. Pipe it straight into Marfa, so the key never appears on screen or in your shell's history:
 
 ```sh
 apple-bridge approve apple-reminders | marfa plugins secret apple-reminders apple_bridge_key
@@ -115,7 +144,7 @@ marfa plugins secret apple-reminders apple_bridge_key --clear
 
 ## Remove the bridge
 
-Deleting the app that carries the bridge leaves the bridge running from its own copy. To remove the bridge:
+Deleting the app you downloaded, or an app that carries the bridge, leaves the bridge running from its own copy. To remove the bridge:
 
 1. Run the copy's `uninstall` command by its full path:
 
@@ -141,6 +170,7 @@ Deleting the app that carries the bridge leaves the bridge running from its own 
 | `apple-bridge revoke <plugin>` | Deletes the plugin's key. |
 | `apple-bridge plugins` | Lists every plugin, its app, and whether and when it was approved. Prints no key. |
 | `apple-bridge status` | Shows the bridge's folder, the service, the port, the bridge's permissions, the approved plugins, whether the bridge is running, and for each approved plugin what the bridge would answer it. Exits 1 if the bridge isn't running or an approved plugin's app is unavailable. |
+| `apple-bridge status --json` | Prints where the bridge stands as JSON, for a program, as [docs/command-line.md](docs/command-line.md#status) describes. |
 | `apple-bridge port` | Prints the port. |
 | `apple-bridge port <n>` | Sets the port, from 1024 to 65535, and restarts a bridge that runs as a service. A bridge run with `apple-bridge serve` uses it the next time it starts. |
 | `apple-bridge allow <permission>` | Asks the running bridge for a permission: `full-disk-access`, `reminders`, `notes-shortcut`, `notes`, `music` or `media-library`. Prints where the permission stands, and exits 1 if the bridge isn't running or couldn't ask. |
@@ -157,14 +187,15 @@ Deleting the app that carries the bridge leaves the bridge running from its own 
 | `apple-bridge test reminders` | Asks the running bridge to test every Reminders write in two lists of its own, named "Apple Bridge self-test", which it deletes after. Prints each check, and exits 1 if one fails. Their reminders stay in Recently Deleted until Reminders removes them. |
 | `apple-bridge test notes` | Asks the running bridge to test every Notes write in two folders of its own, whose names start with "Apple Bridge self-test", which it deletes after. Prints each check, and exits 1 if one fails. Their notes stay in Recently Deleted until Notes removes them. |
 | `apple-bridge test music` | Asks the running bridge to test every Music write on a folder and playlists of its own, whose names start with "Apple Bridge self-test", which it deletes after. It also changes one song's rating and sets it back. Prints each check, and exits 1 if one fails. |
-| `apple-bridge service on` | Runs the bridge from its own copy as a service that starts at login. Only the bridge's helper app runs as a service. Add `--replace` to take over from another app's bridge, or to replace a newer build of the bridge with this one. |
+| `apple-bridge install` | Installs or updates the bridge's copy from the app it runs from, without turning the bridge on. |
+| `apple-bridge service on` | Runs the bridge from its own copy as a service that starts at login. Only the bridge's app runs as a service. Exits 1 if the bridge doesn't report within 30 seconds. Add `--replace` to take over from another app's bridge, or to replace a newer build of the bridge with this one. |
 | `apple-bridge service off` | Stops the service and keeps it from starting at login. The copy stays. |
 | `apple-bridge service restart` | Starts the service again. |
 | `apple-bridge uninstall` | Turns the service off, asks macOS to forget the bridge's permissions, and removes the bridge's copy and the `~/.local/bin/apple-bridge` link to it. Approvals and settings stay. |
 | `apple-bridge serve` | Runs the bridge in the terminal, until you press Control-C. It has the permissions of the terminal app. |
 | `apple-bridge help` | Prints the usage. |
 
-The tool exits 0 on success, 1 on a failure, and 2 on a usage error. Messages go to standard error.
+The tool exits 0 on success, 1 on a failure, and 2 on a usage error. The commands that install the bridge and turn it on or off have [more exit codes](docs/command-line.md#exit-codes). Messages go to standard error.
 
 ## Files
 
@@ -181,12 +212,31 @@ The bridge keeps its files in `~/Library/Application Support/WithMarfa/Apple Bri
 | `music-deleted.json` | A copy of each playlist the bridge deleted in the last 30 days, with its name, description, folder and songs, so a restore can make it again, and the playlist a restore made from it. Mode 0600. |
 | `music-baseline.json` | The most songs the Music library has held at a bridge read, and the most of those iCloud Music Library held, so a library that shrank isn't served or written. No names. Mode 0600. |
 | `status.json` | What the running bridge says of itself: its process, program, port, server state, permissions and approved plugins, and when it last started. The bridge rewrites it every 10 seconds, and removes it when it stops. Mode 0600. |
-| `requests/`, `replies/` | Requests from the tool or the app that carries the bridge, such as for a permission or a self-test, and the bridge's replies. Each is removed once read. A request no bridge took within 2 minutes, and a reply no one read within 15 minutes, is removed. |
+| `requests/`, `replies/` | Requests from the tool or an app that looks after the bridge, such as for a permission or a self-test, and the bridge's replies. Each is removed once read. A request no bridge took within 2 minutes, and a reply no one read within 15 minutes, is removed. |
 | `Marfa Apple Bridge.app` | The copy of the bridge that runs as a service. |
 
-The tool and the bridge write these files atomically. They refuse to overwrite `plugins.json`, `limits.json` or `journal.json` when they can't read it, so a hand-edited mistake is never lost, and a write that needs `limits.json` or `journal.json` is refused until it's fixed. A bridge that runs as a service and can't read `bridge.json` doesn't serve, and says why in its status; setting the port replaces the file, and the bridge then serves.
+The tool and the bridge write these files atomically. In `plugins.json`, `limits.json` and `bridge.json`, they keep a plugin or a field that a newer version wrote. They refuse to overwrite `plugins.json`, `limits.json` or `journal.json` when they can't read it, so a hand-edited mistake is never lost, and a write that needs `limits.json` or `journal.json` is refused until it's fixed. A bridge that runs as a service and can't read `bridge.json` doesn't serve, and says why in its status; setting the port replaces the file, and the bridge then serves.
 
 To use another folder, such as for tests, set `APPLE_BRIDGE_HOME` to its path. A release build of the bridge ignores it and always uses `~/Library/Application Support/WithMarfa/Apple Bridge/`, so only a debug build, such as `swift run apple-bridge`, uses another folder. When launchd runs a release build with another folder, the bridge doesn't serve, and says why in its status.
+
+## Build the package
+
+You need Xcode 27 on macOS 27.
+
+```sh
+swift build
+swift test
+```
+
+The tests use synthetic databases in a temporary folder. They never read Apple's real data, use the login keychain or launchd, or raise a permission prompt.
+
+To build the app, give a version, a signing identity or `-` to sign it ad hoc, and a folder:
+
+```sh
+scripts/build-app.sh 0.0.8 - .build/app
+```
+
+A release build refuses to install an app signed ad hoc as the first copy on a Mac. To release your own fork, set `BridgeProgram.teamIdentifier`, in `Sources/AppleBridgeControl/BridgeProgram.swift`, to your team's identifier, and sign with your team's Developer ID.
 
 ## Change the Notes shortcut
 

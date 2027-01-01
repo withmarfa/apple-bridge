@@ -90,6 +90,20 @@ public struct BridgeHome: Sendable, Equatable {
         return descriptor
     }
 
+    // The JSON object a private file holds, as a dictionary, so a change to it keeps what this version doesn't know.
+    package func object(in file: URL) throws -> [String: Any]? {
+        guard let data = try readPrivateFile(file) else { return nil }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw BridgeFileError.invalid(file.path, "not the JSON the bridge writes")
+        }
+        return object
+    }
+
+    package func store(_ object: [String: Any], in file: URL) throws {
+        let options: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try writeAtomically(JSONSerialization.data(withJSONObject: object, options: options), to: file)
+    }
+
     package func writeAtomically(_ data: Data, to url: URL) throws {
         try prepare()
         let temporary = url.deletingLastPathComponent().appending(

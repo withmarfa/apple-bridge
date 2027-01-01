@@ -8,10 +8,12 @@ The Apple bridge: a Swift package that holds Full Disk Access and Apple's permis
 
 ## Layout
 
-- **`AppleBridgeControl`** is what a carrying app uses in its own process. It holds no Apple data framework and no server; keep it that way.
+- **`AppleBridgeControl`** is what an app that looks after the bridge uses in its own process. It holds no Apple data framework and no server; keep it that way.
 - **`AppleBridge`** is the bridge itself. `AppleBridgeProgram.main()` is the entry of both the helper app and the command line.
 - **`AppleBridgeObjC`** holds every ReminderKit call, and catches the Objective-C exceptions that Swift cannot.
-- **The bridge has no app of its own.** An app carries it as a signed helper. The package copies that helper to the bridge's home and runs the copy with launchd, because macOS credits the permissions of a helper nested in an app, run by launchd, to that app. `docs/carrying-the-bridge.md` is how a carrier does it.
+- **`App/`** holds the app's `Info.plist` and entitlements, and `scripts/build-app.sh` builds `Marfa Apple Bridge.app` from them. macOS keeps the permissions people gave by the app's identifier and team, so neither changes.
+- **One copy runs, in the bridge's home,** whether the released app or a helper that an app carries installed it. launchd runs that copy, because macOS credits the permissions of a helper nested in an app to that app. `BridgeService` owns installing, updating and putting back the copy. `docs/carrying-the-bridge.md` is how a carrier does it.
+- **`docs/command-line.md` is what other programs run and read.** A change to an exit code or to `status --json` and the change to that page go together, and a field or a code never changes its meaning.
 - **Change the Notes shortcut only in `scripts/build-notes-shortcut.py`.** Give a changed shortcut a new name there and in `BridgePermission.notesShortcutName`, so a bridge never runs a shortcut it was not built for. Then run the script on a Mac and commit both files it writes.
 
 ## Build and test
@@ -65,7 +67,17 @@ GitHub merges no draft, so mark a draft ready and cancel the run that starts fir
 ## Versions
 
 - A version is a tag on this repository, where SwiftPM reads it. Each is the previous plus 0.0.1, whatever the change. No one writes a version into a file.
-- The session that finishes a logical set of merged work releases it, unless its brief says not to: `gh workflow run release.yml --ref main -f dry_run=false`. Without that input the run is a dry run that names the version, builds and tests, and publishes nothing.
+- The session that finishes a logical set of merged work releases it, unless its brief says not to. Once `CI` is green on the head of `main`, push the next tag:
+
+  ```sh
+  git fetch origin main --tags
+  tag="$(scripts/release.sh version)"
+  git tag "$tag" origin/main && git push origin "$tag"
+  ```
+
+- The tag starts `release.yml`, which builds, signs, notarizes and attests the app, then publishes the release from a draft. It refuses a tag that isn't on `main`, whose commit has no green `CI` run there, or that isn't the next version. After a failure that isn't the code's, run its failed jobs again. Otherwise, fix `main` and release the next version.
+- `gh workflow run release.yml --ref <branch>` is the dry run: it builds and checks the app, signed ad hoc, and publishes nothing. Run it for a change to `App/`, the release scripts or the workflow.
+- The release signs with the Developer ID in the `release` environment's secrets, and fails unless its team is `BridgeProgram.teamIdentifier`.
 
 ## Writing
 
