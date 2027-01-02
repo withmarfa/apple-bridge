@@ -130,6 +130,7 @@ jobs:
         run: swift build -Xswiftc -warnings-as-errors
 
       - name: Test
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           # `swift test` exits 1 when any repetition failed, so `scripts/test-verdict.sh` decides from the

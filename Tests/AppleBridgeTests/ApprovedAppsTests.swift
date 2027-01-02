@@ -188,7 +188,7 @@ private func fields(of answer: BridgeAnswer) throws -> [String: JSONValue] {
     try #require(try JSONDecoder().decode(JSONValue.self, from: answer.body).object)
 }
 
-@Suite struct ApprovedAppsTests {
+@Suite(.timeLimit(.minutes(5))) struct ApprovedAppsTests {
     // Longer than it takes the bridge to look at its approvals twice.
     static let aWhile: Duration = .milliseconds(2500)
 
@@ -203,11 +203,19 @@ private func fields(of answer: BridgeAnswer) throws -> [String: JSONValue] {
             try await Task.sleep(for: Self.aWhile)
             #expect(bench.opens(app) == before)
             #expect(await server.status(for: app).available == false)
-            core.music?.recover()
-            _ = core.music?.access.catalog(true)
-            _ = core.notesWrites?.engine.perform(
-                .create(request: "r1", folder: NotesFixture.defaultFolder, title: "Plan", text: "", format: .text))
-            _ = core.writes?.engine.perform(.deleteList(request: "r1", id: UUID().uuidString, etag: ""))
+            // A write holds its thread while it reads. On a Mac with few cores, such writes on the shared threads leave
+            // none to read with, so they get one of their own, as in the bridge.
+            await withCheckedContinuation { continuation in
+                Thread.detachNewThread {
+                    core.music?.recover()
+                    _ = core.music?.access.catalog(true)
+                    _ = core.notesWrites?.engine.perform(
+                        .create(
+                            request: "r1", folder: NotesFixture.defaultFolder, title: "Plan", text: "", format: .text))
+                    _ = core.writes?.engine.perform(.deleteList(request: "r1", id: UUID().uuidString, etag: ""))
+                    continuation.resume()
+                }
+            }
             try await Task.sleep(for: .milliseconds(200))
             #expect(bench.opens(app) == before)
             if app == .music { #expect(bench.unfinishedMusicChange?.attempts == 0, "It waits, and counts no try") }
@@ -338,7 +346,7 @@ private func fields(of answer: BridgeAnswer) throws -> [String: JSONValue] {
         try bench.approve(.reminders)
         let door = try remindersDoor(bench, writing: library)
         let release = DispatchSemaphore(value: 0)
-        async let held: Void = door.queue.exclusive { release.wait() }
+        async let held: Void = door.queue.exclusive { _ = release.wait(timeout: .now() + 60) }
         async let answer = door.answer(.changeReminder(id), body: change(before.etag))
         try await Task.sleep(for: .milliseconds(200))
 
@@ -430,7 +438,7 @@ private func fields(of answer: BridgeAnswer) throws -> [String: JSONValue] {
                 [.reminders: core.writes?.queue, .notes: core.notesWrites?.queue, .music: core.music?.queue][app] ?? nil
             )
             let release = DispatchSemaphore(value: 0)
-            async let held: Void = queue.exclusive { release.wait() }
+            async let held: Void = queue.exclusive { _ = release.wait(timeout: .now() + 60) }
             async let answer = core.send(target, as: app, key: key, body: body)
             let arrived = try await holds { core.keepsAppOpen(for: app.plugin) }
             bench.revoke(app)
