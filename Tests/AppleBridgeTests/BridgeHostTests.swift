@@ -318,6 +318,19 @@ final class FakeHost: Sendable {
         #expect(try await running.value == .stopped)
     }
 
+    @Test func afterARequestTheBridgeKeepsCheckingWhileAPersonDecides() async throws {
+        let running = start(host(checkInterval: .milliseconds(100)))
+        _ = try await serving()
+        _ = try await BridgeRequests(home: home).ask(.refresh, waitingUpTo: .seconds(10))
+        let asked = fake.state.withLock(\.probed).count
+
+        try await Task.sleep(for: .seconds(4))
+
+        #expect(fake.state.withLock(\.probed).count >= asked + 10)
+        running.cancel()
+        #expect(try await running.value == .stopped)
+    }
+
     @Test func onlyTheJobsOwnProcessIsStartedByLaunchd() {
         #expect(HostSystem.startedByLaunchd(environment: ["XPC_SERVICE_NAME": BridgeService.label]))
         #expect(!HostSystem.startedByLaunchd(environment: ["XPC_SERVICE_NAME": "0"]))
