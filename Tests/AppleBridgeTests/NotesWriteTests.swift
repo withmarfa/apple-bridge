@@ -869,7 +869,8 @@ import Testing
         let notesKey = try approvals.approve(.appleNotes)
         let remindersKey = try approvals.approve(.appleReminders)
         let core = BridgeCore(
-            approvals: approvals, reminders: .fixture(try temporary.folder("Stores")), notes: fixture.reader(),
+            approvals: ApprovalsCache(approvals: approvals), reminders: .fixture(try temporary.folder("Stores")),
+            notes: fixture.reader(),
             voiceMemos: VoiceMemosReader(
                 folder: temporary.url.appending(path: "No Voice Memos"),
                 messages: AvailabilityMessages(programName: "Test Bridge")),

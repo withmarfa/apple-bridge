@@ -87,7 +87,8 @@ private struct MusicBench {
         var engine = engine()
         engine.changed = { service.libraryChanged() }
         return BridgeCore(
-            approvals: Approvals(home: home), reminders: .fixture(try temporary.folder("Stores")),
+            approvals: ApprovalsCache(approvals: Approvals(home: home)),
+            reminders: .fixture(try temporary.folder("Stores")),
             notes: NotesReader(folder: try temporary.folder("No Notes"), messages: messages),
             voiceMemos: VoiceMemosReader(folder: try temporary.folder("No Voice Memos"), messages: messages),
             messages: messages,

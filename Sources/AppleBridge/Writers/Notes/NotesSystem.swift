@@ -30,6 +30,15 @@ public struct NotesWriting: Sendable {
         notesStartedAt: SystemNotes.notesStartedAt, launchNotes: SystemNotes.launchNotes,
         automation: SystemNotes.automation)
 
+    // Opens or changes nothing in Notes unless `allowed`.
+    func limited(to allowed: @escaping @Sendable () -> Bool) -> NotesWriting {
+        var limited = self
+        limited.runShortcut = { allowed() ? runShortcut($0, $1) : .refused }
+        limited.runScript = { allowed() ? runScript($0, $1, $2) : .failed(AppleEvents.notPermitted) }
+        limited.launchNotes = { if allowed() { launchNotes() } }
+        return limited
+    }
+
     /// Whether Shortcuts holds the bridge's shortcut, or `nil` when Shortcuts doesn't answer.
     public func shortcutInstalled() -> Bool? {
         installedShortcuts().map { $0.contains(BridgePermission.notesShortcutName) }

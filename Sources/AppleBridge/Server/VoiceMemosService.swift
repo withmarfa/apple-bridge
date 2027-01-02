@@ -49,6 +49,11 @@ final class VoiceMemosService: Sendable {
         }
     }
 
+    func forget() {
+        snapshots.withLock { $0.removeAll() }
+        reader.decodes.keep([])
+    }
+
     private func dropExpired() {
         let now = now()
         snapshots.withLock { snapshots in

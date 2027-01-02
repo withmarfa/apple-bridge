@@ -64,11 +64,7 @@ extension NotesReader {
         let index = try await fileIndex(of: scan)
         var content: TopoText.Note.Content?
         if !note.locked {
-            do {
-                content = try await store.withSnapshot { snapshot in try Self.content(of: note.id, in: snapshot) }
-            } catch {
-                throw unavailable(error)
-            }
+            content = try await withSnapshot { snapshot in try Self.content(of: note.id, in: snapshot) }
         }
         let rendered = content.map(NotesRendered.init)
         let listed = note.locked ? [] : NotesRendered.listed(index.notes[note.id]?.rows ?? [], in: rendered)
@@ -80,8 +76,8 @@ extension NotesReader {
                 missing.append(id)
                 continue
             }
-            let observation = await Self.blocking { [hashes, willHash] in
-                hashes.observe(url, start: .any, willHash: willHash)
+            let observation = await Self.blocking { [hashes, allowed, willHash] in
+                hashes.observe(url, start: .any, allowed: allowed, willHash: willHash)
             }
             switch observation.outcome {
             case .ready: break
@@ -103,17 +99,15 @@ extension NotesReader {
 
     // The store's own identifier, which AppleScript's object specifiers carry.
     func storeIdentifier() async throws(Unavailable) -> String? {
-        let path = folder.appending(path: Self.databaseName, directoryHint: .notDirectory).path
-        let timeout = busyTimeout
-        let messages = messages
-        return try await Self.blocking { () throws(Unavailable) -> String? in
+        try await Self.blocking { () throws(Unavailable) -> String? in
             do {
-                let database = try ReadOnlyDatabase(path: path, busyTimeout: timeout)
-                return try database.read { database in
+                return try open().read { database in
                     let tables = try database.rows("SELECT name FROM sqlite_master WHERE type = 'table'")
                     guard tables.contains(where: { $0[0].text == "Z_METADATA" }) else { return nil }
                     return try database.rows("SELECT Z_UUID FROM Z_METADATA LIMIT 1").first?.first?.text
                 }
+            } catch let error as Unavailable {
+                throw error
             } catch let error as SQLiteError {
                 switch error {
                 case .busy, .missing: throw messages.storeBusy(.notes)

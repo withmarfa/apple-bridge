@@ -60,6 +60,10 @@ final class NotesAnswers: Sendable {
         }
     }
 
+    func forget() {
+        answered.withLock { $0.removeAll() }
+    }
+
     func isCurrent(_ etag: String, for note: NotesNote) -> Bool {
         if note.etag == etag { return true }
         guard let entry = answered.withLock({ $0[note.id] }), entry.etag == etag else { return false }

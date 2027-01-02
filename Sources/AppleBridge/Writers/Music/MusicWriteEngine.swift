@@ -128,6 +128,7 @@ struct MusicWriteEngine: Sendable {
         } catch  where error.answer.status == 503 {
             throw error
         } catch {
+            guard access.allowed() else { throw .unavailable(messages.notApproved(.music)) }
             // `apply` may have journaled progress since `journaled` was read.
             var failed = (try? pendingChange()) ?? journaled
             let failedAt = now()

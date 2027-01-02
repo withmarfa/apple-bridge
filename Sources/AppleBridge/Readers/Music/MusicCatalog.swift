@@ -163,7 +163,10 @@ final class SystemMusicCatalog: Sendable {
     }
 
     func keepArtwork(of songs: Set<String>) {
-        held.withLock { $0.artwork = $0.artwork.filter { songs.contains($0.key) } }
+        held.withLock {
+            $0.artwork = $0.artwork.filter { songs.contains($0.key) }
+            if $0.artwork.isEmpty { $0.library = nil }
+        }
     }
 
     func artwork(song: String) -> Data? {

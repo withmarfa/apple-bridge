@@ -25,6 +25,7 @@ public struct VoiceMemosReader: Sendable {
     let settle: TimeInterval
     let now: @Sendable () -> Date
     let decodes = VoiceMemosDecodes()
+    var allowed: @Sendable () -> Bool = { true }
     var afterRead: @Sendable () -> Void = {}
     var afterDecode: @Sendable (String) -> Void = { _ in }
 
@@ -180,7 +181,7 @@ public struct VoiceMemosReader: Sendable {
         let key = Self.key(identity)
         var result = decodes.value(for: key)
         if result == nil {
-            if decodes.failing(at: now()).contains(key) { return (.unknown, nil, nil) }
+            guard allowed(), !decodes.failing(at: now()).contains(key) else { return (.unknown, nil, nil) }
             let fresh = VoiceMemosTranscripts.decode(url)
             afterDecode(entry.recording.id)
             // A file that changed while it was decoded has not settled, and nothing of the decode is kept.
@@ -207,6 +208,7 @@ public struct VoiceMemosReader: Sendable {
     }
 
     private func scanNow() throws(Unavailable) -> VoiceMemosScan {
+        guard allowed() else { throw messages.notApproved(.voiceMemos) }
         guard let directory = opendir(folder.path) else { throw missing(errno) }
         closedir(directory)
         let path = folder.appending(path: Self.databaseName, directoryHint: .notDirectory).path

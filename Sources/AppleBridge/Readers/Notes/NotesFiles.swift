@@ -68,13 +68,15 @@ enum NotesFiles {
         return .bytes(data.prefix(done))
     }
 
-    fileprivate static func hash(_ url: URL) -> String? {
+    // Throws once `allowed` says no.
+    fileprivate static func hash(_ url: URL, while allowed: () -> Bool) throws(CancellationError) -> String? {
         let descriptor = open(url.path, O_RDONLY)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
         var hasher = SHA256()
         var buffer = [UInt8](repeating: 0, count: 1 << 20)
         while true {
+            guard allowed() else { throw CancellationError() }
             let count = Darwin.read(descriptor, &buffer, buffer.count)
             if count < 0 { return nil }
             if count == 0 { break }
@@ -142,7 +144,9 @@ final class NotesFileHashes: Sendable {
         self.settle = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
     }
 
-    func observe(_ url: URL, start: Start, willHash: @escaping @Sendable () -> Void) -> Observation {
+    func observe(
+        _ url: URL, start: Start, allowed: @escaping @Sendable () -> Bool, willHash: @escaping @Sendable () -> Void
+    ) -> Observation {
         guard let identity = NotesFiles.Identity(url) else { return Observation(outcome: .absent, token: "-") }
         let now = Date()
         let (outcome, begin) = state.withLock { state -> (Outcome, Bool) in
@@ -167,7 +171,13 @@ final class NotesFileHashes: Sendable {
         if begin {
             queue.async { [self] in
                 willHash()
-                let hash = NotesFiles.hash(url)
+                let hash: String?
+                do {
+                    hash = try NotesFiles.hash(url, while: allowed)
+                } catch {
+                    state.withLock { _ = $0.pending.remove(identity.path) }
+                    return
+                }
                 let after = NotesFiles.Identity(url)
                 state.withLock { state in
                     state.pending.remove(identity.path)

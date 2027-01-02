@@ -63,7 +63,7 @@ struct ErrorReply: Decodable, Equatable {
             ?? NotesReader(
                 folder: stores.appending(path: "No Notes", directoryHint: .isDirectory), messages: messages)
         return BridgeCore(
-            approvals: Approvals(home: home), reminders: .fixture(stores), notes: notes,
+            approvals: ApprovalsCache(approvals: Approvals(home: home)), reminders: .fixture(stores), notes: notes,
             voiceMemos: voiceMemos
                 ?? VoiceMemosReader(
                     folder: stores.appending(path: "No Voice Memos", directoryHint: .isDirectory), messages: messages),

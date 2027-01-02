@@ -99,7 +99,17 @@ The bridge decides `wrong_app` from the app of the matched route, never from a p
 
 The owner approves a plugin with `apple-bridge approve <plugin>`, which prints the plugin's key once. A key is `mab1_` followed by 32 random bytes in base64url without padding: 48 characters in all. The bridge refuses any other spelling of the same bytes.
 
-Approving a plugin again replaces its key. Revoking it with `apple-bridge revoke <plugin>` deletes the key. A running bridge reads the change on the next request.
+Approving a plugin again replaces its key. Revoking it with `apple-bridge revoke <plugin>` deletes the key. A running bridge reads the change on the next request, and acts on it within about a second when no request comes.
+
+## What an approval opens
+
+The bridge opens an app's data only while a plugin for that app is approved. This holds for every app and every permission the bridge has, when it starts and for as long as it runs.
+
+- **Without an approval,** the bridge only checks permissions. To see whether macOS lets it read Reminders, Notes and Voice Memos, it opens the app's data folder and reads nothing in it. It asks macOS where its other permissions stand, asks Shortcuts for the names of its shortcuts, and checks whether Music is signed in to an Apple Account. It doesn't open the app.
+- **Once a plugin is approved,** with no restart, the bridge reads the Notes library ahead of the plugin's first request. For Music, it watches the library for changes and finishes [a change that was cut short](#what-every-music-write-has-in-common).
+- **When an approval is taken back or replaced,** the bridge stops what it was doing in the app at the next step, and drops what it read of the app from memory, whether or not another request comes. A request still being answered gets `401 not_approved`, except a write that was made or may have been, which gets its own answer. A `plugins.json` the bridge can't read counts as no approval for any app.
+
+A self-test and `apple-bridge allow` are the owner's own requests, so they open the app they name with or without an approval. The bridge drops what a self-test read once it ends, unless a plugin for the app is approved.
 
 ## Signing a request
 
@@ -181,7 +191,7 @@ An error answer has this body:
 | 400 | `bad_target` | No | The request target failed the check before routing. |
 | 400 | `bad_request` | No | The request head failed another check before routing. |
 | 400 | (empty body) | No | The HTTP parser refused the request. |
-| 401 | `not_approved` | No | The `Authorization` header is missing or malformed, the plugin is unknown or not approved, or the signature doesn't verify. |
+| 401 | `not_approved` | No | The `Authorization` header is missing or malformed, the plugin is unknown or not approved, or the signature doesn't verify. Also when the approval was taken back or replaced while the bridge answered the request. See [What an approval opens](#what-an-approval-opens). |
 | 401 | `replay` | Yes | The timestamp is outside the window, or the nonce was used before. |
 | 403 | `forbidden_origin` | No | The request has an `Origin` header, or its `Host` header is wrong. |
 | 403 | `wrong_app` | Yes | The route belongs to an app the plugin may not reach. |
@@ -1155,7 +1165,7 @@ The library lists the attachments that the note's text names and that hold a fil
 
 - Attachments are listed in the order the note's text names them. A row that the text doesn't name, such as one for an attachment that was removed from the text but that Notes still stores, or one page of a scanned document, isn't listed. When the note's `body` is unreadable, the library lists every row the note holds, in the order Notes stored them.
 - A drawing is served as its fallback image, `FallbackImage.png`, and a scanned document as its fallback PDF, under the names Notes gives those files.
-- The bridge hashes files one at a time in the background, when it starts and whenever the `revision` it answers has moved, and keeps each hash against the file's path, size, modification time and inode. Until every file the library lists has its hash, `GET /v1/notes/library` answers `503 unavailable` with the reason `store_busy` and `retry` `true`, at once, rather than wait on a large file. The first read of a large library therefore answers `store_busy` for a while, and a client tries again.
+- The bridge hashes files one at a time in the background, when it starts with `apple-notes` approved, when the plugin is approved later, and whenever the `revision` it answers has moved, and keeps each hash against the file's path, size, modification time and inode. Until every file the library lists has its hash, `GET /v1/notes/library` answers `503 unavailable` with the reason `store_busy` and `retry` `true`, at once, rather than wait on a large file. The first read of a large library therefore answers `store_busy` for a while, and a client tries again.
 - A file that isn't on this Mac yet is left out and the note says `attachments` in `unreadable`. When the file arrives with no change to a row, the `revision` and that note's `etag` change, so a client reads the library again.
 - A file is settled when it was last modified more than 3 seconds ago and did not change while the bridge last hashed it. The bridge doesn't hash a file that isn't settled, such as one that iCloud is still downloading or an audio recording that is still growing. It treats the file as it treats one that is missing: the note says `attachments` in `unreadable`, the file is left out, and the `revision` and the note's `etag` change when the file settles. Once a file has changed while it was hashed, the bridge hashes it again in the background when it has been quiet, and the library no longer answers `store_busy` on its account. A file that keeps changing therefore costs its note, never the library.
 
@@ -1713,7 +1723,8 @@ A `playlist` in an answer is a playlist exactly as `GET /v1/music/library` serve
   - goes on only when the playlist is as it was or as one of the change's own steps left it, and then answers the write it came before as usual;
   - drops the change, changes nothing and reports it in `droppedChanges` in [`/v1/status`](#status) when Music no longer holds the playlist, the playlist became read only or left the owner's write limit, the folder the change moves it into is gone, or it changed in Music in any other way, so an edit made in Music meanwhile stays;
   - keeps the change and answers `503 unavailable` with the reason `music_writing` when it fails or Music doesn't answer in time, so a later write or read tries again. A failure counts as a try only when the last counted one was at least 10 minutes ago, and the bridge drops the change as above on the third counted try;
-  - keeps the change and answers `503 unavailable` with the reason Music gives, such as `music_busy` or `music_starting`, without counting it as a failure.
+  - keeps the change and answers `503 unavailable` with the reason Music gives, such as `music_busy` or `music_starting`, without counting it as a failure;
+  - keeps the change, without counting it as a failure, when the approval of `apple-music` is taken back, and finishes it once the plugin is approved again.
 - **A library that shrank is served no more, and written no more.** The bridge keeps the largest number of songs in the library it has read, and of those in iCloud Music Library, in `music-baseline.json`, and only `apple-bridge accept music` lowers them. A read that finds fewer than half of either, and at least 500 fewer, is `503 unavailable` with the reason `music_library_shrank`, so a client never takes a library that lost most of its songs at once or a little at a time, as when iCloud takes them away, for one the person emptied. A write that finds fewer than half the songs in the library, and at least 500 fewer, is refused the same way before it changes anything, so a restore or a create never makes a playlist from the songs that are left.
 
 ### The order of the Music checks

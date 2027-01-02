@@ -15,6 +15,7 @@ public struct RemindersReader: Sendable {
     public let storesFolder: URL
     public let messages: AvailabilityMessages
     let busyTimeout: Duration
+    var allowed: @Sendable () -> Bool = { true }
     var readEntry: @Sendable (UnsafeMutablePointer<DIR>) -> UnsafeMutablePointer<dirent>? = { readdir($0) }
     // Called after each store of a library read, between its read and the check that no store moved.
     var afterStoreRead: @Sendable (URL) -> Void = { _ in }
@@ -36,6 +37,7 @@ public struct RemindersReader: Sendable {
     ///
     /// Throws when the folder or any entry in it cannot be inspected, so a file that cannot be seen is never taken for absent.
     public func storeFiles() throws(Unavailable) -> [URL] {
+        guard allowed() else { throw messages.notApproved(.reminders) }
         guard let directory = opendir(storesFolder.path) else {
             switch errno {
             case ENOENT, ENOTDIR: throw messages.storeMissing(.reminders)
@@ -109,11 +111,21 @@ public struct RemindersReader: Sendable {
         }
     }
 
+    func open(_ file: URL) throws -> ReadOnlyDatabase {
+        guard allowed() else { throw messages.notApproved(.reminders) }
+        return try ReadOnlyDatabase(path: file.path, busyTimeout: busyTimeout)
+    }
+
+    func forget() {
+        models.forget()
+        changedAtFloor.forget(allBut: [])
+    }
+
     // Runs `body` in one read transaction on `file`, and says why when the store cannot be read.
     func withStore<Value>(_ file: URL, _ body: (ReadOnlyDatabase) throws -> Value) throws(Unavailable) -> Value {
         let name = file.lastPathComponent
         do {
-            let database = try ReadOnlyDatabase(path: file.path, busyTimeout: busyTimeout)
+            let database = try open(file)
             defer { countRows(database.rowsRead) }
             return try database.read(body)
         } catch let error as Unavailable {

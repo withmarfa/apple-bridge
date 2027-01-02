@@ -21,4 +21,13 @@ import Testing
         child.waitUntilExit()
         #expect(AppleEvents.processes(running: "/bin/sleep")[child.processIdentifier] == nil)
     }
+
+    @Test func aProgramIsStoppedOnceItIsNoLongerAllowed() {
+        let started = ContinuousClock.now
+        let result = AppleEvents.run(
+            "/bin/sleep", ["30"], input: nil, timeout: .seconds(30),
+            while: { ContinuousClock.now - started < .milliseconds(500) })
+        #expect(result.status == nil)
+        #expect(ContinuousClock.now - started < .seconds(10))
+    }
 }

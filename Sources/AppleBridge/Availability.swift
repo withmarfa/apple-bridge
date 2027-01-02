@@ -42,6 +42,12 @@ public struct AvailabilityMessages: Sendable {
                 + "\(app.displayName), then try again.")
     }
 
+    func notApproved(_ app: BridgedApp) -> Unavailable {
+        Unavailable(
+            .notSupported, message: "No plugin for \(app.displayName) is approved, so the bridge doesn't open its data."
+        )
+    }
+
     func notWriting(_ app: BridgedApp) -> Unavailable {
         Unavailable(
             .notSupported,

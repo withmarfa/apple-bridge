@@ -62,6 +62,12 @@ final class FakeMusic: @unchecked Sendable {
     private(set) var catalogReads = 0
     private(set) var artworkLoads = 0
     private(set) var observers: [@Sendable () -> Void] = []
+    private(set) var stoppedObservers = 0
+    private(set) var accountReads = 0
+    // The songs whose artwork the last read kept.
+    private(set) var keptArtwork: Set<String> = []
+    // Runs before each artwork loads, outside the lock.
+    var beforeArtwork: @Sendable () -> Void = {}
 
     static let writes: [MusicScript] = [
         MusicScripts.make, MusicScripts.makeFolder, MusicScripts.deleteFolder, MusicScripts.rename,
@@ -81,21 +87,27 @@ final class FakeMusic: @unchecked Sendable {
         MusicAccess(
             catalog: { [self] _ in locked { catalog() } },
             artwork: { [self] song in
-                locked {
+                locked { beforeArtwork }()
+                return locked {
                     artworkLoads += 1
                     return artwork[song]
                 }
             },
-            keepArtwork: { _ in },
+            keepArtwork: { [self] songs in locked { keptArtwork = songs } },
             readsPublished: { [self] in locked { readsPublished } },
-            runScript: { [self] script, arguments, _ in locked { run(script, arguments) } },
+            script: { [self] script, arguments, _, _ in locked { run(script, arguments) } },
             isRunning: { [self] in locked { running } },
             launch: { [self] in locked { launches += 1 } },
             automation: { [self] _ in locked { automation } },
-            account: { [self] in locked { account } },
+            account: { [self] in
+                locked {
+                    accountReads += 1
+                    return account
+                }
+            },
             observe: { [self] changed in
                 locked { observers.append(changed) }
-                return {}
+                return { [self] in locked { stoppedObservers += 1 } }
             })
     }
 

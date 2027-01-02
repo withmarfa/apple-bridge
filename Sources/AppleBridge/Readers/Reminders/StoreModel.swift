@@ -151,4 +151,8 @@ final class StoreModelCache: Sendable {
         }
         return model
     }
+
+    func forget() {
+        models.withLock { $0.removeAll() }
+    }
 }

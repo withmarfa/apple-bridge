@@ -72,30 +72,35 @@ public final class BridgeServer: Sendable {
         self.configuration = configuration
         self.onStateChange = onStateChange
         let messages = AvailabilityMessages(programName: configuration.programName)
-        let reader = RemindersReader(
+        let approvals = ApprovalsCache(approvals: Approvals(home: configuration.home))
+        var reader = RemindersReader(
             storesFolder: configuration.remindersStores, messages: messages,
             busyTimeout: configuration.storeBusyTimeout)
-        let notes = NotesReader(
+        reader.allowed = { approvals.allows(.reminders) }
+        var notes = NotesReader(
             folder: configuration.notesFolder, messages: messages, busyTimeout: configuration.storeBusyTimeout)
-        let voiceMemos = VoiceMemosReader(
+        notes.allowed = { approvals.allows(.notes) }
+        var voiceMemos = VoiceMemosReader(
             folder: configuration.voiceMemosFolder, messages: messages, busyTimeout: configuration.storeBusyTimeout)
+        voiceMemos.allowed = { approvals.allows(.voiceMemos) }
         let rich = ReminderKitWriter()
         let gate = WriteGate(missing: { rich.missing($0) })
         let engine = WriteEngine(
             store: reader, basic: EventKitWriter(), rich: rich, gate: gate,
             limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleReminders),
-            journal: WriteJournal(home: configuration.home), messages: messages)
-        let notesWrites = configuration.notesWriting.map { system in
+            journal: WriteJournal(home: configuration.home), messages: messages,
+            allowed: { approvals.allows(.reminders) })
+        let notesWrites = configuration.notesWriting.map { [notes] system in
             NotesWriteDoor(
                 engine: NotesWriteEngine(
-                    reader: notes, system: system,
+                    reader: notes, system: system.limited(to: notes.allowed),
                     limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleNotes),
                     journal: WriteJournal(home: configuration.home),
                     record: NotesShortcutFile(home: configuration.home)),
                 queue: WriteQueue(label: "so.marfa.apple-bridge.notes-writes"))
         }
         let music = configuration.musicAccess.map { access in
-            let reader = MusicReader(access: access, messages: messages)
+            let reader = MusicReader(access: access.limited { approvals.allows(.music) }, messages: messages)
             let changes = MusicChangeFile(home: configuration.home)
             let service = MusicService(
                 reader: reader, pending: changes, baseline: MusicBaselineFile(home: configuration.home),
@@ -112,7 +117,7 @@ public final class BridgeServer: Sendable {
                     label: "so.marfa.apple-bridge.music-writes", deadline: BridgeProtocol.musicWriteDeadline))
         }
         self.core = BridgeCore(
-            approvals: Approvals(home: configuration.home), reminders: reader, notes: notes,
+            approvals: approvals, reminders: reader, notes: notes,
             voiceMemos: voiceMemos, messages: messages,
             writes: WriteDoor(engine: engine, gate: gate, queue: WriteQueue()),
             notesWrites: notesWrites, music: music)
@@ -120,20 +125,23 @@ public final class BridgeServer: Sendable {
 
     public var state: State { stateBox.withLock { $0 } }
 
-    /// The status the bridge would answer a plugin of `app` with.
+    /// The status the bridge would answer a plugin of `app` with, unavailable while none is approved.
     public func status(for app: BridgedApp) async -> AppStatus {
         await core.status(for: app)
     }
 
-    /// The self-test of every change the bridge makes to `app`, in lists or folders of its own.
+    /// The self-test of every change the bridge makes to `app`, in lists or folders of its own, whether or not a
+    /// plugin for the app is approved.
     public func selfTest(_ app: BridgedApp, request: String) async -> SelfTestReport {
-        let ran: SelfTestReport? =
+        let core = self.core
+        let ran: SelfTestReport? = await core.approvals.allowing(app) {
             switch app {
             case .reminders: await core.writes?.selfTest(request: request)
             case .notes: await core.notesWrites?.selfTest(request: request)
             case .music: await core.music?.selfTest(request: request)
             case .voiceMemos: nil
             }
+        }
         return ran
             ?? SelfTestReport(
                 request: request, passed: false,
@@ -144,7 +152,8 @@ public final class BridgeServer: Sendable {
     /// Serves until the task is cancelled.
     public func run() async throws {
         let core = self.core
-        core.notesLibrary.warm()
+        let following = Task { await core.followApprovals() }
+        defer { following.cancel() }
         let notesOpen = Task {
             guard let notesWrites = core.notesWrites else { return }
             while !Task.isCancelled {
@@ -160,11 +169,6 @@ public final class BridgeServer: Sendable {
             }
         }
         defer { notesOpen.cancel() }
-        let stopObserving = core.music.map { music in
-            music.recover()
-            return music.access.observe { music.service.libraryChanged() }
-        }
-        defer { stopObserving?() }
         let musicOpen = Task {
             guard let music = core.music else { return }
             while !Task.isCancelled {

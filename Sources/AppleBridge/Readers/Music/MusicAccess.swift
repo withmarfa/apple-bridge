@@ -20,7 +20,11 @@ public struct MusicAccess: Sendable {
     var keepArtwork: @Sendable (_ songs: Set<String>) -> Void
     // Whether iTunesLibrary tells a playlist published to Apple Music apart on this macOS.
     var readsPublished: @Sendable () -> Bool
-    var runScript: @Sendable (_ script: MusicScript, _ arguments: [String], _ timeout: Duration) -> ScriptOutcome
+    // Stops the script, as if it had timed out, once `allowed` says no.
+    var script:
+        @Sendable (
+            _ script: MusicScript, _ arguments: [String], _ timeout: Duration, _ allowed: @Sendable () -> Bool
+        ) -> ScriptOutcome
     var isRunning: @Sendable () -> Bool
     var launch: @Sendable () -> Void
     var automation: @Sendable (_ ask: Bool) -> AutomationAccess
@@ -28,6 +32,8 @@ public struct MusicAccess: Sendable {
     var account: @Sendable () -> String?
     // Calls `changed` after each change to the library until the returned stop is called.
     var observe: @Sendable (_ changed: @escaping @Sendable () -> Void) -> @Sendable () -> Void
+
+    var allowed: @Sendable () -> Bool = { true }
 
     static let bundleIdentifier = "com.apple.Music"
 
@@ -37,15 +43,32 @@ public struct MusicAccess: Sendable {
         artwork: { SystemMusicCatalog.shared.artwork(song: $0) },
         keepArtwork: { SystemMusicCatalog.shared.keepArtwork(of: $0) },
         readsPublished: { SystemMusicCatalog.readsPublished },
-        runScript: { script, arguments, timeout in
+        script: { script, arguments, timeout, allowed in
             AppleEvents.runScript(
-                source: script.source, arguments: arguments, timeout: timeout, javaScript: script.javaScript)
+                source: script.source, arguments: arguments, timeout: timeout, javaScript: script.javaScript,
+                while: allowed)
         },
         isRunning: { AppleEvents.isRunning(bundleIdentifier) },
         launch: { AppleEvents.launch(bundleIdentifier) },
         automation: { AppleEvents.automation(of: bundleIdentifier, ask: $0) },
         account: systemAccount,
         observe: systemObserve)
+
+    // Opens, reads or changes nothing in Music unless `allowed`.
+    func limited(to allowed: @escaping @Sendable () -> Bool) -> MusicAccess {
+        var limited = self
+        limited.allowed = allowed
+        limited.catalog = { allowed() ? catalog($0) : nil }
+        limited.artwork = { allowed() ? artwork($0) : nil }
+        limited.launch = { if allowed() { launch() } }
+        limited.account = { allowed() ? account() : nil }
+        return limited
+    }
+
+    func runScript(_ script: MusicScript, _ arguments: [String], _ timeout: Duration) -> ScriptOutcome {
+        guard allowed() else { return .failed(AppleEvents.notPermitted) }
+        return self.script(script, arguments, timeout, allowed)
+    }
 
     /// Whether the bridge may control Music.
     ///
