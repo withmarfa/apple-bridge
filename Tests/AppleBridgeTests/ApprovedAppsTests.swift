@@ -184,6 +184,10 @@ private func nextPage(_ answer: BridgeAnswer) throws -> String {
     return try #require(try JSONDecoder().decode(NextPage.self, from: answer.body).next)
 }
 
+private func fields(of answer: BridgeAnswer) throws -> [String: JSONValue] {
+    try #require(try JSONDecoder().decode(JSONValue.self, from: answer.body).object)
+}
+
 @Suite struct ApprovedAppsTests {
     // Longer than it takes the bridge to look at its approvals twice.
     static let aWhile: Duration = .milliseconds(2500)
@@ -206,6 +210,7 @@ private func nextPage(_ answer: BridgeAnswer) throws -> String {
             _ = core.writes?.engine.perform(.deleteList(request: "r1", id: UUID().uuidString, etag: ""))
             try await Task.sleep(for: .milliseconds(200))
             #expect(bench.opens(app) == before)
+            if app == .music { #expect(bench.unfinishedMusicChange?.attempts == 0, "It waits, and counts no try") }
 
             let key = try bench.approve(app)
             _ = await core.send("/v1/status", as: app, key: key)
@@ -281,26 +286,162 @@ private func nextPage(_ answer: BridgeAnswer) throws -> String {
         }
     }
 
-    @Test func aMusicChangeStopsWhenTheApprovalIsTakenBackAndIsFinishedOnceItIsGivenAgain() async throws {
+    // MARK: Writes
+
+    // The library stands in for EventKit and ReminderKit; what the write asks and reads is the server's own.
+    private func remindersDoor(_ bench: AppsBench, writing library: WriteScaleTests.Library) throws -> WriteDoor {
+        var configuration = bench.configuration
+        configuration.remindersStores = library.stores
+        let door = try #require(BridgeServer(configuration: configuration).core.writes)
+        let gate = WriteGate(missing: { _ in [] })
+        return WriteDoor(
+            engine: WriteEngine(
+                store: door.engine.store, basic: library, rich: library, gate: gate, limit: door.engine.limit,
+                journal: door.engine.journal, messages: door.engine.messages, approval: door.engine.approval,
+                access: { .fullAccess }),
+            gate: gate, queue: door.queue)
+    }
+
+    private func change(_ etag: String) -> Data {
+        Answer.encode(
+            JSONValue.object([
+                "request": "r1", "etag": .string(etag), "set": ["title": "Changed", "flagged": true],
+                "tags": ["add": ["errand"]],
+            ]))
+    }
+
+    @Test func aReminderIsWrittenWholeWhenTheApprovalIsTakenBackAfterItsFirstSave() async throws {
+        let bench = try AppsBench()
+        let library = try WriteScaleTests.Library(count: 1)
+        let id = try #require(library.ids.first)
+        library.afterBasicSave = bench.revoking(.reminders)
+        try bench.approve(.reminders)
+        let door = try remindersDoor(bench, writing: library)
+
+        let answer = await door.answer(.changeReminder(id), body: change(try library.current(id).etag))
+
+        #expect(answer.status == 200 && answer.notApplied.isEmpty)
+        #expect(answer.reminder?["title"] == "Changed" && answer.reminder?["flagged"] == true)
+        #expect(answer.reminder?["tags"] == ["errand", "tag0"])
+        let written = try library.current(id)
+        #expect(written.title == "Changed" && written.flagged && written.tags == ["errand", "tag0"])
+        #expect(throws: Unavailable.self, "A read is refused once the write has answered") {
+            try door.engine.store.list(id)
+        }
+    }
+
+    @Test func aReminderWriteStillWaitingWhenTheApprovalIsTakenBackChangesNothing() async throws {
+        let bench = try AppsBench()
+        let library = try WriteScaleTests.Library(count: 1)
+        let id = try #require(library.ids.first)
+        let before = try library.current(id)
+        try bench.approve(.reminders)
+        let door = try remindersDoor(bench, writing: library)
+        let release = DispatchSemaphore(value: 0)
+        async let held: Void = door.queue.exclusive { release.wait() }
+        async let answer = door.answer(.changeReminder(id), body: change(before.etag))
+        try await Task.sleep(for: .milliseconds(200))
+
+        bench.revoke(.reminders)
+        release.signal()
+        await held
+
+        #expect(await answer == .unavailable(door.engine.messages.notApproved(.reminders)))
+        #expect(try library.current(id) == before)
+    }
+
+    @Test func aMusicChangeIsFinishedWhenTheApprovalIsTakenBackAfterItsFirstStep() async throws {
         let bench = try AppsBench()
         let key = try bench.approve(.music)
-        let etag = MusicPlaylist.etag(
-            name: "Playlist 1", description: "", folder: nil,
-            entries: try #require(bench.music.entries(bench.playlist)))
+        let entries = try #require(bench.music.entries(bench.playlist))
+        let etag = MusicPlaylist.etag(name: "Playlist 1", description: "", folder: nil, entries: entries)
+        bench.music.change { $0.beforeWrite = { if $0 == MusicScripts.removeEntries { bench.revoke(.music) } } }
         try await bench.withBridge { core, _ in
-            bench.music.change { $0.beforeWrite = { if $0 == MusicScripts.rename { bench.revoke(.music) } } }
             let answer = await core.send(
                 "/v1/music/playlists/\(bench.playlist)/change", as: .music, key: key,
-                body: ["request": "r1", "etag": .string(etag), "name": "Renamed", "add": [.string(bench.song)]])
+                body: [
+                    "request": "r1", "etag": .string(etag), "remove": [.string(entries[0])],
+                    "add": [.string(bench.song)],
+                ])
+
+            #expect(answer.status == 200 && answer.signature != nil)
+            let written = try fields(of: answer)
+            #expect(written["applied"] == true)
+            #expect(bench.music.entries(bench.playlist) == Array(entries.dropFirst()) + [bench.song])
+            #expect(bench.unfinishedMusicChange == nil)
+            #expect(core.music?.access.catalog(false) == nil, "A read is refused once the write has answered")
+        }
+    }
+
+    @Test func aNoteIsReadBackWhenTheApprovalIsTakenBackWhileItsShortcutRuns() async throws {
+        let bench = try AppsBench()
+        let key = try bench.approve(.notes)
+        try bench.fakeNotes.folder("PLANS", name: "Plans")
+        bench.fakeNotes.afterShortcut = bench.revoking(.notes)
+        try await bench.withBridge { core, _ in
+            let answer = await core.send(
+                "/v1/notes/notes", as: .notes, key: key,
+                body: ["request": "r1", "folder": "PLANS", "title": "Plan", "text": "First", "format": "text"])
+
+            #expect(answer.status == 200 && answer.signature != nil)
+            let written = try fields(of: answer)
+            #expect(written["made"] == "new")
+            #expect(try await holds(within: .seconds(5)) { core.notes.state.index(matching: mark(bench)) == nil })
+        }
+    }
+
+    @Test func theHashesANoteIsReadBackWithStayUntilItsWriteAnswers() async throws {
+        let bench = try AppsBench()
+        let key = try bench.approve(.notes)
+        try await bench.withBridge { core, _ in
+            _ = try await core.sendUntilServed(BridgedApp.notes.read, as: .notes, key: key)
+            let writes = try #require(core.notesWrites)
+            let image = try #require(core.notes.state.index(matching: mark(bench))?.urls["IMG-1"])
+            let revoke = bench.revoking(.notes)
+            let hashed: @Sendable () -> Bool = {
+                core.notes.hashes.observe(image, start: .none, allowed: { false }, willHash: {}).outcome != .pending
+            }
+            #expect(hashed())
+
+            let stayed = await writes.queue.exclusive {
+                writes.engine.approval.write {
+                    revoke()
+                    Thread.sleep(forTimeInterval: Self.aWhile / .seconds(1))
+                    return hashed()
+                }
+            }
+            #expect(stayed == true)
+            #expect(try await holds { !hashed() })
+        }
+    }
+
+    @Test(
+        arguments: [
+            (BridgedApp.notes, "/v1/notes/notes/NOTE-1/pin", ["request": "r1", "etag": "e", "pinned": true]),
+            (.music, "/v1/music/playlists/\(FakeMusic.id(0xB001))/delete", ["request": "r1", "etag": "e"]),
+        ] as [(BridgedApp, String, JSONValue)])
+    func aWriteStillWaitingWhenTheApprovalIsTakenBackOpensNothing(
+        _ app: BridgedApp, _ target: String, _ body: JSONValue
+    ) async throws {
+        let bench = try AppsBench()
+        let key = try bench.approve(app)
+        try await bench.withBridge { core, _ in
+            let queue = try #require(
+                [.reminders: core.writes?.queue, .notes: core.notesWrites?.queue, .music: core.music?.queue][app] ?? nil
+            )
+            let release = DispatchSemaphore(value: 0)
+            async let held: Void = queue.exclusive { release.wait() }
+            async let answer = core.send(target, as: app, key: key, body: body)
+            let arrived = try await holds { core.keepsAppOpen(for: app.plugin) }
+            bench.revoke(app)
             try await Task.sleep(for: Self.aWhile)
+            let before = bench.opens(app)
+            release.signal()
+            await held
 
-            #expect(answer.status == 504 && answer.signature != nil, "The name was written, and its caller is told so")
-            #expect(bench.music.writeCalls.map(\.script) == [MusicScripts.rename])
-            #expect(bench.unfinishedMusicChange?.attempts == 0)
-
-            try bench.approve(.music)
-            #expect(try await holds { bench.unfinishedMusicChange == nil })
-            #expect(bench.music.entries(bench.playlist)?.last == bench.song)
+            #expect(arrived)
+            #expect(await answer.status == 401)
+            #expect(bench.opens(app) == before)
         }
     }
 

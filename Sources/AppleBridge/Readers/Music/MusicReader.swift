@@ -6,6 +6,11 @@ struct MusicReader: Sendable {
     let access: MusicAccess
     let messages: AvailabilityMessages
 
+    init(access: MusicAccess, messages: AvailabilityMessages, allowed: @escaping @Sendable () -> Bool = { true }) {
+        self.access = access.limited(to: allowed)
+        self.messages = messages
+    }
+
     // Music's "application isn't running" error, when it quits between the check and the script.
     static let notRunning = -600
 

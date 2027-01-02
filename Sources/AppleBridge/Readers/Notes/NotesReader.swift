@@ -26,22 +26,28 @@ public struct NotesReader: Sendable {
     let renders = NotesRenderCache()
     let hashes: NotesFileHashes
     let state = NotesReaderState()
-    var allowed: @Sendable () -> Bool = { true }
+    var allowed: @Sendable () -> Bool
     var decoded: @Sendable (String) -> Void = { _ in }
     var afterRead: @Sendable () -> Void = {}
     var willHash: @Sendable () -> Void = {}
     var scanned: @Sendable () -> Void = {}
 
+    /// Makes a reader that opens no database or attachment file while `allowed` answers `false`.
     public init(
-        folder: URL = NotesReader.defaultFolder, messages: AvailabilityMessages, busyTimeout: Duration = .seconds(2)
+        folder: URL = NotesReader.defaultFolder, messages: AvailabilityMessages, busyTimeout: Duration = .seconds(2),
+        allowed: @escaping @Sendable () -> Bool = { true }
     ) {
-        self.init(folder: folder, messages: messages, busyTimeout: busyTimeout, settle: .seconds(3))
+        self.init(folder: folder, messages: messages, busyTimeout: busyTimeout, settle: .seconds(3), allowed: allowed)
     }
 
-    init(folder: URL, messages: AvailabilityMessages, busyTimeout: Duration, settle: Duration) {
+    init(
+        folder: URL, messages: AvailabilityMessages, busyTimeout: Duration, settle: Duration,
+        allowed: @escaping @Sendable () -> Bool = { true }
+    ) {
         self.folder = folder
         self.messages = messages
         self.busyTimeout = busyTimeout
+        self.allowed = allowed
         hashes = NotesFileHashes(settle: settle)
         store = Store(root: folder, configuration: (try? Store.Configuration(timeLimit: .seconds(60))) ?? .default)
     }
@@ -190,9 +196,9 @@ public struct NotesReader: Sendable {
         return try ReadOnlyDatabase(path: path, busyTimeout: busyTimeout)
     }
 
-    func forget() {
+    func forget(hashes forgetsHashes: Bool) {
         renders.keep([])
-        hashes.keep([])
+        if forgetsHashes { hashes.keep([]) }
         state.forgetIndex()
     }
 

@@ -92,6 +92,7 @@ struct NotesWriteEngine: Sendable {
     let limit: any WriteLimit
     let journal: any CreateJournal
     let record: any NotesShortcutRecord
+    var approval = WriteApproval { true }
     var readBack = ReadBack()
     var outsideLimit = RefusalCount()
     var now: @Sendable () -> Date = { Date() }
@@ -137,6 +138,10 @@ struct NotesWriteEngine: Sendable {
     }
 
     func perform(_ command: NotesWriteCommand) -> WriteAnswer {
+        approval.write { answer(command) } ?? .unavailable(messages.notApproved(.notes))
+    }
+
+    private func answer(_ command: NotesWriteCommand) -> WriteAnswer {
         do throws(Stop) {
             switch command {
             case .create(let request, let folder, let title, let text, let format):

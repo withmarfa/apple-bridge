@@ -95,7 +95,7 @@ final class FakeMusic: @unchecked Sendable {
             },
             keepArtwork: { [self] songs in locked { keptArtwork = songs } },
             readsPublished: { [self] in locked { readsPublished } },
-            script: { [self] script, arguments, _, _ in locked { run(script, arguments) } },
+            runScript: { [self] script, arguments, _ in locked { run(script, arguments) } },
             isRunning: { [self] in locked { running } },
             launch: { [self] in locked { launches += 1 } },
             automation: { [self] _ in locked { automation } },

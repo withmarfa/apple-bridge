@@ -19,13 +19,10 @@ enum AppleEvents {
 
     // A script's values always come as arguments, never inside its source.
     static func runScript(
-        source: String, arguments: [String], timeout: Duration, javaScript: Bool = false,
-        while allowed: () -> Bool = { true }
+        source: String, arguments: [String], timeout: Duration, javaScript: Bool = false
     ) -> ScriptOutcome {
         let language = javaScript ? ["-l", "JavaScript"] : []
-        let result = run(
-            "/usr/bin/osascript", language + ["-"] + arguments, input: Data(source.utf8), timeout: timeout,
-            while: allowed)
+        let result = run("/usr/bin/osascript", language + ["-"] + arguments, input: Data(source.utf8), timeout: timeout)
         guard let status = result.status else { return .timedOut }
         guard status == 0 else { return .failed(errorNumber(in: result.errors)) }
         return .finished(result.output.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -92,15 +89,13 @@ enum AppleEvents {
     }
 
     struct Result {
-        // `nil` when the program was stopped, because its time was up or it was no longer allowed.
+        // `nil` when the program didn't finish in time and was stopped.
         let status: Int32?
         let output: String
         let errors: String
     }
 
-    static func run(
-        _ path: String, _ arguments: [String], input: Data?, timeout: Duration, while allowed: () -> Bool = { true }
-    ) -> Result {
+    static func run(_ path: String, _ arguments: [String], input: Data?, timeout: Duration) -> Result {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
@@ -132,14 +127,11 @@ enum AppleEvents {
                 reading.leave()
             }
         }
-        let end = DispatchTime.now() + timeout / .seconds(1)
-        while finished.wait(timeout: min(end, .now() + 0.25)) == .timedOut {
-            guard DispatchTime.now() < end, allowed() else {
-                process.terminate()
-                finished.wait()
-                reading.wait()
-                return Result(status: nil, output: "", errors: "")
-            }
+        guard finished.wait(timeout: .now() + timeout / .seconds(1)) == .success else {
+            process.terminate()
+            finished.wait()
+            reading.wait()
+            return Result(status: nil, output: "", errors: "")
         }
         reading.wait()
         let (out, err) = collected.withLock { $0 }

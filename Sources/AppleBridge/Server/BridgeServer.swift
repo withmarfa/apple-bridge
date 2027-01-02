@@ -73,34 +73,40 @@ public final class BridgeServer: Sendable {
         self.onStateChange = onStateChange
         let messages = AvailabilityMessages(programName: configuration.programName)
         let approvals = ApprovalsCache(approvals: Approvals(home: configuration.home))
-        var reader = RemindersReader(
+        let reader = RemindersReader(
             storesFolder: configuration.remindersStores, messages: messages,
-            busyTimeout: configuration.storeBusyTimeout)
-        reader.allowed = { approvals.allows(.reminders) }
-        var notes = NotesReader(
-            folder: configuration.notesFolder, messages: messages, busyTimeout: configuration.storeBusyTimeout)
-        notes.allowed = { approvals.allows(.notes) }
-        var voiceMemos = VoiceMemosReader(
-            folder: configuration.voiceMemosFolder, messages: messages, busyTimeout: configuration.storeBusyTimeout)
-        voiceMemos.allowed = { approvals.allows(.voiceMemos) }
+            busyTimeout: configuration.storeBusyTimeout, allowed: { approvals.allows(.reminders) })
+        let notes = NotesReader(
+            folder: configuration.notesFolder, messages: messages, busyTimeout: configuration.storeBusyTimeout,
+            allowed: { approvals.allows(.notes) })
+        let voiceMemos = VoiceMemosReader(
+            folder: configuration.voiceMemosFolder, messages: messages, busyTimeout: configuration.storeBusyTimeout,
+            allowed: { approvals.allows(.voiceMemos) })
         let rich = ReminderKitWriter()
         let gate = WriteGate(missing: { rich.missing($0) })
+        let remindersApproval = WriteApproval(reader.allowed)
+        var remindersStore = reader
+        remindersStore.allowed = remindersApproval.allows
         let engine = WriteEngine(
-            store: reader, basic: EventKitWriter(), rich: rich, gate: gate,
+            store: remindersStore, basic: EventKitWriter(), rich: rich, gate: gate,
             limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleReminders),
             journal: WriteJournal(home: configuration.home), messages: messages,
-            allowed: { approvals.allows(.reminders) })
-        let notesWrites = configuration.notesWriting.map { [notes] system in
-            NotesWriteDoor(
+            approval: remindersApproval)
+        let notesWrites = configuration.notesWriting.map { system in
+            let approval = WriteApproval(notes.allowed)
+            var reader = notes
+            reader.allowed = approval.allows
+            return NotesWriteDoor(
                 engine: NotesWriteEngine(
-                    reader: notes, system: system.limited(to: notes.allowed),
+                    reader: reader, system: system.limited(to: approval.allows),
                     limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleNotes),
                     journal: WriteJournal(home: configuration.home),
-                    record: NotesShortcutFile(home: configuration.home)),
+                    record: NotesShortcutFile(home: configuration.home), approval: approval),
                 queue: WriteQueue(label: "so.marfa.apple-bridge.notes-writes"))
         }
         let music = configuration.musicAccess.map { access in
-            let reader = MusicReader(access: access.limited { approvals.allows(.music) }, messages: messages)
+            let reader = MusicReader(access: access, messages: messages, allowed: { approvals.allows(.music) })
+            let approval = WriteApproval { approvals.allows(.music) }
             let changes = MusicChangeFile(home: configuration.home)
             let service = MusicService(
                 reader: reader, pending: changes, baseline: MusicBaselineFile(home: configuration.home),
@@ -108,11 +114,12 @@ public final class BridgeServer: Sendable {
             return MusicDoor(
                 service: service,
                 engine: MusicWriteEngine(
-                    reader: reader,
+                    reader: MusicReader(access: access, messages: messages, allowed: approval.allows),
                     limit: PluginWriteLimit(limits: WriteLimits(home: configuration.home), plugin: .appleMusic),
                     journal: WriteJournal(home: configuration.home), changes: changes,
                     deleted: MusicDeletedFile(home: configuration.home),
-                    baseline: MusicBaselineFile(home: configuration.home), changed: { service.libraryChanged() }),
+                    baseline: MusicBaselineFile(home: configuration.home), approval: approval,
+                    changed: { service.libraryChanged() }),
                 queue: WriteQueue(
                     label: "so.marfa.apple-bridge.music-writes", deadline: BridgeProtocol.musicWriteDeadline))
         }

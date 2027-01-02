@@ -25,26 +25,29 @@ public struct VoiceMemosReader: Sendable {
     let settle: TimeInterval
     let now: @Sendable () -> Date
     let decodes = VoiceMemosDecodes()
-    var allowed: @Sendable () -> Bool = { true }
+    var allowed: @Sendable () -> Bool
     var afterRead: @Sendable () -> Void = {}
     var afterDecode: @Sendable (String) -> Void = { _ in }
 
+    /// Makes a reader that opens no database or audio file while `allowed` answers `false`.
     public init(
         folder: URL = VoiceMemosReader.defaultFolder, messages: AvailabilityMessages,
-        busyTimeout: Duration = .seconds(2)
+        busyTimeout: Duration = .seconds(2), allowed: @escaping @Sendable () -> Bool = { true }
     ) {
-        self.init(folder: folder, messages: messages, busyTimeout: busyTimeout, settle: 3, now: { Date() })
+        self.init(
+            folder: folder, messages: messages, busyTimeout: busyTimeout, settle: 3, now: { Date() }, allowed: allowed)
     }
 
     init(
         folder: URL, messages: AvailabilityMessages, busyTimeout: Duration, settle: TimeInterval,
-        now: @escaping @Sendable () -> Date
+        now: @escaping @Sendable () -> Date, allowed: @escaping @Sendable () -> Bool = { true }
     ) {
         self.folder = folder
         self.messages = messages
         self.busyTimeout = busyTimeout
         self.settle = settle
         self.now = now
+        self.allowed = allowed
     }
 
     /// A hash of the rows the library serves and of each served audio file's size and modification time,

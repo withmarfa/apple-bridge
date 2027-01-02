@@ -155,7 +155,8 @@ final class BridgeCore: Sendable {
         switch plugin.app {
         case .reminders: library.forget()
         case .notes:
-            notesLibrary.forget()
+            // A write reads its note back only once every attachment of the note has its hash.
+            notesLibrary.forget(hashes: notesWrites?.engine.approval.isWriting != true)
             notesWrites?.engine.answers.forget()
         case .voiceMemos: voiceMemosLibrary.forget()
         case .music: music?.service.forget()

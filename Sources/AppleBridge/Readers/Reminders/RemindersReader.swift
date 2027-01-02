@@ -15,7 +15,7 @@ public struct RemindersReader: Sendable {
     public let storesFolder: URL
     public let messages: AvailabilityMessages
     let busyTimeout: Duration
-    var allowed: @Sendable () -> Bool = { true }
+    var allowed: @Sendable () -> Bool
     var readEntry: @Sendable (UnsafeMutablePointer<DIR>) -> UnsafeMutablePointer<dirent>? = { readdir($0) }
     // Called after each store of a library read, between its read and the check that no store moved.
     var afterStoreRead: @Sendable (URL) -> Void = { _ in }
@@ -24,13 +24,15 @@ public struct RemindersReader: Sendable {
     let models = StoreModelCache()
     let changedAtFloor = ChangedAtFloor()
 
+    /// Makes a reader that opens no database while `allowed` answers `false`.
     public init(
         storesFolder: URL = RemindersReader.defaultStoresFolder, messages: AvailabilityMessages,
-        busyTimeout: Duration = .seconds(2)
+        busyTimeout: Duration = .seconds(2), allowed: @escaping @Sendable () -> Bool = { true }
     ) {
         self.storesFolder = storesFolder
         self.messages = messages
         self.busyTimeout = busyTimeout
+        self.allowed = allowed
     }
 
     /// The `Data-*.sqlite` files in the stores folder, sorted by name.
