@@ -488,8 +488,8 @@ struct BridgeTool: Sendable {
         switch permission {
         case .fullDiskAccess:
             errors(
-                "The bridge opens Full Disk Access in System Settings and shows itself in Finder. Turn it on there, "
-                    + "or drag it into the list.\n")
+                "The bridge opens Privacy & Security in System Settings and shows itself in Finder. Choose Full Disk "
+                    + "Access there, and drag the bridge into the list, or turn it on if it's in the list already.\n")
         case .notesShortcut: errors("The bridge opens its shortcut in Shortcuts. Add it there.\n")
         default: errors("The bridge asks macOS for the permission. Answer the request on the screen.\n")
         }

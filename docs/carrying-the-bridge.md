@@ -142,7 +142,7 @@ if let message = reply.message {
 }
 ```
 
-For Full Disk Access, the bridge opens System Settings at Full Disk Access and shows its copy in Finder, so the person can turn it on or drag the copy into the list. A bridge run by launchd starts again on its own once it sees a new Full Disk Access or Reminders grant, since a running process can't use one, or when the person chooses **Quit & Reopen** in System Settings. It checks every 10 seconds for 10 minutes after each request, then less and less often, and at least once an hour, so ask `.refresh` to have it check at once. For the Notes shortcut, the bridge opens the shortcut in Shortcuts.
+For Full Disk Access, the bridge opens System Settings at Privacy & Security and shows its copy in Finder. The person chooses Full Disk Access there and drags the copy into the list. macOS doesn't list the bridge until then, and doesn't open the list itself (27.3.1). A bridge run by launchd starts again on its own once it sees a new Full Disk Access or Reminders grant, since a running process can't use one, or when the person chooses **Quit & Reopen** in System Settings. It checks every 10 seconds for 10 minutes after each request, then less and less often, and at least once an hour, so ask `.refresh` to have it check at once. For the Notes shortcut, the bridge opens the shortcut in Shortcuts.
 
 The reply carries the bridge's status, checked in a new process, so it shows a grant the person has just made. Ask `.refresh` when the person comes back from System Settings, and `.selfTest(_:)` to run a self-test. `ask(_:waitingUpTo:)` throws `BridgeRequestError.notRunning` at once when no bridge is running.
 

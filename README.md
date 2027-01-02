@@ -97,7 +97,7 @@ swift run apple-bridge serve
 
 An app that looks after the bridge walks you through its permissions. From the command line, `apple-bridge allow` asks the running bridge for each one, so the permission goes to the bridge and not to your terminal:
 
-1. Run `apple-bridge allow full-disk-access`. System Settings opens at Full Disk Access, and Finder shows the bridge. Turn on Full Disk Access for Marfa Apple Bridge, or drag it into the list. A bridge that runs as a service checks for the grant every 10 seconds for 10 minutes after you ask, then less often, and at least once an hour, and starts again on its own once it sees it. To use the grant at once, run `apple-bridge service restart`. Stop and start a bridge you run with `apple-bridge serve`.
+1. Run `apple-bridge allow full-disk-access`. System Settings opens at Privacy & Security, and Finder shows the bridge. Choose **Full Disk Access**, and drag Marfa Apple Bridge into the list, or turn it on if it's in the list already. A bridge that runs as a service checks for the grant every 10 seconds for 10 minutes after you ask, then less often, and at least once an hour, and starts again on its own once it sees it. To use the grant at once, run `apple-bridge service restart`. Stop and start a bridge you run with `apple-bridge serve`.
 1. To let the bridge write to Reminders, run `apple-bridge allow reminders`, and allow it when macOS asks. Reads need only Full Disk Access.
 1. To let the bridge write to Notes:
    1. Run `apple-bridge allow notes-shortcut`. Shortcuts opens the shortcut "Apple Bridge Notes 1"; add it. Creates and changes to a note's text, checklist items, tags and pins run through it.
