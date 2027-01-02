@@ -107,7 +107,7 @@ The bridge opens an app's data only while a plugin for that app is approved. Thi
 
 - **Without an approval,** the bridge only checks permissions. To see whether macOS lets it read Reminders, Notes and Voice Memos, it opens the app's data folder and reads nothing in it. It asks macOS where its other permissions stand, asks Shortcuts for the names of its shortcuts, and checks whether Music is signed in to an Apple Account. It doesn't open the app.
 - **Once a plugin is approved,** with no restart, the bridge reads the Notes library ahead of the plugin's first request. For Music, it watches the library for changes and finishes [a change that was cut short](#what-every-music-write-has-in-common).
-- **When an approval is taken back or replaced,** the bridge stops what it was doing in the app at the next step, and drops what it read of the app from memory, whether or not another request comes. A request still being answered gets `401 not_approved`, except a write that was made or may have been, which gets its own answer. A `plugins.json` the bridge can't read counts as no approval for any app.
+- **When an approval is taken back,** the bridge stops what it was doing in the app at the next step. When an approval is taken back or replaced, the bridge drops what it read of the app from memory, whether or not another request comes. A request still being answered gets `401 not_approved`, except a write that was made or may have been, which gets its own answer. A `plugins.json` the bridge can't read counts as no approval for any app.
 
 A self-test and `apple-bridge allow` are the owner's own requests, so they open the app they name with or without an approval. The bridge drops what a self-test read once it ends, unless a plugin for the app is approved.
 

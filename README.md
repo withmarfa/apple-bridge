@@ -39,7 +39,7 @@ The bridge protects the owner's Apple data from other programs that can reach `1
   - It can ask the running bridge for a permission, by leaving a request in `requests/`, and macOS then asks you in the bridge's name. Allow a request only when you asked for it yourself, from an app that looks after the bridge or with `apple-bridge allow`.
   - With Full Disk Access of its own, it can read Apple's data the same way the bridge does.
 
-The bridge reads Apple's databases read only. It writes to Reminders only through Apple's own frameworks, to Notes only through Notes' own Shortcuts actions and AppleScript, and to Music only through Music's scripting, never to a database. It opens an app's data only while a plugin for that app is approved, and drops what it read from memory when you take the approval back; see [What an approval opens](docs/protocol.md#what-an-approval-opens). It logs no item's content and no key, and sends nothing anywhere.
+The bridge reads Apple's databases read only. It writes to Reminders only through Apple's own frameworks, to Notes only through Notes' own Shortcuts actions and AppleScript, and to Music only through Music's scripting, never to a database. Apart from a self-test you start, it opens an app's data only while a plugin for that app is approved, and drops what it read from memory when you take the approval back; see [What an approval opens](docs/protocol.md#what-an-approval-opens). It logs no item's content and no key, and sends nothing anywhere.
 
 ## Install the bridge
 

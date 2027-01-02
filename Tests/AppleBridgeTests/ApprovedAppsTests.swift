@@ -316,10 +316,13 @@ private func nextPage(_ answer: BridgeAnswer) throws -> String {
         }
         await #expect(throws: Unavailable.self) { try await reader.library() }
         #expect(try await holds { hashed.withLock { $0 } == 2 })
+        // A hash asks for the approval just after it is counted.
+        try await Task.sleep(for: .milliseconds(200))
 
-        reader.willHash = {}
+        reader.willHash = { hashed.withLock { $0 += 1 } }
         allowed.withLock { $0 = true }
         #expect(try await reader.settledLibrary().attachments.count == 2)
+        #expect(hashed.withLock { $0 } == 4, "Neither hash was kept, so both files are hashed again")
     }
 
     // MARK: Nothing left in memory
