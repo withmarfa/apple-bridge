@@ -27,7 +27,7 @@ public struct RemindersReader: Sendable {
     /// Makes a reader that opens no database while `allowed` answers `false`.
     public init(
         storesFolder: URL = RemindersReader.defaultStoresFolder, messages: AvailabilityMessages,
-        busyTimeout: Duration = .seconds(2), allowed: @escaping @Sendable () -> Bool = { true }
+        busyTimeout: Duration = .seconds(2), allowed: @escaping @Sendable () -> Bool
     ) {
         self.storesFolder = storesFolder
         self.messages = messages

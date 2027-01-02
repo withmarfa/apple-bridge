@@ -159,7 +159,7 @@ private struct NotesPage: Decodable {
     @Test func anUnreadableStoreIsAnAnswerOf503WithItsReasonNeverAnEmptyLibrary() async throws {
         let nowhere = NotesReader(
             folder: temporary.url.appending(path: "Nowhere", directoryHint: .isDirectory),
-            messages: AvailabilityMessages(programName: "Test Bridge"))
+            messages: AvailabilityMessages(programName: "Test Bridge"), allowed: { true })
         let core = try core(notes: nowhere)
 
         for target in ["/v1/notes/accounts", "/v1/notes/library", "/v1/notes/revision"] {

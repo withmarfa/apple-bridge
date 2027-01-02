@@ -35,7 +35,8 @@ import Testing
         let fake = fake
         return NotesWriteEngine(
             reader: reader ?? fixture.reader(), system: fake.writing, limit: limit, journal: journal,
-            record: MemoryShortcutRecord(), readBack: .init(limit: .milliseconds(500), interval: .zero),
+            record: MemoryShortcutRecord(), approval: WriteApproval { true },
+            readBack: .init(limit: .milliseconds(500), interval: .zero),
             now: { fake.now },
             pause: pause ?? { fake.pause($0) })
     }
@@ -873,7 +874,7 @@ import Testing
             notes: fixture.reader(),
             voiceMemos: VoiceMemosReader(
                 folder: temporary.url.appending(path: "No Voice Memos"),
-                messages: AvailabilityMessages(programName: "Test Bridge")),
+                messages: AvailabilityMessages(programName: "Test Bridge"), allowed: { true }),
             messages: AvailabilityMessages(programName: "Test Bridge"),
             notesWrites: door ? NotesWriteDoor(engine: engine(), queue: WriteQueue()) : nil,
             now: { Date(timeIntervalSince1970: TimeInterval(BridgeCoreTests.now)) })

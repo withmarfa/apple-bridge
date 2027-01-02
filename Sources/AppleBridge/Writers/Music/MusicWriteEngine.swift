@@ -38,7 +38,7 @@ struct MusicWriteEngine: Sendable {
     let changes: any MusicChangeJournal
     let deleted: any MusicDeletedStore
     let baseline: MusicBaselineFile
-    var approval = WriteApproval { true }
+    let approval: WriteApproval
     var outsideLimit = RefusalCount()
     var dropped = MusicDroppedChanges()
     var now: @Sendable () -> Date = { Date() }

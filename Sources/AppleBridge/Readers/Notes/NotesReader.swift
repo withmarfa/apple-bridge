@@ -35,14 +35,14 @@ public struct NotesReader: Sendable {
     /// Makes a reader that opens no database or attachment file while `allowed` answers `false`.
     public init(
         folder: URL = NotesReader.defaultFolder, messages: AvailabilityMessages, busyTimeout: Duration = .seconds(2),
-        allowed: @escaping @Sendable () -> Bool = { true }
+        allowed: @escaping @Sendable () -> Bool
     ) {
         self.init(folder: folder, messages: messages, busyTimeout: busyTimeout, settle: .seconds(3), allowed: allowed)
     }
 
     init(
         folder: URL, messages: AvailabilityMessages, busyTimeout: Duration, settle: Duration,
-        allowed: @escaping @Sendable () -> Bool = { true }
+        allowed: @escaping @Sendable () -> Bool
     ) {
         self.folder = folder
         self.messages = messages

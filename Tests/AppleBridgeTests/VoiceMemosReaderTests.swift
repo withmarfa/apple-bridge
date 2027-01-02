@@ -385,8 +385,9 @@ import Testing
 
     @Test func aMissingFolderOrDatabaseIsStoreMissing() async throws {
         let messages = AvailabilityMessages(programName: "Test Bridge")
-        let nowhere = VoiceMemosReader(folder: temporary.url.appending(path: "Nowhere"), messages: messages)
-        let empty = VoiceMemosReader(folder: try temporary.folder("Empty"), messages: messages)
+        let nowhere = VoiceMemosReader(
+            folder: temporary.url.appending(path: "Nowhere"), messages: messages, allowed: { true })
+        let empty = VoiceMemosReader(folder: try temporary.folder("Empty"), messages: messages, allowed: { true })
 
         for reader in [nowhere, empty] {
             #expect(await reason { () async throws(Unavailable) in try await reader.library() } == .storeMissing)
@@ -408,7 +409,8 @@ import Testing
         try Data("not a database".utf8).write(to: try notADatabase.folder("R").appending(path: "CloudRecordings.db"))
         var readers = [
             VoiceMemosReader(
-                folder: notADatabase.url.appending(path: "R"), messages: AvailabilityMessages(programName: "Test"))
+                folder: notADatabase.url.appending(path: "R"), messages: AvailabilityMessages(programName: "Test"),
+                allowed: { true })
         ]
         var keep: [TemporaryFolder] = []
         for statement in [

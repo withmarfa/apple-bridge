@@ -29,7 +29,7 @@ struct WriteEngine: Sendable {
     let limit: any WriteLimit
     let journal: any CreateJournal
     let messages: AvailabilityMessages
-    var approval = WriteApproval { true }
+    let approval: WriteApproval
     var access: @Sendable () -> RemindersAuthorization = { Access.reminders() }
     var settle = Settle()
     var outsideLimit = RefusalCount()

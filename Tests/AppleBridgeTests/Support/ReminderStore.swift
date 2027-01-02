@@ -572,6 +572,7 @@ final class TemporaryFolder {
 extension RemindersReader {
     static func fixture(_ folder: URL, busyTimeout: Duration = .milliseconds(200)) -> RemindersReader {
         RemindersReader(
-            storesFolder: folder, messages: AvailabilityMessages(programName: "Test Bridge"), busyTimeout: busyTimeout)
+            storesFolder: folder, messages: AvailabilityMessages(programName: "Test Bridge"), busyTimeout: busyTimeout,
+            allowed: { true })
     }
 }

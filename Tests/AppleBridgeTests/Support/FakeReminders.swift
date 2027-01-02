@@ -608,7 +608,7 @@ struct DoorUnderTest {
         let access = self.access
         var engine = WriteEngine(
             store: reminders, basic: reminders, rich: reminders, gate: gate, limit: limit, journal: journal,
-            messages: AvailabilityMessages(programName: "Test Bridge"))
+            messages: AvailabilityMessages(programName: "Test Bridge"), approval: WriteApproval { true })
         engine.access = { access.withLock { $0 } }
         let now = self.now
         engine.now = { now.withLock { $0 } }

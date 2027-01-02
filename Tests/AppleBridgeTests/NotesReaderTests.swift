@@ -843,13 +843,14 @@ import Testing
     @Test func aMissingFolderOrDatabaseIsStoreMissing() async throws {
         let none = NotesReader(
             folder: temporary.url.appending(path: "Nowhere", directoryHint: .isDirectory),
-            messages: AvailabilityMessages(programName: "Test Bridge"))
+            messages: AvailabilityMessages(programName: "Test Bridge"), allowed: { true })
         #expect(await reason { _ = try await none.library() } == .storeMissing)
         #expect(await reason { _ = try await none.revision() } == .storeMissing)
         #expect(await reason { _ = try await none.accounts() } == .storeMissing)
 
         let emptyFolder = NotesReader(
-            folder: try temporary.folder("Empty"), messages: AvailabilityMessages(programName: "Test Bridge"))
+            folder: try temporary.folder("Empty"), messages: AvailabilityMessages(programName: "Test Bridge"),
+            allowed: { true })
         #expect(await reason { _ = try await emptyFolder.library() } == .storeMissing)
     }
 
@@ -870,7 +871,8 @@ import Testing
     @Test func aDatabaseThatIsNotNotesIsStoreShape() async throws {
         let folder = try temporary.folder("Other")
         try Data("not a database at all, only some text".utf8).write(to: folder.appending(path: "NoteStore.sqlite"))
-        let other = NotesReader(folder: folder, messages: AvailabilityMessages(programName: "Test Bridge"))
+        let other = NotesReader(
+            folder: folder, messages: AvailabilityMessages(programName: "Test Bridge"), allowed: { true })
         #expect(await reason { _ = try await other.library() } == .storeShape)
 
         try fixture.execute("DROP TABLE ZICNOTEDATA")

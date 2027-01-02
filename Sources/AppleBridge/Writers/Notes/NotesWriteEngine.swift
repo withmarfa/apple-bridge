@@ -92,7 +92,7 @@ struct NotesWriteEngine: Sendable {
     let limit: any WriteLimit
     let journal: any CreateJournal
     let record: any NotesShortcutRecord
-    var approval = WriteApproval { true }
+    let approval: WriteApproval
     var readBack = ReadBack()
     var outsideLimit = RefusalCount()
     var now: @Sendable () -> Date = { Date() }

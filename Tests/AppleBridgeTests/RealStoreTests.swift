@@ -14,7 +14,7 @@ import Testing
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["APPLE_BRIDGE_REAL_STORE"] == "1"))
 struct RealStoreTests {
     @Test func theListsReaderReadsTheRealStore() throws {
-        let reader = RemindersReader(messages: AvailabilityMessages(programName: "the test runner"))
+        let reader = RemindersReader(messages: AvailabilityMessages(programName: "the test runner"), allowed: { true })
         let files = try reader.storeFiles()
         let result = try reader.lists()
 
@@ -45,7 +45,7 @@ struct RealStoreTests {
     }
 
     @Test func theLibraryReaderReadsTheRealStore() throws {
-        let reader = RemindersReader(messages: AvailabilityMessages(programName: "the test runner"))
+        let reader = RemindersReader(messages: AvailabilityMessages(programName: "the test runner"), allowed: { true })
         let clock = ContinuousClock()
         let start = clock.now
         let library = try reader.library()
@@ -133,7 +133,7 @@ struct RealStoreTests {
     }
 
     @Test func theVoiceMemosReaderReadsTheRealLibrary() async throws {
-        let reader = VoiceMemosReader(messages: AvailabilityMessages(programName: "the test runner"))
+        let reader = VoiceMemosReader(messages: AvailabilityMessages(programName: "the test runner"), allowed: { true })
         let library = try await reader.library()
 
         let ids = library.recordings.map(\.id)
@@ -160,7 +160,7 @@ struct RealStoreTests {
 
     @Test func theMusicReaderReadsTheRealLibrary() async throws {
         let messages = AvailabilityMessages(programName: "the test runner")
-        let reader = MusicReader(access: .system, messages: messages)
+        let reader = MusicReader(access: .system, messages: messages, allowed: { true })
         let clock = ContinuousClock()
         let start = clock.now
         let (library, catalog) = try reader.library(artwork: { _ in nil })

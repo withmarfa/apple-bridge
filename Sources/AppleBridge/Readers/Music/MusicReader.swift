@@ -6,7 +6,7 @@ struct MusicReader: Sendable {
     let access: MusicAccess
     let messages: AvailabilityMessages
 
-    init(access: MusicAccess, messages: AvailabilityMessages, allowed: @escaping @Sendable () -> Bool = { true }) {
+    init(access: MusicAccess, messages: AvailabilityMessages, allowed: @escaping @Sendable () -> Bool) {
         self.access = access.limited(to: allowed)
         self.messages = messages
     }
