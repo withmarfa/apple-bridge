@@ -22,7 +22,7 @@ The bridge is in early development and targets macOS 27 only.
 - Notes: the bridge reads the whole library: accounts, folders, and every note as its title and Markdown text, with its tags, links, share state and the files of its attachments. It doesn't read a locked note's text. It writes notes through Notes' own writers: it creates notes, adds text, checklist items and tags, and pins them through a shortcut, and moves, deletes and restores them through AppleScript. It never writes to a shared or locked note.
 - Voice Memos: the bridge reads the whole library: folders, and every recording with its title, date, length, folder and whether it is a favorite, and the transcript Voice Memos wrote into its audio file. It never writes to it.
 - Music: the bridge reads the music library in the Music app: playlist folders, playlists with their songs in order, albums, and every song with its details, play counts, love, dislike and rating. It reads through iTunesLibrary and Music's scripting, so Music must be open and signed in. It writes through Music's scripting: it creates, changes, deletes and restores playlists, and loves, dislikes and rates songs. It never changes a Smart Playlist, an Apple Music playlist or a playlist that may reach other people, never adds a song to the library or deletes one from it, and can't move a playlist out of a folder.
-- The Marfa plugins that use the bridge aren't released yet.
+- Four Marfa plugins use the bridge: [Apple Reminders](https://docs.marfa.so/catalog/connectors/apple-reminders), [Apple Notes](https://docs.marfa.so/catalog/connectors/apple-notes), [Apple Voice Memos](https://docs.marfa.so/catalog/connectors/apple-voice-memos) and [Apple Music](https://docs.marfa.so/catalog/connectors/apple-music).
 
 ## Threat model
 
