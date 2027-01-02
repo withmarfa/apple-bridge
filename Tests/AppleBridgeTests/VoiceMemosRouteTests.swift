@@ -175,8 +175,9 @@ private struct VoiceMemosPage: Decodable {
 
     @Test func anUnreadableStoreIsAnAnswerOf503WithItsReasonNeverAnEmptyLibrary() async throws {
         let nowhere = VoiceMemosReader(
-            folder: temporary.url.appending(path: "Nowhere"), messages: AvailabilityMessages(programName: "Test Bridge")
-        )
+            folder: temporary.url.appending(path: "Nowhere"),
+            messages: AvailabilityMessages(programName: "Test Bridge"),
+            allowed: { true })
         let core = try core(reader: nowhere)
 
         for target in ["/v1/voice-memos/library", "/v1/voice-memos/revision"] {
@@ -213,8 +214,9 @@ private struct VoiceMemosPage: Decodable {
         #expect(denied.permissions.fullDiskAccess == .denied)
 
         let nowhere = VoiceMemosReader(
-            folder: temporary.url.appending(path: "Nowhere"), messages: AvailabilityMessages(programName: "Test Bridge")
-        )
+            folder: temporary.url.appending(path: "Nowhere"),
+            messages: AvailabilityMessages(programName: "Test Bridge"),
+            allowed: { true })
         let missing = try await status(try core(reader: nowhere))
         #expect(!missing.available && missing.reason == .storeMissing)
         #expect(missing.permissions.fullDiskAccess == .unknown)

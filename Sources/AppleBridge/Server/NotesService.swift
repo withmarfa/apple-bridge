@@ -61,6 +61,12 @@ final class NotesService: Sendable {
         }
     }
 
+    func forget(hashes: Bool) {
+        snapshots.withLock { $0.removeAll() }
+        seen.withLock { $0 = nil }
+        reader.forget(hashes: hashes)
+    }
+
     private func dropExpired() {
         let now = now()
         snapshots.withLock { snapshots in

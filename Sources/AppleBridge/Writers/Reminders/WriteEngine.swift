@@ -29,6 +29,7 @@ struct WriteEngine: Sendable {
     let limit: any WriteLimit
     let journal: any CreateJournal
     let messages: AvailabilityMessages
+    let approval: WriteApproval
     var access: @Sendable () -> RemindersAuthorization = { Access.reminders() }
     var settle = Settle()
     var outsideLimit = RefusalCount()
@@ -47,6 +48,10 @@ struct WriteEngine: Sendable {
     }
 
     func perform(_ command: WriteCommand) -> WriteAnswer {
+        approval.write { answer(command) } ?? .unavailable(messages.notApproved(.reminders))
+    }
+
+    private func answer(_ command: WriteCommand) -> WriteAnswer {
         do throws(Stop) {
             guard access() == .fullAccess else { throw Stop(.unavailable(messages.remindersAccess())) }
             switch command {

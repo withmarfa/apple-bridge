@@ -38,6 +38,7 @@ struct MusicWriteEngine: Sendable {
     let changes: any MusicChangeJournal
     let deleted: any MusicDeletedStore
     let baseline: MusicBaselineFile
+    let approval: WriteApproval
     var outsideLimit = RefusalCount()
     var dropped = MusicDroppedChanges()
     var now: @Sendable () -> Date = { Date() }
@@ -72,6 +73,10 @@ struct MusicWriteEngine: Sendable {
     }
 
     func perform(_ command: MusicWriteCommand) -> WriteAnswer {
+        approval.write { answer(command) } ?? .unavailable(messages.notApproved(.music))
+    }
+
+    private func answer(_ command: MusicWriteCommand) -> WriteAnswer {
         defer { changed() }
         do throws(Stop) {
             try finishPending()
@@ -97,13 +102,15 @@ struct MusicWriteEngine: Sendable {
     // `true` when no change is left unfinished.
     @discardableResult
     func recover() -> Bool {
-        defer { changed() }
-        do throws(Stop) {
-            try finishPending()
-            return true
-        } catch {
-            return false
-        }
+        approval.write {
+            defer { changed() }
+            do throws(Stop) {
+                try finishPending()
+                return true
+            } catch {
+                return false
+            }
+        } ?? false
     }
 
     // Keeps the change on any failure but a refusal, a deleted playlist or folder, an edit made in Music meanwhile or

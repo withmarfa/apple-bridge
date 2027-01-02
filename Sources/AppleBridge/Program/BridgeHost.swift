@@ -57,7 +57,11 @@ final class BridgeHost: Sendable {
 
     func run(failing failure: Failure? = nil) async throws(Refusal) -> Outcome {
         guard let lock = try await holdRunningLock() else { return .stopped }
-        defer { close(lock) }
+        // A child process being started can briefly hold a copy of the descriptor, so closing alone may not unlock.
+        defer {
+            flock(lock, LOCK_UN)
+            close(lock)
+        }
         let earlier = BridgeStatus.read(home: home)?.recentStarts ?? []
         seen.withLock { seen in
             seen.recentStarts = Array((earlier + [startedAt]).suffix(10))

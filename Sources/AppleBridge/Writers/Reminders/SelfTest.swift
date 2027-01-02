@@ -23,7 +23,8 @@ struct SelfTest {
         ownGate = SelfTestGate(door.gate)
         engine = WriteEngine(
             store: base.store, basic: base.basic, rich: base.rich, gate: ownGate, limit: OwnListsLimit(),
-            journal: MemoryJournal(), messages: base.messages, access: base.access, settle: base.settle)
+            journal: MemoryJournal(), messages: base.messages, approval: base.approval, access: base.access,
+            settle: base.settle)
         gate = door.gate
     }
 

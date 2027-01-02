@@ -60,6 +60,10 @@ final class NotesAnswers: Sendable {
         }
     }
 
+    func forget() {
+        answered.withLock { $0.removeAll() }
+    }
+
     func isCurrent(_ etag: String, for note: NotesNote) -> Bool {
         if note.etag == etag { return true }
         guard let entry = answered.withLock({ $0[note.id] }), entry.etag == etag else { return false }
@@ -88,6 +92,7 @@ struct NotesWriteEngine: Sendable {
     let limit: any WriteLimit
     let journal: any CreateJournal
     let record: any NotesShortcutRecord
+    let approval: WriteApproval
     var readBack = ReadBack()
     var outsideLimit = RefusalCount()
     var now: @Sendable () -> Date = { Date() }
@@ -133,6 +138,10 @@ struct NotesWriteEngine: Sendable {
     }
 
     func perform(_ command: NotesWriteCommand) -> WriteAnswer {
+        approval.write { answer(command) } ?? .unavailable(messages.notApproved(.notes))
+    }
+
+    private func answer(_ command: NotesWriteCommand) -> WriteAnswer {
         do throws(Stop) {
             switch command {
             case .create(let request, let folder, let title, let text, let format):

@@ -14,7 +14,7 @@ final class MusicDoor: Sendable {
     }
 
     var messages: AvailabilityMessages { engine.messages }
-    var access: MusicAccess { engine.access }
+    var access: MusicAccess { service.reader.access }
 
     struct Reply: Sendable {
         let status: Int

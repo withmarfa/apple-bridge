@@ -312,7 +312,7 @@ final class NotesFixture: @unchecked Sendable {
     func reader(busyTimeout: Duration = .milliseconds(200), settle: Duration = .seconds(3)) -> NotesReader {
         NotesReader(
             folder: root, messages: AvailabilityMessages(programName: "Test Bridge"), busyTimeout: busyTimeout,
-            settle: settle)
+            settle: settle, allowed: { true })
     }
 }
 

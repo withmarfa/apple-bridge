@@ -206,6 +206,6 @@ final class VoiceMemosFixture: @unchecked Sendable {
     ) -> VoiceMemosReader {
         VoiceMemosReader(
             folder: root, messages: AvailabilityMessages(programName: "Test Bridge"), busyTimeout: busyTimeout,
-            settle: settle, now: now)
+            settle: settle, now: now, allowed: { true })
     }
 }

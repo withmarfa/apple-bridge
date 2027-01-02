@@ -26,21 +26,28 @@ public struct NotesReader: Sendable {
     let renders = NotesRenderCache()
     let hashes: NotesFileHashes
     let state = NotesReaderState()
+    var allowed: @Sendable () -> Bool
     var decoded: @Sendable (String) -> Void = { _ in }
     var afterRead: @Sendable () -> Void = {}
     var willHash: @Sendable () -> Void = {}
     var scanned: @Sendable () -> Void = {}
 
+    /// Makes a reader that opens no database or attachment file while `allowed` answers `false`.
     public init(
-        folder: URL = NotesReader.defaultFolder, messages: AvailabilityMessages, busyTimeout: Duration = .seconds(2)
+        folder: URL = NotesReader.defaultFolder, messages: AvailabilityMessages, busyTimeout: Duration = .seconds(2),
+        allowed: @escaping @Sendable () -> Bool
     ) {
-        self.init(folder: folder, messages: messages, busyTimeout: busyTimeout, settle: .seconds(3))
+        self.init(folder: folder, messages: messages, busyTimeout: busyTimeout, settle: .seconds(3), allowed: allowed)
     }
 
-    init(folder: URL, messages: AvailabilityMessages, busyTimeout: Duration, settle: Duration) {
+    init(
+        folder: URL, messages: AvailabilityMessages, busyTimeout: Duration, settle: Duration,
+        allowed: @escaping @Sendable () -> Bool
+    ) {
         self.folder = folder
         self.messages = messages
         self.busyTimeout = busyTimeout
+        self.allowed = allowed
         hashes = NotesFileHashes(settle: settle)
         store = Store(root: folder, configuration: (try? Store.Configuration(timeLimit: .seconds(60))) ?? .default)
     }
@@ -88,6 +95,7 @@ public struct NotesReader: Sendable {
             try await listed(note).contains(where: { $0.uppercased() == identifier }),
             let url = index.urls[owner.row]
         else { return .missing }
+        try checkAllowed()
         return await Self.blocking { NotesFiles.read(url, offset: offset, length: length) }
     }
 
@@ -128,14 +136,10 @@ public struct NotesReader: Sendable {
         var urls = index.urls
         for start in stride(from: 0, to: rows.count, by: Self.fileBatchSize) {
             let batch = Array(rows[start..<min(start + Self.fileBatchSize, rows.count)])
-            do {
-                let found = try await store.withSnapshot { snapshot in
-                    try batch.compactMap { id in try Self.fileURL(of: id, in: snapshot).map { (id, $0) } }
-                }
-                urls.merge(found) { first, _ in first }
-            } catch {
-                throw unavailable(error)
+            let found = try await withSnapshot { snapshot in
+                try batch.compactMap { id in try Self.fileURL(of: id, in: snapshot).map { (id, $0) } }
             }
+            urls.merge(found) { first, _ in first }
         }
         return NotesFileIndex(
             revision: index.revision, mark: index.mark, notes: index.notes, owners: index.owners, urls: urls)
@@ -144,11 +148,7 @@ public struct NotesReader: Sendable {
     private func listed(_ note: NotesFileIndex.Note) async throws(Unavailable) -> [String] {
         var rendered = renders.value(for: note.etag)
         if rendered == nil {
-            do {
-                rendered = try await store.withSnapshot { snapshot in try Self.decode(note.id, in: snapshot) }
-            } catch {
-                throw unavailable(error)
-            }
+            rendered = try await withSnapshot { snapshot in try Self.decode(note.id, in: snapshot) }
             decoded(note.id)
             if let rendered { renders.store(rendered, for: note.etag) }
         }
@@ -158,9 +158,10 @@ public struct NotesReader: Sendable {
     private func observe(
         _ index: NotesFileIndex, start: @escaping @Sendable (String) -> NotesFileHashes.Start
     ) async -> [String: NotesFileHashes.Observation] {
-        await Self.blocking { [hashes, willHash] in
+        await Self.blocking { [hashes, allowed, willHash] in
             index.urls.reduce(into: [:]) { result, file in
-                result[file.key] = hashes.observe(file.value, start: start(file.key), willHash: willHash)
+                result[file.key] = hashes.observe(
+                    file.value, start: start(file.key), allowed: allowed, willHash: willHash)
             }
         }
     }
@@ -174,11 +175,39 @@ public struct NotesReader: Sendable {
 
     // MARK: Reading
 
+    private func checkAllowed() throws(Unavailable) {
+        guard allowed() else { throw messages.notApproved(.notes) }
+    }
+
+    func withSnapshot<Value: Sendable>(
+        _ body: @Sendable (Store.Snapshot) throws -> Value
+    ) async throws(Unavailable) -> Value {
+        try checkAllowed()
+        do {
+            return try await store.withSnapshot(body)
+        } catch {
+            throw unavailable(error)
+        }
+    }
+
+    func open() throws -> ReadOnlyDatabase {
+        try checkAllowed()
+        let path = folder.appending(path: Self.databaseName, directoryHint: .notDirectory).path
+        return try ReadOnlyDatabase(path: path, busyTimeout: busyTimeout)
+    }
+
+    func forget(hashes forgetsHashes: Bool) {
+        renders.keep([])
+        if forgetsHashes { hashes.keep([]) }
+        state.forgetIndex()
+    }
+
     func scan() async throws(Unavailable) -> NotesScan {
         try await Self.blocking { () throws(Unavailable) in try scanNow() }
     }
 
     private func scanNow() throws(Unavailable) -> NotesScan {
+        try checkAllowed()
         scanned()
         let mark = NotesStoreMark(folder: folder, database: Self.databaseName)
         guard let directory = opendir(folder.path) else {
@@ -199,10 +228,12 @@ public struct NotesReader: Sendable {
             }
         }
         do {
-            let database = try ReadOnlyDatabase(path: path, busyTimeout: busyTimeout)
+            let database = try open()
             var scan = try database.read { try NotesScan.read($0) }
             scan.mark = mark.isReadable ? mark : nil
             return scan
+        } catch let error as Unavailable {
+            throw error
         } catch let error as SQLiteError {
             switch error {
             case .busy, .missing:
@@ -238,7 +269,7 @@ public struct NotesReader: Sendable {
         return try result.get()
     }
 
-    func unavailable(_ error: any Error) -> Unavailable {
+    private func unavailable(_ error: any Error) -> Unavailable {
         if error is CancellationError { return messages.storeBusy(.notes) }
         switch error as? NotesError {
         case .storeNotFound: return messages.storeMissing(.notes)
@@ -264,15 +295,10 @@ public struct NotesReader: Sendable {
         var fresh: [String: NotesRendered] = [:]
         for start in stride(from: 0, to: undecoded.count, by: Self.batchSize) {
             let batch = Array(undecoded[start..<min(start + Self.batchSize, undecoded.count)])
-            do {
-                let results = try await store.withSnapshot { snapshot in
-                    try batch.map { (id: String) -> (String, NotesRendered?) in (id, try Self.decode(id, in: snapshot))
-                    }
-                }
-                for case (let id, let rendered?) in results { fresh[id] = rendered }
-            } catch {
-                throw unavailable(error)
+            let results = try await withSnapshot { snapshot in
+                try batch.map { (id: String) -> (String, NotesRendered?) in (id, try Self.decode(id, in: snapshot)) }
             }
+            for case (let id, let rendered?) in results { fresh[id] = rendered }
             for id in batch { decoded(id) }
         }
 
@@ -414,6 +440,10 @@ final class NotesReaderState: Sendable {
 
     func setIndex(_ index: NotesFileIndex) {
         inner.withLock { $0.index = index }
+    }
+
+    func forgetIndex() {
+        inner.withLock { $0.index = nil }
     }
 
     func beginWarming() -> Bool {

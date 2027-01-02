@@ -24,6 +24,7 @@ final class RowCount: Sendable {
         private var keys: [String: Int64] = [:]
         private let lock = NSLock()
         let rows = RowCount()
+        var afterBasicSave: () -> Void = {}
 
         init(count: Int) throws {
             temporary = try TemporaryFolder()
@@ -72,6 +73,7 @@ final class RowCount: Sendable {
         func changeReminder(_ id: String, expectedList: String, _ change: BasicChange) throws(WriterRefusal) {
             if let title = change.title { try update(id, ["ZTITLE": .text(title)]) }
             if let priority = change.priority { try update(id, ["ZPRIORITY": .integer(Int64(priority))]) }
+            afterBasicSave()
         }
 
         func deleteReminder(_ id: String, expectedList: String) throws(WriterRefusal) {
@@ -93,6 +95,11 @@ final class RowCount: Sendable {
             throws(WriterRefusal)
         {
             if let flagged = change.flagged { try update(id, ["ZFLAGGED": .integer(flagged ? 1 : 0)]) }
+            do {
+                try lock.withLock { for tag in change.addTags { try store.tag(reminder: keys[id], name: tag) } }
+            } catch {
+                throw .failed("\(error)")
+            }
         }
 
         func restore(_ id: String, into list: String) throws(WriterRefusal) { throw .unsupported("restore") }
@@ -101,7 +108,7 @@ final class RowCount: Sendable {
             let gate = WriteGate(missing: { _ in [] })
             var engine = WriteEngine(
                 store: reader(), basic: self, rich: self, gate: gate, limit: FakeLimit(), journal: FakeJournal(),
-                messages: AvailabilityMessages(programName: "Test Bridge"))
+                messages: AvailabilityMessages(programName: "Test Bridge"), approval: WriteApproval { true })
             engine.access = { .fullAccess }
             return (engine, gate)
         }

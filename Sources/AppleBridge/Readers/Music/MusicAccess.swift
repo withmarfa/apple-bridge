@@ -47,6 +47,17 @@ public struct MusicAccess: Sendable {
         account: systemAccount,
         observe: systemObserve)
 
+    // Opens, reads or changes nothing in Music unless `allowed`.
+    func limited(to allowed: @escaping @Sendable () -> Bool) -> MusicAccess {
+        var limited = self
+        limited.catalog = { allowed() ? catalog($0) : nil }
+        limited.artwork = { allowed() ? artwork($0) : nil }
+        limited.runScript = { allowed() ? runScript($0, $1, $2) : .failed(AppleEvents.notPermitted) }
+        limited.launch = { if allowed() { launch() } }
+        limited.account = { allowed() ? account() : nil }
+        return limited
+    }
+
     /// Whether the bridge may control Music.
     ///
     /// With `ask`, macOS shows its prompt when it hasn't asked yet, and this waits for the answer. It opens Music in

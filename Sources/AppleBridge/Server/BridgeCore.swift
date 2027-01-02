@@ -84,7 +84,7 @@ final class BridgeCore: Sendable {
     private let lastUsed = Mutex<[BridgePlugin: Date]>([:])
 
     init(
-        approvals: Approvals, reminders: RemindersReader, notes: NotesReader, voiceMemos: VoiceMemosReader,
+        approvals: ApprovalsCache, reminders: RemindersReader, notes: NotesReader, voiceMemos: VoiceMemosReader,
         messages: AvailabilityMessages, nonces: NonceCache = NonceCache(), writes: WriteDoor? = nil,
         notesWrites: NotesWriteDoor? = nil, music: MusicDoor? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
@@ -92,7 +92,7 @@ final class BridgeCore: Sendable {
         timeZone: @escaping @Sendable () -> String = Access.timeZone,
         libraryLimits: LibraryService.Limits = LibraryService.Limits()
     ) {
-        self.approvals = ApprovalsCache(approvals: approvals)
+        self.approvals = approvals
         self.nonces = nonces
         self.reminders = reminders
         self.notes = notes
@@ -101,7 +101,8 @@ final class BridgeCore: Sendable {
         self.notesWrites = notesWrites
         self.music = music
         self.library = LibraryService(
-            reader: reminders, defaultList: defaultRemindersList, timeZone: timeZone, now: now, limits: libraryLimits)
+            reader: reminders, defaultList: { approvals.allows(.reminders) ? defaultRemindersList() : nil },
+            timeZone: timeZone, now: now, limits: libraryLimits)
         self.notesLibrary = NotesService(reader: notes, now: now, limits: libraryLimits)
         self.voiceMemosLibrary = VoiceMemosService(reader: voiceMemos, now: now, limits: libraryLimits)
         self.messages = messages
@@ -115,6 +116,51 @@ final class BridgeCore: Sendable {
             let used = lastUsed.withLock({ $0[plugin] })
         else { return false }
         return now().timeIntervalSince(used) < Self.appOpenAfterUse
+    }
+
+    static let approvalsInterval: Duration = .seconds(1)
+
+    // Starts what an approved app needs, and forgets what was read of an app whose approval is taken back.
+    // An app with no approval is forgotten on every pass, since a read that was under way can keep something after
+    // the first.
+    func followApprovals() async {
+        var followed: Set<BridgePlugin> = []
+        var stopObserving: (@Sendable () -> Void)?
+        while !Task.isCancelled {
+            let approved = Set(((try? approvals.current().get()) ?? [:]).keys)
+            for plugin in BridgePlugin.allCases {
+                let isApproved = approved.contains(plugin)
+                if !isApproved { forget(plugin) }
+                guard isApproved != followed.contains(plugin) else { continue }
+                switch plugin.app {
+                case .notes where isApproved: notesLibrary.warm()
+                case .music:
+                    stopObserving?()
+                    stopObserving = nil
+                    if isApproved, let music {
+                        music.recover()
+                        stopObserving = music.access.observe { music.service.libraryChanged() }
+                    }
+                case .reminders, .notes, .voiceMemos: break
+                }
+            }
+            followed = approved
+            try? await Task.sleep(for: Self.approvalsInterval)
+        }
+        stopObserving?()
+    }
+
+    private func forget(_ plugin: BridgePlugin) {
+        lastUsed.withLock { $0[plugin] = nil }
+        switch plugin.app {
+        case .reminders: library.forget()
+        case .notes:
+            // A write reads its note back only once every attachment of the note has its hash.
+            notesLibrary.forget(hashes: notesWrites?.engine.approval.isWriting != true)
+            notesWrites?.engine.answers.forget()
+        case .voiceMemos: voiceMemosLibrary.forget()
+        case .music: music?.service.forget()
+        }
     }
 
     func answer(method: String, target: String, authorization: [String], body: Data) async -> BridgeAnswer {
@@ -134,7 +180,21 @@ final class BridgeCore: Sendable {
         case .verified(let verified): caller = verified
         }
         if Route.matching(path: path) != .status { lastUsed.withLock { $0[caller.plugin] = now() } }
+        let answer = await answer(method: method, path: path, target: target, body: body, caller: caller)
+        // The approval may have ended meanwhile. A write that was made, or may have been, is answered all the same.
+        let tellsOfAWrite = method == WriteRoute.method && [200, 504].contains(answer.status)
+        guard tellsOfAWrite || isApproved(caller) else { return notApproved }
+        return answer
+    }
 
+    private func isApproved(_ caller: Caller) -> Bool {
+        guard case .success(let approved) = approvals.current() else { return false }
+        return approved[caller.plugin]?.key == caller.key
+    }
+
+    private func answer(
+        method: String, path: String, target: String, body: Data, caller: Caller
+    ) async -> BridgeAnswer {
         // `/v1/reminders/lists` is a read with GET and a write with POST.
         if let write = WriteRoute.matching(path: path), method == WriteRoute.method || Route.matching(path: path) == nil
         {
@@ -446,8 +506,7 @@ final class BridgeCore: Sendable {
     // A malformed header, an unknown or unapproved plugin, an unreadable approvals file and a bad
     // signature all get the same unsigned answer, so a caller learns nothing about which it was.
     private func authenticate(method: String, target: String, authorization: [String], body: Data) -> Authentication {
-        let notApproved = Authentication.refused(
-            unsigned(401, "not_approved", "This plugin is not approved. Approve it with apple-bridge approve."))
+        let notApproved = Authentication.refused(notApproved)
         guard authorization.count == 1, let header = AuthorizationHeader(authorization[0]),
             let plugin = BridgePlugin(rawValue: header.plugin)
         else { return notApproved }
@@ -479,6 +538,10 @@ final class BridgeCore: Sendable {
             return .refused(
                 caller.sign(429, Answer.errorBody(code: "rate_limited", message: "Too many requests. Try again soon.")))
         }
+    }
+
+    private var notApproved: BridgeAnswer {
+        unsigned(401, "not_approved", "This plugin is not approved. Approve it with apple-bridge approve.")
     }
 
     private func unsigned(_ status: Int, _ code: String, _ message: String) -> BridgeAnswer {

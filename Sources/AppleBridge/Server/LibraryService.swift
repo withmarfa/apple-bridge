@@ -88,6 +88,11 @@ final class LibraryService: Sendable {
         return StoreDigest.revision(stores, timeZone: timeZone())
     }
 
+    func forget() {
+        state.withLock { $0 = State() }
+        reader.forget()
+    }
+
     private func dropExpired() {
         let now = now()
         state.withLock { state in

@@ -68,17 +68,19 @@ private struct MusicBench {
 
     func engine(limit: (any WriteLimit)? = nil, changes: (any MusicChangeJournal)? = nil) -> MusicWriteEngine {
         MusicWriteEngine(
-            reader: MusicReader(access: music.access, messages: messages),
+            reader: MusicReader(access: music.access, messages: messages, allowed: { true }),
             limit: limit ?? PluginWriteLimit(limits: WriteLimits(home: home), plugin: .appleMusic),
             journal: WriteJournal(home: home), changes: changes ?? MusicChangeFile(home: home),
             deleted: MusicDeletedFile(home: home, now: { [clock] in clock.now }),
-            baseline: MusicBaselineFile(home: home), now: { [clock] in clock.now },
+            baseline: MusicBaselineFile(home: home), approval: WriteApproval { true },
+            now: { [clock] in clock.now },
             pause: { [clock] in clock.advance($0) })
     }
 
     func service(limits: LibraryService.Limits = .init()) -> MusicService {
         MusicService(
-            reader: MusicReader(access: music.access, messages: messages), pending: MusicChangeFile(home: home),
+            reader: MusicReader(access: music.access, messages: messages, allowed: { true }),
+            pending: MusicChangeFile(home: home),
             baseline: MusicBaselineFile(home: home), now: { [clock] in clock.now }, limits: limits)
     }
 
@@ -87,9 +89,11 @@ private struct MusicBench {
         var engine = engine()
         engine.changed = { service.libraryChanged() }
         return BridgeCore(
-            approvals: Approvals(home: home), reminders: .fixture(try temporary.folder("Stores")),
-            notes: NotesReader(folder: try temporary.folder("No Notes"), messages: messages),
-            voiceMemos: VoiceMemosReader(folder: try temporary.folder("No Voice Memos"), messages: messages),
+            approvals: ApprovalsCache(approvals: Approvals(home: home)),
+            reminders: .fixture(try temporary.folder("Stores")),
+            notes: NotesReader(folder: try temporary.folder("No Notes"), messages: messages, allowed: { true }),
+            voiceMemos: VoiceMemosReader(
+                folder: try temporary.folder("No Voice Memos"), messages: messages, allowed: { true }),
             messages: messages,
             music: MusicDoor(
                 service: service, engine: engine,

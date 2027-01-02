@@ -210,6 +210,17 @@ final class MusicService: Sendable {
         return Encoded(revision: Base64URL.encode(Array(hash.finalize())), sections: sections)
     }
 
+    // `changes` moves on, so a read that overlapped this doesn't count as current.
+    func forget() {
+        state.withLock { state in
+            let changes = state.changes + 1
+            state = State()
+            state.changes = changes
+        }
+        described.withLock { $0.removeAll() }
+        reader.access.keepArtwork([])
+    }
+
     private func dropExpired() {
         let now = now()
         state.withLock { state in

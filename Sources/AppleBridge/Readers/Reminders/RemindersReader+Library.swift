@@ -161,8 +161,7 @@ extension RemindersReader {
     // A store file that is gone counts as moved: the next attempt lists the folder again.
     private func hasNotMoved(_ file: URL, since mark: StoreMark) throws(Unavailable) -> Bool {
         do {
-            let database = try ReadOnlyDatabase(path: file.path, busyTimeout: busyTimeout)
-            return try database.read(Self.mark) == mark
+            return try open(file).read(Self.mark) == mark
         } catch SQLiteError.missing {
             return false
         } catch {

@@ -77,7 +77,8 @@ import Testing
         var engine = door.engine
         engine = WriteEngine(
             store: engine.store, basic: engine.basic, rich: engine.rich, gate: engine.gate, limit: engine.limit,
-            journal: WriteJournal(home: home), messages: engine.messages, access: engine.access, settle: engine.settle)
+            journal: WriteJournal(home: home), messages: engine.messages, approval: engine.approval,
+            access: engine.access, settle: engine.settle)
         let body = Answer.encode(
             JSONValue.object([
                 "request": "c-1", "title": "A secret title", "notes": "A secret note", "tags": ["secrettag"],
