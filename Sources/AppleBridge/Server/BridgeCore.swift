@@ -120,24 +120,24 @@ final class BridgeCore: Sendable {
 
     static let approvalsInterval: Duration = .seconds(1)
 
-    // Starts what an approved app needs, and forgets what was read of an app whose approval is taken back or replaced.
+    // Starts what an approved app needs, and forgets what was read of an app whose approval is taken back.
     // An app with no approval is forgotten on every pass, since a read that was under way can keep something after
     // the first.
     func followApprovals() async {
-        var followed: [BridgePlugin: Approval] = [:]
+        var followed: Set<BridgePlugin> = []
         var stopObserving: (@Sendable () -> Void)?
         while !Task.isCancelled {
-            let approved = (try? approvals.current().get()) ?? [:]
+            let approved = Set(((try? approvals.current().get()) ?? [:]).keys)
             for plugin in BridgePlugin.allCases {
-                let changed = approved[plugin] != followed[plugin]
-                if approved[plugin] == nil || (changed && followed[plugin] != nil) { forget(plugin) }
-                guard changed else { continue }
+                let isApproved = approved.contains(plugin)
+                if !isApproved { forget(plugin) }
+                guard isApproved != followed.contains(plugin) else { continue }
                 switch plugin.app {
-                case .notes where approved[plugin] != nil: notesLibrary.warm()
+                case .notes where isApproved: notesLibrary.warm()
                 case .music:
                     stopObserving?()
                     stopObserving = nil
-                    if approved[plugin] != nil, let music {
+                    if isApproved, let music {
                         music.recover()
                         stopObserving = music.access.observe { music.service.libraryChanged() }
                     }
