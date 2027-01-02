@@ -173,12 +173,13 @@ final class BridgeHost: Sendable {
         return nil
     }
 
-    // Each check starts a process, so while nothing asks, the wait between checks doubles; a request, after
-    // which a grant is likeliest, makes it short again.
+    // Each check starts a process, so while nothing asks, the wait between checks doubles. After a request it stays
+    // short for as long as a person is likely to take to answer.
     private func keepChecking() async -> Outcome? {
         let first = configuration.checkInterval
         var wait = first
         var next = ContinuousClock.now
+        var closelyUntil = next
         var answered = 0
         while !Task.isCancelled {
             let now = ContinuousClock.now
@@ -187,11 +188,12 @@ final class BridgeHost: Sendable {
                 answered = answeredNow
                 wait = first
                 next = now + wait
+                closelyUntil = now + first * 60
             }
             if now >= next {
                 if await check(BridgePermission.allCases) { return .restart }
                 next = ContinuousClock.now + wait
-                wait = min(wait * 2, first * 360)
+                if now >= closelyUntil { wait = min(wait * 2, first * 360) }
             }
             writeStatus()
             try? await Task.sleep(for: first)

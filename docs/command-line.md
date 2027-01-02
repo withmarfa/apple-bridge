@@ -103,4 +103,4 @@ A field that is unknown or doesn't apply is left out. Later versions can add fie
 | `plugins[].changeNeeds` | The permissions it needs, beyond those, to make changes in the app. |
 | `problems` | A sentence, for the person, about each file the command couldn't read. |
 
-To wait for a permission, run `allow`, then read `status --json` until the state is `granted`. The bridge checks soon after each request, then less and less often, and at least once an hour.
+To wait for a permission, run `allow`, then read `status --json` until the state is `granted`. The bridge checks every 10 seconds for 10 minutes after each request, then less and less often, and at least once an hour.
